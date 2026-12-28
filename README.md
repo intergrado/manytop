@@ -10,7 +10,7 @@ The name pairs a server rack with a finch. Look for its wing, body and beak in t
 
 One executable serves both roles. The **console** is the default. The **collector** answers requests on standard input and writes samples to standard output. It needs no listening port, service manager, Python or Rattle installation.
 
-The binary requires **Linux, an x86-64-v3 CPU and glibc 2.34 or newer**. The console uses the OpenSSH client on your PATH for remote machines. Hosts that cannot run the binary can still be monitored with the shell fallback.
+The **console** requires x86-64-v3 Linux. The **native collector** also runs on older x86-64 Linux CPUs, including Intel Westmere without AVX or AVX2. Both paths use the same executable. The packaged build uses glibc 2.34 or newer and the system GCC runtime. The console uses the OpenSSH client on your PATH for remote machines. Hosts that cannot run the binary can still be monitored with the shell fallback.
 
 ```sh
 ./rackfinch --demo --color
@@ -39,11 +39,13 @@ The local console starts a second instance of its own executable as the native c
 
 | Console option | Behavior |
 | --- | --- |
-| `--backend auto` | Default. Use native collection locally. On a remote host check the CPU, then try `rackfinch` on PATH and `$HOME/.local/bin/rackfinch`. Use the embedded shell probe if neither passes the protocol check. |
+| `--backend auto` | Default. Use native collection locally. On an x86-64 remote host try `rackfinch` on PATH and `$HOME/.local/bin/rackfinch`. Use the embedded shell probe if neither passes the protocol check. |
 | `--backend native` | Require the native collector. An unsupported or unprepared host gets an error in its own tile. |
 | `--backend shell` | Force the embedded `sh` and `awk` probe. Process details also need `getconf`. This works on older CPUs and other Linux architectures. |
 
 For native collection on a compatible remote host, put the same executable in `~/.local/bin/rackfinch` with execute permission. No separate daemon needs to be started. The next connection will discover it. Press `r` to reconnect a running tile. Check the tile title or use `rackfinch --once atlas birch` to see which collector each machine chose.
+
+For pre-v3 hosts, upgrade the console and the remote executable to 0.4.1 or later. Run `rackfinch --backend native --once atlas` to require native collection for a test. Both compiled paths display `native` and support incremental process updates. Earlier consoles skip older CPUs before contacting the installed binary.
 
 ### Run the collector directly
 
@@ -130,9 +132,9 @@ The formulas follow the Linux kernel documentation for [CPU counters](https://do
 
 ## Build and test
 
-The application is written in [Rattle](https://github.com/anthropics/rattle/tree/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle). It uses the native `.rt` language, compiler and standard library. The [collector](src/collector.rt), [host sampling](src/host_stats.rt), [process sampling](src/process_stats.rt), delta encoding, CLI, metrics, connection state, history, layout, charts and input handling are Rattle. A small [C adapter](src/posix.c) handles POSIX facilities through [Rattle's foreign interface](https://github.com/anthropics/rattle/blob/main/rattle/compiler/backend/abi/ffi/README.md). A [shell probe](src/probe.sh) remains embedded for compatibility. Python is only used for tests.
+The console and primary collector are built with [Rattle](https://github.com/anthropics/rattle/tree/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle). The [collector](src/collector.rs), [host sampling](src/host_stats.rs) and [process sampling](src/process_stats.rs) use [Rattle's Rust dialect](https://github.com/anthropics/rattle/blob/main/rattle/tests/dialect/README.md). The same sources and [delta encoder](src/delta.rt) also compile with `rustc` for baseline x86-64. The [startup dispatcher](src/posix.c) selects the [portable entry](src/portable.rs) before entering the Rattle runtime on older CPUs. A [shell probe](src/probe.sh) remains embedded for compatibility. Python is used only for tests and benchmarks.
 
-From source, use Bash, GNU Make, a recent GCC or Clang with glibc headers, GNU core utilities, curl and tar.
+Build on x86-64-v3 Linux with Bash, GNU Make, recent GCC or Clang with glibc headers, a linker supporting `--wrap`, Rust 1.85+ with the 2024 edition and standard library, GNU core utilities, curl and tar. The build invokes `rustc` directly. Neither compiler is needed on monitored machines.
 
 ```sh
 make toolchain
@@ -145,7 +147,8 @@ make install
 
 - `make toolchain` downloads the [Abreto community compiler](https://github.com/Abreto/rattle-prebuilt/releases/tag/build-3237c1496) and upstream library at `3237c1496` into `$XDG_CACHE_HOME/rackfinch` (default `~/.cache/rackfinch`). The script checks the pinned archives and the [independently reproduced compiler hash](https://github.com/anthropics/rattle/issues/13) before use. To use your own build, skip that step and set `RATTLE` to the executable and `RATTLE_LIB` to the upstream `rattle/library` directory. Run `make clean` before changing toolchains.
 - `make test` uses local fixtures, a mock SSH command and real pseudoterminals. It needs Python 3 and the usual Linux shell utilities. `make test-ssh` also needs OpenSSH client and server binaries. Run it as an ordinary user. It starts an isolated server on loopback with temporary keys, checks four simultaneous sessions and interrupts one to verify automatic recovery. It uses no personal SSH configuration.
-- `make install` installs the executable in `~/.local/bin` and documentation under `~/.local/share/doc/rackfinch` by default. Change `PREFIX` to choose another location. `make package` creates an archive and checksum under `dist/`.
+- `make test-portable` tests the packaged program under `qemu-x86_64 -cpu Westmere` with an empty PATH. It checks full and incremental samples, protocol negotiation, invalid input and shutdown.
+- `make install` installs the executable in `~/.local/bin` and documentation under `~/.local/share/doc/rackfinch` by default. Change `PREFIX` to choose another location. `make package` creates an archive and checksum under `dist/`. Both targets copy the standard library notices from the matching `rust-docs` component. Set `RUST_STD_NOTICES` to its `COPYRIGHT-library.html` if it is outside the Rust sysroot.
 - `make benchmark` compares the shell collector, native full snapshots and native incremental snapshots over isolated loopback SSH. It rotates the request order over 24 rounds at one-second intervals. Times are medians after login and warm-up. Sizes are response bytes before SSH framing. This measures the collector and transfer time on the running machine and excludes rendering.
 - `make proof` is optional. It downloads the pinned Bazel version and upstream proof sources into the local cache. Allow several minutes and several GiB for the first run. Rattle checks the [percentage arithmetic and process range checks](src/rates.rt) independently.
 

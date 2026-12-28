@@ -47,6 +47,8 @@ For example, after a three-row snapshot, `TPK 1 2` reuses its second and third r
 
 ## Console negotiation
 
-Over SSH the console sends a fixed, embedded shell command. It checks CPU capabilities and calls a candidate's `--collector --protocol` with stdin disconnected. A matching reply and a successful exit select the same binary in `--collector` mode. The launcher emits one `RF1 native` or `RF1 shell` line identifying the selected collector. Direct collector sessions have no such prefix. The fallback handles `g` and `p` requests and stops at EOF.
+Over SSH the console sends a fixed, embedded shell command. It checks for baseline x86-64 and calls a candidate's `--collector --protocol` with stdin disconnected. A matching reply and a successful exit select the same binary in `--collector` mode. The launcher emits one `RF1 native` or `RF1 shell` line identifying the selected collector. Direct collector sessions have no such prefix. The shell fallback handles `g` and `p` requests and stops at EOF.
+
+On x86-64-v3 hosts, Rackfinch runs the Rattle build. On earlier x86-64 hosts, the startup dispatcher selects a baseline build of the same collector before running any v3 instructions. Both return `rackfinch/1` and support the full command set. If the installed executable cannot load or declines the protocol check, auto mode still uses the shell probe.
 
 The local console invokes its own executable through `/proc/self/exe`. No SSH, shell, or PATH lookup is needed for local native sampling.

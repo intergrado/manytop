@@ -55,7 +55,7 @@ pub struct Target {
 pub enum Backend { Auto, Native, Shell }
 
 #[derive(Drop)]
-pub enum Command { Console(Options), Collector, Sample, Protocol }
+pub enum Command { Console(Options), Collector(crate::collector::Mode) }
 
 // Compare the host part only. Keep the original destination as the label.
 // A short local name must not match an unrelated, fully qualified host.
@@ -136,18 +136,11 @@ pub fn parse(tty: bool) -> Result<Option<Command>, String> {
         args.next();
         let option = args.next();
         if args.next().is_some() {
-            return Err("usage: rackfinch --collector [--once | --protocol]".to_string());
+            return Err(crate::collector::USAGE.to_string());
         }
-        return match option.as_deref() {
-            None => Ok(Some(Command::Collector)),
-            Some("--once") => Ok(Some(Command::Sample)),
-            Some("--protocol") => Ok(Some(Command::Protocol)),
-            Some("-h" | "--help") => {
-                println!("{}", crate::collector::HELP);
-                Ok(None)
-            }
-            _ => Err("usage: rackfinch --collector [--once | --protocol]".to_string()),
-        };
+        let mode = crate::collector::mode(option.as_deref())
+            .ok_or_else(|| crate::collector::USAGE.to_string())?;
+        return Ok(Some(Command::Collector(mode)));
     }
     if args.peek().is_some_and(|s| s.as_str() == "--console") { args.next(); }
     let mut opts = Options {
@@ -168,7 +161,7 @@ pub fn parse(tty: bool) -> Result<Option<Command>, String> {
                 return Ok(None);
             }
             "-V" | "--version" => {
-                println!("rackfinch 0.4.0");
+                println!("{}", crate::collector::VERSION);
                 return Ok(None);
             }
             "--once" => opts.once = true,

@@ -55,7 +55,13 @@ standard std core os access global alloc heap
 [[ ${1:-} == std ]] && exit 0
 compile rackfinch src/main.rt "$out/rackfinch" core std
 "$compiler" imports --crate-name rackfinch --output "$out/imports.o" "${objects[@]}"
-"${CC:-cc}" -std=c11 -O2 -Wall -Wextra -Werror -pedantic -o "$out/image" src/posix.c "$out/imports.o" -pthread
+# The same sampler source builds twice. The fallback runs on pre-v3 CPUs
+# before the Rattle runtime starts. Only the joined executable is shipped.
+"${RUSTC:-rustc}" --edition=2024 --crate-type=staticlib --crate-name rf_portable \
+    -C target-cpu=x86-64 -C opt-level=3 -C panic=abort -C codegen-units=1 \
+    -o "$out/portable.a" src/portable.rs
+"${CC:-cc}" -std=c11 -O2 -march=x86-64 -Wall -Wextra -Werror -pedantic \
+    -Wl,--wrap=main,--gc-sections,-s -o "$out/image" src/posix.c "$out/imports.o" "$out/portable.a" -pthread -ldl -lm
 "$compiler" link --unproved --crate-name rackfinch --output "$out/rackfinch" --image "$out/image" "${objects[@]}"
 /bin/mv -f "$out/rackfinch" ./rackfinch
 echo '  bin  ./rackfinch'

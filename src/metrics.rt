@@ -5,7 +5,7 @@ use crate::cli::Target;
 use crate::rates;
 
 pub const HISTORY: usize = 480;
-pub const CORE_LIMIT: usize = 128;
+use crate::host_stats::CORE_LIMIT;
 
 #[derive(Drop, Copy, Clone)]
 pub struct Ticks {

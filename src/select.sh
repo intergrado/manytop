@@ -1,5 +1,5 @@
-# Run inside the single SSH session. Check compatibility before a Rattle
-# executable can run a v3 instruction (older machines still use the probe).
+# Run inside the single SSH session. Older v3-only collectors reject the
+# protocol check on pre-v3 hardware and fall back to the embedded probe.
 rf_try() {
     case "$1" in /*) ;; *) return ;; esac
     [ -f "$1" ] && [ -x "$1" ] || return
@@ -11,7 +11,7 @@ rf_try() {
     fi
 }
 
-if [ "$1" != shell ] && rf_cpu_compatible; then
+if [ "$1" != shell ] && rf_collector_compatible; then
     rf_path=$(command -v rackfinch 2>/dev/null) || rf_path=
     rf_try "$rf_path"
     if [ -n "${HOME-}" ] && [ "$rf_path" != "$HOME/.local/bin/rackfinch" ]; then

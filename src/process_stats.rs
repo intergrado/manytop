@@ -9,7 +9,6 @@ const LIMIT: usize = 16_384;
 const STAT_LIMIT: usize = 4096;
 const COUNTER_MAX: u64 = 9_007_199_254_740_991;
 
-#[derive(Drop)]
 struct Row<'a> {
     start: u64,
     ticks: u64,
@@ -83,7 +82,6 @@ impl Row<'_> {
     }
 }
 
-#[unconfined]
 fn rows(entries: ReadDir, out: &mut String, buffer: &mut [u8]) -> Result<(), &'static str> {
     let mut count = 0;
     let mut path = String::with_capacity(PROC.len() + 13);
@@ -116,7 +114,6 @@ fn rows(entries: ReadDir, out: &mut String, buffer: &mut [u8]) -> Result<(), &'s
 }
 
 /// Append one full snapshot. Leave the caller's buffer intact on failure.
-#[unconfined]
 pub fn sample(out: &mut String, hz: u64, page_bytes: u64) -> Result<(), &'static str> {
     if hz == 0 || hz > 1_000_000 || page_bytes < 1024 || page_bytes > 1_048_576 || page_bytes % 1024 != 0 {
         return Err("Invalid Linux process clock frequency or page size");

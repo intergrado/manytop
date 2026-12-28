@@ -1,12 +1,23 @@
 #!/usr/bin/env bash
-# Collect the notices for the Rattle runtime and standard library.
+# Collect notices for the Rattle runtime and the baseline Rust collector.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source tools/rattle-source
 root=$(realpath "${RATTLE_LIB:-$dest/library}/..")
 mkdir -p build
+rustc=${RUSTC:-rustc}
+rust_doc=$("$rustc" --print sysroot)/share/doc/rust
+rust_notice=${RUST_STD_NOTICES:-$rust_doc/COPYRIGHT-library.html}
+if [[ ! -s $rust_notice ]]; then
+    echo "Install the matching rust-docs component or set RUST_STD_NOTICES to its COPYRIGHT-library.html." >&2
+    exit 1
+fi
+/bin/cp -f "$rust_notice" build/RUST-STDLIB-NOTICES.html
 out=$PWD/build/THIRD-PARTY-NOTICES.txt
 (
+    printf 'The baseline collector includes the Rust standard library (%s).\n' "$("$rustc" --version)"
+    printf 'Copyright The Rust Project Developers. Apache-2.0 OR MIT.\n'
+    printf 'See RUST-STDLIB-NOTICES.html for credits, dependencies and exceptions.\n\n'
     cd "$root"
     printf 'Rackfinch includes the Rattle standard library and runtime.\n'
     printf 'Rattle\nCopyright 2026 Anthropic PBC\n\n'

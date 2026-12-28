@@ -16,16 +16,15 @@
 #include <time.h>
 #include <unistd.h>
 
-// Run before entering the Rattle runtime, which targets x86-64-v3.
-// The SSH launcher also checks the remote CPU before trying a helper.
-__attribute__((constructor))
-static void check_platform(void) {
+// Link with --wrap=main so no Rattle instructions run on pre-v3 machines.
+// The startup code and the portable collector both target baseline x86-64.
+extern int __real_main(int argc, char **argv, char **envp);
+extern int rf_portable_main(void);
+
+int __wrap_main(int argc, char **argv, char **envp) {
     __builtin_cpu_init();
-    if (!__builtin_cpu_supports("x86-64-v3")) {
-        fputs("rackfinch: this binary needs an x86-64-v3 CPU. "
-              "Use the SSH shell fallback to monitor this machine.\n", stderr);
-        _Exit(126);
-    }
+    if (__builtin_cpu_supports("x86-64-v3")) return __real_main(argc, argv, envp);
+    return rf_portable_main();
 }
 
 enum { SLOTS = 64, MAX_ARGS = 48 };

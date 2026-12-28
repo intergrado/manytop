@@ -2,6 +2,7 @@
 mod canvas;
 mod cli;
 mod collector;
+mod collector_io { pub use std::io::{read, write_all}; }
 mod delta;
 mod demo;
 mod feed;
@@ -235,12 +236,7 @@ fn run(mut options: Options) -> u8 {
 fn main() -> u8 {
     match cli::parse(os::rf_interactive() != 0) {
         Ok(Some(Command::Console(options))) => run(options),
-        Ok(Some(Command::Collector)) => collector::run(false),
-        Ok(Some(Command::Sample)) => collector::run(true),
-        Ok(Some(Command::Protocol)) => {
-            println!("rackfinch/1");
-            0
-        }
+        Ok(Some(Command::Collector(mode))) => collector::run(mode),
         Ok(None) => 0,
         Err(e) => {
             eprintln!("rackfinch: {e}");

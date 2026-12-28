@@ -114,17 +114,23 @@ class Collector(Terminal, MockSSH):
         self.program.chmod(0o700)
         self.assertIn(b", shell)", self.run_app("--once", "local-script"))
 
-    def test_older_cpu_skips_native_even_if_binary_is_present(self):
-        # Use the actual selection logic with a synthetic older x86 CPU.
+    def select_with_flags(self, features):
         flags = self.directory / "cpuinfo"
-        flags.write_text("flags\t: lm sse4_1 sse4_2 cx16 pni ssse3 popcnt\n")
-        self.program.write_text('#!/bin/sh\ntouch "$HOME/attempted"\necho rackfinch/1\n')
-        self.program.chmod(0o700)
+        flags.write_text(f"flags\t: {features}\n")
         selector = (APP.parent / "src/platform.sh").read_text().replace("/proc/cpuinfo", str(flags))
         selector += (APP.parent / "src/select.sh").read_text()
-        result = subprocess.run(["sh", "-c", selector, "test", "auto"], env=self.env,
-                                capture_output=True, timeout=3, check=True)
-        self.assertEqual(result.stdout, b"RF1 shell\n")
+        return subprocess.check_output(["sh", "-c", selector, "test", "auto"],
+                                       env=self.env, input=b"g\n", timeout=3)
+
+    def test_pre_avx_host_selects_portable_native_collector(self):
+        self.installed.symlink_to(APP)
+        result = self.select_with_flags("lm sse2 sse4_1 sse4_2 cx16 pni ssse3 popcnt")
+        self.assertTrue(result.startswith(b"RF1 native\nTT1 "))
+
+    def test_unsupported_cpu_skips_binary(self):
+        self.program.write_text('#!/bin/sh\ntouch "$HOME/attempted"\necho rackfinch/1\n')
+        self.program.chmod(0o700)
+        self.assertEqual(self.select_with_flags("sse2 sse4_1"), b"RF1 shell\n")
         self.assertFalse((self.directory / "attempted").exists())
 
     def test_native_delta_reader_handles_churn_and_invalid_references(self):

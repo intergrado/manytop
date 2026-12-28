@@ -12,7 +12,8 @@ crates=()
 for crate in core os access global alloc heap std; do
     crates+=("$crate=$project/build/std/$crate.rti")
 done
-for module in host_stats metrics process rates delta; do
+ln -s "$project/src/host_stats.rs" "$scratch/host_stats.rs"
+for module in metrics process rates delta; do
     ln -s "$project/src/$module.rt" "$scratch/$module.rt"
 done
 ln -s "$project/tests/delta_checks.rt" "$scratch/delta_checks.rt"

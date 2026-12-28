@@ -1,8 +1,11 @@
 //! Native stdin/stdout endpoint. No terminal setup, network listener or
 //! child processes. Each request is exactly one ASCII command on a line.
+use crate::collector_io as io;
 use crate::{delta, host_stats, os, process_stats};
-use std::io;
 
+pub const VERSION: &str = "rackfinch 0.4.1";
+pub const PROTOCOL: &str = "rackfinch/1";
+pub const USAGE: &str = "usage: rackfinch --collector [--once | --protocol]";
 pub const HELP: &str = "\
 rackfinch --collector  ·  Linux CPU, memory and process counters
 
@@ -18,7 +21,18 @@ Send one command per line on stdin. Responses go to stdout.
 
 Example    printf 'g\\np\\n' | rackfinch --collector";
 
-#[derive(Drop)]
+pub enum Mode { Stream, Sample, Protocol, Help }
+
+pub fn mode(arg: Option<&str>) -> Option<Mode> {
+    match arg {
+        None => Some(Mode::Stream),
+        Some("--once") => Some(Mode::Sample),
+        Some("--protocol") => Some(Mode::Protocol),
+        Some("-h" | "--help") => Some(Mode::Help),
+        _ => None,
+    }
+}
+
 struct Collector {
     ticks: u64,
     page: u64,
@@ -28,7 +42,6 @@ struct Collector {
 }
 
 impl Collector {
-    #[unconfined]
     fn answer(&mut self, command: u8) -> Result<(), &'static str> {
         self.buffer.clear();
         let reply = match command {
@@ -62,7 +75,6 @@ impl Collector {
     }
 }
 
-#[unconfined]
 fn serve(once: bool) -> Result<(), &'static str> {
     let mut collector = Collector {
         ticks: os::rf_clock_ticks().max(0) as u64,
@@ -102,8 +114,19 @@ fn serve(once: bool) -> Result<(), &'static str> {
     }
 }
 
-#[unconfined]
-pub fn run(once: bool) -> u8 {
+pub fn run(mode: Mode) -> u8 {
+    let once = match mode {
+        Mode::Stream => false,
+        Mode::Sample => true,
+        Mode::Protocol => {
+            println!("{PROTOCOL}");
+            return 0;
+        }
+        Mode::Help => {
+            println!("{HELP}");
+            return 0;
+        }
+    };
     match serve(once) {
         Ok(()) => 0,
         Err(message) => {

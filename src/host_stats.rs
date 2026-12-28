@@ -1,6 +1,6 @@
 //! Read local Linux host counters and emit the same record as the remote probe.
-use crate::metrics::CORE_LIMIT;
-use crate::rates::MAX_COUNTER;
+pub const CORE_LIMIT: usize = 128;
+const MAX_COUNTER: u64 = 9_007_199_254_740_991;
 use std::fmt::Write;
 use std::fs::File;
 use std::io::Read;
@@ -10,7 +10,7 @@ const MEMINFO_LIMIT: usize = 64 * 1024;
 const CPU_ERROR: &str = "Invalid /proc/stat counters";
 const MEMORY_ERROR: &str = "Invalid /proc/meminfo counters";
 
-fn fields(line: &str) -> impl Iterator<Item = &str> + Drop {
+fn fields(line: &str) -> impl Iterator<Item = &str> {
     // The remote probe's awk splits a line on spaces and tabs.
     line.split(|c| c == ' ' || c == '\t').filter(|field| !field.is_empty())
 }
@@ -104,7 +104,6 @@ pub fn parse(stats: &str, memory: &str, out: &mut String) -> Result<(), &'static
     Ok(())
 }
 
-#[unconfined]
 fn read(path: &str, limit: usize, error: &'static str) -> Result<String, &'static str> {
     let file = File::open(path).map_err(|_| error)?;
     let mut contents = String::new();
@@ -113,7 +112,6 @@ fn read(path: &str, limit: usize, error: &'static str) -> Result<String, &'stati
     Ok(contents)
 }
 
-#[unconfined]
 pub fn sample(out: &mut String) -> Result<(), &'static str> {
     let stats = read("/proc/stat", STAT_LIMIT, "Cannot read /proc/stat")?;
     let memory = read("/proc/meminfo", MEMINFO_LIMIT, "Cannot read /proc/meminfo")?;

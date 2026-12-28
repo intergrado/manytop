@@ -1,8 +1,27 @@
 # Build and test a release
 
-Start at the repository root on x86-64-v3 Linux. Follow [Build from source](../README.md#build-from-source) first. Use an ordinary user account. Neither the build nor the package tests require root.
+Start at the repository root. [Build from source](../README.md#build-from-source) describes the native Cargo build for Windows, Linux and macOS. Use an ordinary user account.
+
+## Build the x86-64 Linux distribution
+
+The distribution includes the Rattle runtime plus a baseline x86-64 build in one static executable. Use an x86-64-v3 Linux build host with Bash, GNU Make, GCC, GNU binutils, coreutils, curl, tar and Rust with the 2024 edition.
+
+```sh
+rustup target add x86_64-unknown-linux-musl
+rustup component add rust-docs
+make toolchain
+make
+./rackfinch --demo
+make install
+```
+
+`make toolchain` fetches the [pinned Rattle compiler](https://github.com/Abreto/rattle-prebuilt/releases/tag/build-3237c1496), its upstream library and musl 1.2.6. It verifies checksums and builds the C runtime in `$XDG_CACHE_HOME/rackfinch` (normally `~/.cache/rackfinch`). Only the builder needs x86-64-v3.
 
 ## Test the application
+
+On any native target run `cargo test --locked`, then `cargo build --release --locked` and `python3 -B tests/native.py target/release/rackfinch`. In Windows use `python -B tests/native.py target/release/rackfinch.exe`. The test measures CPU time against a controlled workload, starts local and simulated SSH sessions, and drives keyboard and mouse controls inside a private terminal. The Windows test creates an isolated console. On Linux or macOS, `make test-native` runs all three commands.
+
+The following additional targets apply to the x86-64 Linux distribution.
 
 | Command | Requirements and coverage |
 | --- | --- |
@@ -13,7 +32,7 @@ Start at the repository root on x86-64-v3 Linux. Follow [Build from source](../R
 
 `make proof` is optional. It downloads the pinned Bazel version and upstream proof sources into the local cache. Allow several minutes and several GiB for the first run. Rattle checks the two host percentage functions and the bounds for copying unchanged rows in [rates.rt](../src/rates.rt). The application links with `--unproved`. The remaining code, including timing, the POSIX adapter and SSH handling, is covered by tests. See [Rattle's limitations](https://github.com/anthropics/rattle/blob/main/rattle/README.md#limitations).
 
-## Make the packages
+## Make the x86-64 Linux packages
 
 `make package` creates the portable archive and its checksum in `dist/`. To build the RPM, DEB and Arch packages too, install `rpmbuild` and rootless Podman. The builder uses the host's `dpkg-deb` when available, otherwise it runs the Ubuntu image below. The Arch image provides `makepkg` and its tools.
 
@@ -51,7 +70,42 @@ podman pull docker.io/library/alpine:latest
 make test-packages
 ```
 
-This rebuilds the release, installs via DNF, APT and pacman, and extracts the portable archive on Alpine. Each test checks the installed binary and license hashes, bundled notices, version, local CPU and memory report, demo and collector protocol. Package tests also remove Rackfinch and check that its executable and license are gone. Run `tests/packages.sh dist 0.5.0` to test the existing artifacts without rebuilding.
+This rebuilds the release, installs via DNF, APT and pacman, and extracts the portable archive on Alpine. Each test checks the installed binary and license hashes, bundled notices, version, local CPU and memory report, demo and collector protocol. Package tests also remove Rackfinch and check that its executable and license are gone. Run `tests/packages.sh dist 0.6.0` to test the existing artifacts without rebuilding.
+
+## Build the complete release
+
+Run the [native build](https://github.com/intergrado/rackfinch/actions/workflows/native.yml) manually at the release commit. Its GitHub token is read-only. This job compiles three Windows console executables with the static MSVC runtime, a static Linux ARM64 executable and a universal Mach-O executable. It tests the latter on both Intel and Apple Silicon Macs. Windows i686 runs under the x86 compatibility layer on 64-bit Windows. The Mac signature is ad hoc. The build neither notarizes files nor publishes a release.
+
+```sh
+gh workflow run native.yml --ref main
+gh run list --workflow native.yml --limit 3
+```
+
+Choose the run ID for the commit being packaged. Check all jobs passed. From the same checkout on the Linux packaging host, use a fresh directory for those artifacts. Match the Rust compiler and standard library notices to the toolchain pinned in the workflow.
+
+```sh
+RUN_ID=123456789   # Replace with the successful run ID
+gh run download "$RUN_ID" --dir "build/native-$RUN_ID"
+rustup target add i686-unknown-linux-musl armv7-unknown-linux-musleabihf
+make release-all NATIVE_DIR="build/native-$RUN_ID"
+(cd dist && sha256sum --check SHA256SUMS)
+```
+
+The builder uses Cargo and the Rust toolchain's linker to cross-compile both 32-bit Linux ports. It checks each Windows PE CPU and console subsystem, both Mach-O slices, and each static Linux ELF architecture. The source and release toolchain should use Python 3.10 or later. Package validation requires `ar`, `rpm2cpio`, `cpio`, `xz` and `zstd` as well as the x86-64 packaging tools. The output manifest lists 20 archives. Use those exact names and `SHA256SUMS` for a release.
+
+| Platform | Output |
+| --- | --- |
+| Linux x86-64, ARM64, i686, ARMv7 hard-float | One static binary per CPU, each in RPM, DEB, Arch and tar.gz formats |
+| Windows x64, ARM64, x86 | One ZIP per CPU |
+| macOS Intel and Apple Silicon | One universal tar.gz |
+
+`tests/package-arch.sh STAGE dist VERSION ARCH` checks the package metadata and SHA-256 of every staged file in all three Linux formats. Use `build/stage` for x86-64 and `build/stage-ARCH` for `aarch64`, `i686` and `armv7hf`. For an execution check on another Linux CPU, pass a user-mode emulator to the same runtime tests.
+
+```sh
+python3 -B tests/native.py build/stage-aarch64/usr/bin/rackfinch --runner qemu-aarch64
+python3 -B tests/native.py build/stage-i686/usr/bin/rackfinch --runner qemu-i386
+python3 -B tests/native.py build/stage-armv7hf/usr/bin/rackfinch --runner qemu-arm
+```
 
 ## Build settings
 

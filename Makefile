@@ -2,9 +2,10 @@ PREFIX ?= $(HOME)/.local
 BINDIR ?= $(PREFIX)/bin
 DOCDIR ?= $(PREFIX)/share/doc/rackfinch
 LICENSEDIR ?= $(PREFIX)/share/licenses/rackfinch
+NATIVE_DIR ?= build/native
 export SOURCE_DATE_EPOCH ?= $(shell git log -1 --format=%ct 2>/dev/null || echo 1)
 
-.PHONY: all toolchain clean test test-ssh test-portable benchmark proof notices package release test-packages install
+.PHONY: all toolchain clean test test-ssh test-portable test-native benchmark proof notices package release release-all test-packages install
 
 all:
 	@tools/build
@@ -33,6 +34,11 @@ test-ssh: all
 test-portable: all
 	python3 -B tests/portable.py
 
+test-native:
+	cargo test --locked
+	cargo build --locked --release
+	python3 -B tests/native.py target/release/rackfinch
+
 benchmark: all
 	tests/ssh-loopback.sh python3 -B tests/benchmark-ssh.py
 
@@ -44,6 +50,9 @@ package: all notices
 
 release: package
 	@tools/release
+
+release-all: release
+	@tools/release-all "$(NATIVE_DIR)"
 
 test-packages: release
 	@tests/packages.sh dist "$$(./rackfinch --version | cut -d' ' -f2)"

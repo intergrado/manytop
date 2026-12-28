@@ -22,7 +22,13 @@ A plain session starts silently when piped. `rackfinch --collector --protocol` p
 TT1 total idle memory_kib available_kib cpu_count [core_total core_idle]...
 ```
 
-Fields are space-separated unsigned decimal counters. Total ticks include user, nice, system, idle, I/O wait, IRQ, soft IRQ and steal. Inactive ticks include idle and I/O wait. Each CPU pair follows the same convention. The aggregate includes all CPUs. Individual pairs follow the first 128 online CPUs in the order reported by the kernel.
+Fields are space-separated unsigned decimal counters. Total ticks include busy and inactive time. The unit is consistent within a host's series and may differ between operating systems. The aggregate covers all CPUs. Individual pairs follow the first 128 logical CPUs in the order reported by the OS.
+
+| System | CPU source | Memory source |
+| --- | --- | --- |
+| Linux | `/proc/stat`, with idle and I/O wait counted as inactive | `/proc/meminfo` with `MemAvailable` or a compatibility estimate |
+| macOS | Mach per-processor CPU load counters | Physical RAM minus nonpurgeable internal, wired and compressed pages |
+| Windows | Processor performance counters, with idle already included in kernel time | Available and total physical memory from `GlobalMemoryStatusEx` |
 
 Compute host utilization across two compatible readings by dividing the change in active ticks by the change in total ticks. Discard the baseline if CPU count changes, counters decrease, total time stalls or the inactive delta exceeds the total delta. Memory usage is total minus available. The [Linux procfs guide](https://docs.kernel.org/filesystems/proc.html) describes the underlying counters.
 
@@ -35,9 +41,9 @@ TPK offset length
 TPE
 ```
 
-A snapshot starts with one `TP1` header and ends with `TPE`. Between them, the collector can emit any number of rows up to 16,384 after expansion. A full snapshot contains only `TPR` rows. The collector gets the tick frequency and page size from [sysconf](https://man7.org/linux/man-pages/man3/sysconf.3.html). The time reference is [host uptime](https://man7.org/linux/man-pages/man5/proc_uptime.5.html).
+A snapshot starts with one `TP1` header and ends with `TPE`. Between them, the collector can emit any number of rows up to 16,384 after expansion. A full snapshot contains only `TPR` rows. Use the units from the header for every snapshot. On Linux they come from [sysconf](https://man7.org/linux/man-pages/man3/sysconf.3.html) and the reference clock is [host uptime](https://man7.org/linux/man-pages/man5/proc_uptime.5.html). Windows and macOS normalize CPU time to microseconds (1,000,000 ticks per second) and resident memory to KiB (1,024 bytes per unit). Their uptime clock is monotonic. The start field identifies one process lifetime and has no shared epoch across machines.
 
-Each `TPR` uses the process's own user plus system ticks from [proc_pid_stat](https://man7.org/linux/man-pages/man5/proc_pid_stat.5.html), with no children added. The command field is the kernel name, up to 64 bytes. Non-printable bytes and spaces become underscores. A row is skipped if its process disappears or cannot be read. Numeric counters are bounded to 2^53 − 1 for compatibility with the shell collector.
+Each `TPR` uses cumulative user plus kernel CPU time for that process. Linux reads [process stat records](https://man7.org/linux/man-pages/man5/proc_pid_stat.5.html), macOS uses libproc and Windows reads process times and working sets. Windows uses `A` for active processes, since scheduling states belong to individual threads. Only the process name is sent, up to 64 bytes. Non-printable bytes and spaces become underscores. A row is skipped if its process disappears or cannot be read. Numeric counters are bounded to 2^53 − 1 for compatibility with the shell collector.
 
 A `TPK` copies a contiguous run of identical `TPR` rows from the previous complete snapshot in **wire order**, before any sorting. Offsets start at zero. Lengths must be positive, in order, within the previous snapshot and non-overlapping. Expand each run in place. Rows omitted from the new list are gone. Use the complete reconstructed result as the next baseline. A `g` between process requests has no effect on that baseline.
 
@@ -47,8 +53,8 @@ For example, after a three-row snapshot, `TPK 1 2` reuses its second and third r
 
 ## Console negotiation
 
-Over SSH the console sends a fixed, embedded shell command. It checks for baseline x86-64 and calls a candidate's `--collector --protocol` with stdin disconnected. A matching reply and a successful exit select the same binary in `--collector` mode. The launcher emits one `RF1 native` or `RF1 shell` line identifying the selected collector. Direct collector sessions have no such prefix. The shell fallback handles `g` and `p` requests and stops at EOF.
+The first remote command is `rackfinch --collector`. It works with POSIX shells, Windows Command Prompt and PowerShell. The dashboard sends `g` and accepts a valid `TT1` record as the first host sample. Native sessions need no launcher prefix. The parser accepts both LF and CRLF endings.
 
-On x86-64-v3 hosts, Rackfinch runs the Rattle build. On older x86-64 hosts, a startup dispatcher selects a baseline build before running any v3 instructions. Both builds live in one statically linked executable, support the dashboard and collector, and return `rackfinch/1` for the protocol check. If the installed executable cannot load or declines the check, auto mode uses the shell probe.
+If that command is missing or incompatible, the console can reconnect using a fixed POSIX launcher. The launcher checks candidates on `PATH` and in `$HOME/.local/bin`, plus `/opt/homebrew/bin` and `/usr/local/bin` on macOS. It runs `--collector --protocol` with stdin disconnected to preserve the first request. The launcher announces `RF1 native` or `RF1 shell` and stays on that connection. The Linux shell probe supports `g` and `p` and stops at EOF. Use `--backend native` to require the native protocol and `--backend shell` to force the Linux probe.
 
-The local console invokes its own executable through `/proc/self/exe`. No SSH, shell, or PATH lookup is needed for local native sampling.
+The Linux x86-64 distribution starts its own local collector through `/proc/self/exe`. Other native builds run that same collector on a local worker thread. Neither path uses SSH, a local shell or a `PATH` lookup for local native sampling.

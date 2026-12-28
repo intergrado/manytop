@@ -8,14 +8,14 @@
 Name: rackfinch
 Version: %{rackfinch_version}
 Release: 1
-Summary: Terminal monitor for local and remote Linux machines
+Summary: Terminal monitor for local and remote machines
 License: MIT
 URL: https://github.com/intergrado/rackfinch
-BuildArch: x86_64
+ExclusiveArch: x86_64 aarch64 i686 armv7hl
 Recommends: openssh-clients
 
 %description
-Watch live CPU and memory use on one or more Linux machines in a terminal.
+Watch CPU and memory use on Linux, macOS and Windows hosts in one terminal.
 Rackfinch samples local machines directly and connects to remote machines
 with SSH.
 

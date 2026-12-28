@@ -1,74 +1,104 @@
 # Rackfinch
 
-Watch CPU and memory use across Linux machines in one terminal. Four hosts get a 2×2 grid. Double-click a machine or press **Enter** to see individual CPUs and processes ranked by their **current** CPU usage.
+Watch **Linux, Windows and macOS** machines in one terminal. Four machines get a 2×2 grid with CPU and memory history. Double-click a tile or press **Enter** to inspect individual CPUs and processes ranked by their current CPU usage.
 
-![Rackfinch dashboard with CPU and memory history for four simulated machines](docs/preview.png)
+![Rackfinch dashboard showing four simulated machines](docs/preview.png)
 
-**One executable runs both the dashboard and the collector.** It reads local counters directly and uses one persistent SSH connection per remote host. You can start with ordinary SSH access and install the same executable on remote hosts later for more efficient sampling. There is no daemon to configure or extra port to open.
-
-## Install on Linux
-
-[**Download Rackfinch 0.5.0**](https://github.com/intergrado/rackfinch/releases/tag/v0.5.0) for **x86-64** (also called **amd64**). All four downloads contain the same statically linked executable. Both modes run on older CPUs without AVX or AVX2. Neither a system glibc nor a Rattle installation is required. Other architectures, including ARM, can be monitored remotely with the shell collector.
-
-Choose one download below. Run the corresponding command in the directory where you saved it.
-
-| Distribution | Download | Install |
-| --- | --- | --- |
-| Fedora and RPM-based systems with DNF | [RPM](https://github.com/intergrado/rackfinch/releases/download/v0.5.0/rackfinch-0.5.0-1.x86_64.rpm) | `sudo dnf install ./rackfinch-0.5.0-1.x86_64.rpm` |
-| Debian, Ubuntu and derivatives | [DEB](https://github.com/intergrado/rackfinch/releases/download/v0.5.0/rackfinch_0.5.0-1_amd64.deb) | `sudo apt install ./rackfinch_0.5.0-1_amd64.deb` |
-| Arch Linux and derivatives | [Arch package](https://github.com/intergrado/rackfinch/releases/download/v0.5.0/rackfinch-0.5.0-1-x86_64.pkg.tar.zst) | `sudo pacman -U ./rackfinch-0.5.0-1-x86_64.pkg.tar.zst` |
-| Any x86-64 Linux, without root | [Portable archive](https://github.com/intergrado/rackfinch/releases/download/v0.5.0/rackfinch-0.5.0-linux-x86_64.tar.gz) | Follow the two commands below. |
-
-To check a download before installing, save [SHA256SUMS](https://github.com/intergrado/rackfinch/releases/download/v0.5.0/SHA256SUMS) beside it and run `sha256sum --check --ignore-missing SHA256SUMS`. Look for `OK` next to the file you chose. The packages are unsigned.
-
-For the portable archive, extract it and copy the executable to a directory on your `PATH`.
+**One executable per platform runs both the dashboard and the native collector.** Mix operating systems and CPU types in the same grid. Rackfinch reads local counters directly and keeps one SSH connection open per remote host. There is no background service or extra listening port.
 
 ```sh
-tar -xzf rackfinch-0.5.0-linux-x86_64.tar.gz
-install -Dm755 rackfinch-0.5.0-linux-x86_64/rackfinch "$HOME/.local/bin/rackfinch"
-```
-
-If `~/.local/bin` is outside your `PATH`, run `~/.local/bin/rackfinch` directly. The archive also includes the source, license and third-party notices.
-
-## First run
-
-```sh
-rackfinch --demo             # Try the controls with four simulated hosts
-rackfinch                    # Watch this machine
+rackfinch --demo             # Try the controls without connecting anywhere
+rackfinch                    # Watch this computer
 rackfinch atlas birch cinder delta
 rackfinch --local -i 3 ops@buildbox
 ```
 
-Replace the example names with your own hostnames or SSH aliases. Use a UTF-8 terminal with at least 80 columns and 24 lines. Try `--ascii` for fonts without Braille characters, `--no-color` to turn off color, or `--color` to override `NO_COLOR`.
+## Install Rackfinch 0.6.0
 
-### Connect to remote machines
+Choose the build for the machine where you will run it. [All downloads](https://github.com/intergrado/rackfinch/releases/tag/v0.6.0) include Rackfinch, the MIT license and third-party notices. The packages are unsigned. The Mac executable has a local ad hoc signature and is not notarized. [SHA256SUMS](https://github.com/intergrado/rackfinch/releases/download/v0.6.0/SHA256SUMS) lists the checksums of the downloads.
 
-1. Install the OpenSSH client on the dashboard machine if needed. The package is `openssh-clients` on Fedora, `openssh-client` on Debian and Ubuntu, or `openssh` on Arch.
-2. Connect once with `ssh atlas` and verify the host key. Set up a key or SSH agent so `ssh -o BatchMode=yes atlas true` works without prompting. Use `~/.ssh/config` for usernames, ports, identity files and jump hosts.
-3. Run `rackfinch --once atlas`. The line ends with `native` or `shell` to show which collector answered. Run `rackfinch atlas` for the live dashboard.
+### Windows
 
-**Local names skip SSH.** Rackfinch matches the kernel hostname, its short form and loopback names (`localhost`, `127.0.0.1`, `::1` and `[::1]`), ignoring case and a trailing dot. A matching `user@host` keeps its label and samples as the current local user. Other aliases go through SSH. No DNS lookup is used to decide.
+| Processor | Download |
+| --- | --- |
+| 64-bit Intel or AMD | [Windows x64 ZIP](https://github.com/intergrado/rackfinch/releases/download/v0.6.0/rackfinch-0.6.0-windows-x86_64.zip) |
+| Windows on ARM | [Windows ARM64 ZIP](https://github.com/intergrado/rackfinch/releases/download/v0.6.0/rackfinch-0.6.0-windows-aarch64.zip) |
+| 32-bit x86 | [Windows x86 ZIP](https://github.com/intergrado/rackfinch/releases/download/v0.6.0/rackfinch-0.6.0-windows-i686.zip) |
 
-### Enable native collection on a remote machine
+Check a download in PowerShell with `Get-FileHash .\rackfinch-0.6.0-windows-x86_64.zip -Algorithm SHA256`, substituting your ZIP name. Compare the hash with the matching line in `SHA256SUMS`.
 
-Install the same package there, or copy your local executable to a remote x86-64 Linux account. These commands assume `rackfinch` is on your local `PATH`.
+Extract the ZIP, open **Windows Terminal** in the folder containing `rackfinch.exe` and run the following PowerShell command.
 
-```sh
-ssh atlas 'mkdir -p "$HOME/.local/bin"'
-scp "$(command -v rackfinch)" atlas:.local/bin/rackfinch
-ssh atlas 'chmod 755 "$HOME/.local/bin/rackfinch"'
-rackfinch --backend native --once atlas
+```powershell
+.\rackfinch.exe --demo
 ```
 
-The dashboard starts the collector over SSH and closes it when the session ends. It never installs files remotely. Press **r** to reconnect after installing or upgrading a collector.
+Add that folder to your user `Path` and open a fresh terminal to use `rackfinch` from any directory. The same executable supports `--console` and `--collector`.
 
-| Option | How collection works |
+### macOS
+
+[**Download the universal Mac archive**](https://github.com/intergrado/rackfinch/releases/download/v0.6.0/rackfinch-0.6.0-macos-universal.tar.gz) for Apple Silicon and Intel Macs. Both architectures are in the same executable. From your download directory, run the following commands.
+
+```sh
+shasum -a 256 rackfinch-0.6.0-macos-universal.tar.gz
+tar -xzf rackfinch-0.6.0-macos-universal.tar.gz
+mkdir -p "$HOME/.local/bin"
+install -m 755 rackfinch-0.6.0-macos-universal/rackfinch "$HOME/.local/bin/rackfinch"
+"$HOME/.local/bin/rackfinch" --demo
+```
+
+Check the first command's output against `SHA256SUMS` before installing. If macOS asks you to review the downloaded program, see [Apple's instructions for opening apps](https://support.apple.com/en-us/102445).
+
+### Linux
+
+Run `uname -m` to check your CPU. All Linux downloads are statically linked. Every format in a row installs the same executable. The x86-64 build works on older processors without AVX or AVX2. The 32-bit Intel build requires SSE2.
+
+| CPU | Debian / Ubuntu | Fedora / DNF | Arch family | Portable |
+| --- | --- | --- | --- | --- |
+| x86-64 | [DEB](https://github.com/intergrado/rackfinch/releases/download/v0.6.0/rackfinch_0.6.0-1_amd64.deb) | [RPM](https://github.com/intergrado/rackfinch/releases/download/v0.6.0/rackfinch-0.6.0-1.x86_64.rpm) | [Arch](https://github.com/intergrado/rackfinch/releases/download/v0.6.0/rackfinch-0.6.0-1-x86_64.pkg.tar.zst) | [tar.gz](https://github.com/intergrado/rackfinch/releases/download/v0.6.0/rackfinch-0.6.0-linux-x86_64.tar.gz) |
+| ARM64 | [DEB](https://github.com/intergrado/rackfinch/releases/download/v0.6.0/rackfinch_0.6.0-1_arm64.deb) | [RPM](https://github.com/intergrado/rackfinch/releases/download/v0.6.0/rackfinch-0.6.0-1.aarch64.rpm) | [Arch](https://github.com/intergrado/rackfinch/releases/download/v0.6.0/rackfinch-0.6.0-1-aarch64.pkg.tar.zst) | [tar.gz](https://github.com/intergrado/rackfinch/releases/download/v0.6.0/rackfinch-0.6.0-linux-aarch64.tar.gz) |
+| 32-bit x86 (i686) | [DEB](https://github.com/intergrado/rackfinch/releases/download/v0.6.0/rackfinch_0.6.0-1_i386.deb) | [RPM](https://github.com/intergrado/rackfinch/releases/download/v0.6.0/rackfinch-0.6.0-1.i686.rpm) | [Arch](https://github.com/intergrado/rackfinch/releases/download/v0.6.0/rackfinch-0.6.0-1-i686.pkg.tar.zst) | [tar.gz](https://github.com/intergrado/rackfinch/releases/download/v0.6.0/rackfinch-0.6.0-linux-i686.tar.gz) |
+| ARMv7 hard-float | [DEB](https://github.com/intergrado/rackfinch/releases/download/v0.6.0/rackfinch_0.6.0-1_armhf.deb) | [RPM](https://github.com/intergrado/rackfinch/releases/download/v0.6.0/rackfinch-0.6.0-1.armv7hl.rpm) | [Arch](https://github.com/intergrado/rackfinch/releases/download/v0.6.0/rackfinch-0.6.0-1-armv7h.pkg.tar.zst) | [tar.gz](https://github.com/intergrado/rackfinch/releases/download/v0.6.0/rackfinch-0.6.0-linux-armv7hf.tar.gz) |
+
+Download one file and [SHA256SUMS](https://github.com/intergrado/rackfinch/releases/download/v0.6.0/SHA256SUMS) into the same directory. Run `sha256sum --check --ignore-missing SHA256SUMS` and look for `OK` beside the chosen file. Use the command for your package manager, substituting the file you downloaded for the x86-64 example.
+
+```sh
+sudo apt install ./rackfinch_0.6.0-1_amd64.deb
+sudo dnf install ./rackfinch-0.6.0-1.x86_64.rpm
+sudo pacman -U ./rackfinch-0.6.0-1-x86_64.pkg.tar.zst
+```
+
+For a portable installation without root, use the tar archive for your CPU.
+
+```sh
+tar -xzf rackfinch-0.6.0-linux-x86_64.tar.gz
+install -Dm755 rackfinch-0.6.0-linux-x86_64/rackfinch "$HOME/.local/bin/rackfinch"
+```
+
+On Linux or macOS, add `~/.local/bin` to `PATH` or run `~/.local/bin/rackfinch` directly.
+
+## Connect to remote machines
+
+1. Install the OpenSSH client on the dashboard machine and enable SSH access on each remote host. On Windows, use the [OpenSSH Client and Server optional features](https://learn.microsoft.com/en-us/windows-server/administration/openssh/openssh-install-firstuse) as needed. On macOS, turn on [Remote Login](https://support.apple.com/guide/mac-help/allow-a-remote-computer-to-access-your-mac-mchlp1066/mac) for the accounts you want to monitor.
+2. Install the build that matches each remote machine. Make sure the SSH session can find `rackfinch` on its `PATH`. Linux hosts can also use an embedded shell probe with no installation.
+3. Connect with `ssh atlas` and verify the host key. Configure a key or agent so `ssh -o BatchMode=yes atlas true` works without prompting on Unix. On Windows, test with `ssh -o BatchMode=yes atlas hostname`. Use SSH aliases for custom usernames, ports, identity files and jump hosts.
+4. Check the native collector with `ssh atlas rackfinch --collector --protocol`. It should print `rackfinch/1`. Then run `rackfinch --once atlas` to see calculated percentages and the chosen collector.
+
+For example, if `atlas` is Linux, `birch` is a Mac and `cinder` runs Windows, start a four-host grid with `rackfinch --local atlas birch cinder`. Use a UTF-8 terminal with at least 80 columns and 24 lines. Try `--ascii` for fonts without Braille characters, `--no-color` to disable color or `--color` to override `NO_COLOR`.
+
+**Local names skip SSH.** Rackfinch recognizes the hostname, its short form and loopback names (`localhost`, `127.0.0.1`, `::1` and `[::1]`), ignoring case and a trailing dot. A matching `user@host` keeps its label and samples as the current local user. Other aliases go through SSH. No DNS lookup is used to decide.
+
+### Collector selection
+
+The dashboard starts remote collectors on demand and never installs software for you. Press **r** to reconnect after upgrading a host.
+
+| Option | Behavior |
 | --- | --- |
-| `--backend auto` (default) | Sample locally with the running executable. On remote x86-64 hosts, check `rackfinch` on `PATH` and then `~/.local/bin/rackfinch`. Fall back to the embedded shell probe if neither answers the protocol check. |
-| `--backend native` | Require the compiled collector. An unavailable collector shows an error on that machine's tile. |
-| `--backend shell` | Use the embedded probe. It needs `sh` and `awk`, plus `getconf` for process details. |
+| `--backend auto` | Default. Use native collection locally. Over SSH, run `rackfinch --collector`. If the command is missing, try Unix install locations and finally the Linux shell probe. |
+| `--backend native` | Require native collection. A missing collector produces an error in the affected tile. |
+| `--backend shell` | Force the Linux probe. It needs `sh` and `awk`, plus `getconf` for process details. |
 
-Both collectors read Linux `/proc` with the login user's permissions. SSH uses strict host key checking and disables prompts, forwarding and connection sharing. A disconnected host retries independently, starting at two seconds and backing off to thirty.
+The Unix fallback checks `~/.local/bin/rackfinch` and, on Macs, the usual Homebrew locations. For Windows, verify that `ssh atlas rackfinch --version` works from a fresh SSH session. Each collector reads counters with the login user's permissions. SSH uses strict host key checking and disables prompts, forwarding and connection sharing. Disconnected hosts retry independently, starting at two seconds and backing off to thirty.
 
 ## Controls
 
@@ -90,13 +120,13 @@ The refresh interval defaults to **1 second**. Start at a different interval wit
 
 ![Rackfinch detail view with simulated processes sorted by interval CPU usage](docs/details.png)
 
-- **CPU** shows the share of busy time across logical CPUs between two readings. Idle and I/O wait count as inactive. Individual CPU bars cover up to 128 CPUs. When space is tight, each group shows its busiest CPU.
-- **MEM** shows used physical memory out of total RAM. Used memory is `MemTotal − MemAvailable`, with an estimate for older kernels. These are host counters and can differ from container limits.
+- **CPU** shows the share of busy time across logical CPUs between two readings. Idle time counts as inactive, as does Linux I/O wait. Individual CPU bars cover up to 128 CPUs. When space is tight, each group shows its busiest CPU.
+- **MEM** shows used physical memory out of total RAM. Linux uses `MemTotal − MemAvailable` when available. Windows reports total minus available physical RAM. macOS estimates use from nonpurgeable application, wired and compressed memory. These host counters can differ from container limits.
 - **Charts** run from 0 to 100%, with the newest point on the right. Every row has one color. The highest occupied row gets the brightest shade, so a chart peaking at 50% uses the brighter half of the gradient. Each host keeps up to 480 samples in memory.
 - **Fleet** combines current, live hosts. CPU is weighted by logical CPU count and memory by total RAM.
-- **Processes** are sorted by CPU use over the latest interval. A fully busy logical CPU is 100%, so a multithreaded process can exceed 100%. A new process shows `--` until two readings match its PID and start time. `RSS` is resident memory and `S` is the process state.
+- **Processes** are sorted by CPU use over the latest interval. A fully busy logical CPU is 100%, so a multithreaded process can exceed 100%. A new process shows `--` until two readings match its PID and start time. `RSS` is resident memory (working set on Windows). `S` is the process state. Windows uses `A` for active processes.
 
-Only the machine open in details sends process data. Native collectors send a full first snapshot, then reuse unchanged rows. The list includes up to 16,384 readable processes and flags partial results. The command column uses the kernel process name and excludes command-line arguments.
+Only the machine open in details sends process data. Native collectors send a full first snapshot, then reuse unchanged rows. The list includes up to 16,384 readable processes and flags partial results. The command column shows the process name without its arguments. System permissions can hide processes.
 
 ## Host files, reports and collector mode
 
@@ -115,32 +145,28 @@ rackfinch -f servers.txt -i 2
 rackfinch --once -f servers.txt           # One line per machine with percentages
 rackfinch --snapshot -f servers.txt       # Print the grid once
 rackfinch --collector --once              # Raw cumulative host counters
-printf 'g\np\nq\n' | rackfinch --collector
+printf 'g\np\nq\n' | rackfinch --collector   # POSIX shell
 ```
 
 Redirected dashboard output defaults to a snapshot. Use `COLUMNS` and `LINES` to set its size. Reports and snapshots exit with `0` for success, `1` if a host failed or `2` for usage errors. See `rackfinch --help` and the [collector protocol](docs/collector.md) for all commands and wire formats.
 
 ## Build from source
 
-Build on **x86-64-v3 Linux** with Bash, GNU Make, GCC, GNU binutils, coreutils, curl, tar and a recent stable Rust toolchain with the 2024 edition. The finished executable runs on baseline x86-64 Linux.
+For a native build on Linux, macOS or Windows, install a recent [Rust toolchain](https://rustup.rs/) and the platform's C linker. Windows uses the Visual Studio C++ build tools. On macOS, install the Xcode command line tools.
 
 ```sh
 git clone https://github.com/intergrado/rackfinch.git
 cd rackfinch
-rustup target add x86_64-unknown-linux-musl
-rustup component add rust-docs
-make toolchain
-make
-./rackfinch --demo
-make install                    # Defaults to ~/.local
+cargo build --release --locked
+cargo test --locked
 ```
 
-`make toolchain` fetches a [pinned Rattle compiler](https://github.com/Abreto/rattle-prebuilt/releases/tag/build-3237c1496), its [upstream standard library](https://github.com/anthropics/rattle/tree/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle) and musl 1.2.6. It verifies checksums and builds the static C runtime in `$XDG_CACHE_HOME/rackfinch` (normally `~/.cache/rackfinch`).
+Run `target/release/rackfinch --demo` or `.\target\release\rackfinch.exe --demo` on Windows.
 
-The dashboard and collector share application code. At startup, a small C dispatcher selects the Rattle build on x86-64-v3 CPUs and a baseline build compiled with Rust on older machines. The latter uses the same modules with Rattle-specific annotations removed at build time. Both paths are linked into one executable.
+The dashboard, SSH client logic and process ranking share [Rattle sources](https://github.com/intergrado/rackfinch/tree/main/src). A build step removes Rattle-specific annotations for Rust compilation. The x86-64 Linux distribution also includes the [Rattle runtime](https://github.com/anthropics/rattle/tree/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle). A startup dispatcher selects it on x86-64-v3 CPUs and selects the baseline build on older machines.
 
-See the [build and packaging guide](https://github.com/intergrado/rackfinch/blob/main/packaging/README.md) for test requirements, the scope of the Rattle proofs and instructions for building all three packages.
+See the [build and packaging guide](https://github.com/intergrado/rackfinch/blob/main/packaging/README.md) for the Rattle build, native tests, proof scope and distribution packages.
 
 ## License
 
-Rackfinch is available under the [MIT license](https://github.com/intergrado/rackfinch/blob/main/LICENSE). Binary distributions include `THIRD-PARTY-NOTICES.txt` and `RUST-STDLIB-NOTICES.html` for bundled components.
+Rackfinch is available under the [MIT license](https://github.com/intergrado/rackfinch/blob/main/LICENSE). Binary distributions include `THIRD-PARTY-NOTICES.txt` and `RUST-STDLIB-NOTICES.html`.

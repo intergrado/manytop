@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ $# != 3 || ! ${3:-} =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-    printf 'Usage: %s STAGING_DIR OUTPUT_DIR VERSION (major.minor.patch)\n' "$0" >&2
+if [[ $# -lt 3 || $# -gt 4 || ! ${3:-} =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    printf 'Usage: %s STAGING_DIR OUTPUT_DIR VERSION [x86_64|aarch64|i686|armv7hf]\n' "$0" >&2
     exit 2
 fi
 
@@ -19,10 +19,20 @@ fi
 recipes="$(cd -- "$(dirname -- "$0")/../packaging" && pwd -P)"
 staging="$(realpath -e -- "$1")"
 version=$3
+target=${4-x86_64}
 arch_image=${RACKFINCH_ARCH_IMAGE:-localhost/rackfinch-arch:latest}
 deb_image=${RACKFINCH_DEB_IMAGE:-docker.io/library/ubuntu:22.04}
 
-for tool in rpmbuild podman; do
+# Package labels follow each distribution's spelling of the same target.
+case "$target" in
+    x86_64)  rpm_arch=x86_64;  deb_arch=amd64; pkg_arch=x86_64 ;;
+    aarch64) rpm_arch=aarch64; deb_arch=arm64; pkg_arch=aarch64 ;;
+    i686)    rpm_arch=i686;    deb_arch=i386;  pkg_arch=i686 ;;
+    armv7hf) rpm_arch=armv7hl; deb_arch=armhf; pkg_arch=armv7h ;;
+    *) printf 'Unsupported package architecture: %s\n' "$target" >&2; exit 2 ;;
+esac
+
+for tool in readelf rpmbuild podman; do
     if ! command -v "$tool" >/dev/null; then
         printf 'Install %s to build Rackfinch Linux packages.\n' "$tool" >&2
         exit 1
@@ -42,17 +52,34 @@ payload="$work/payload"
 docdir=usr/share/doc/rackfinch
 licenses=usr/share/licenses/rackfinch
 install -Dm755 -- "$staging/usr/bin/rackfinch" "$payload/usr/bin/rackfinch"
+# Inspect the exact staged copy without executing it on the build host.
+elf=$(readelf --file-header --program-headers --dynamic "$payload/usr/bin/rackfinch")
+case "$elf" in
+    *ELF64*'little endian'*'X86-64'*) actual=x86_64 ;;
+    *ELF64*'little endian'*'AArch64'*) actual=aarch64 ;;
+    *ELF32*'little endian'*'Intel 80386'*) actual=i686 ;;
+    *ELF32*'little endian'*'ARM'*'hard-float ABI'*) actual=armv7hf ;;
+    *) actual=unknown ;;
+esac
+if [[ $actual != "$target" ]]; then
+    printf 'Expected a %s executable, got %s. Check the staging directory.\n' "$target" "$actual" >&2
+    exit 1
+fi
+if [[ $elf == *INTERP* || $elf == *NEEDED* || $elf != *'Entry point address:'* || $elf != *'LOAD '* ]]; then
+    printf 'Expected a static Rackfinch executable.\n' >&2
+    exit 1
+fi
 for path in "$docdir"/README.md "$docdir"/docs/{preview.png,details.png,collector.md} \
     "$licenses"/{LICENSE,THIRD-PARTY-NOTICES.txt,RUST-STDLIB-NOTICES.html}; do
     install -Dm644 -- "$staging/$path" "$payload/$path"
 done
 find "$payload" -exec touch -h -d "@$SOURCE_DATE_EPOCH" -- {} +
 
-rpm_name="rackfinch-$version-1.x86_64.rpm"
-deb_name="rackfinch_${version}-1_amd64.deb"
-arch_name="rackfinch-$version-1-x86_64.pkg.tar.zst"
+rpm_name="rackfinch-$version-1.$rpm_arch.rpm"
+deb_name="rackfinch_${version}-1_$deb_arch.deb"
+arch_name="rackfinch-$version-1-$pkg_arch.pkg.tar.zst"
 
-RACKFINCH_PAYLOAD="$payload" rpmbuild --quiet -bb --target x86_64 \
+RACKFINCH_PAYLOAD="$payload" rpmbuild --quiet -bb --target "$rpm_arch" \
     --define "_topdir $work/rpm" \
     --define "rackfinch_version $version" \
     --define "_buildhost rackfinch.invalid" \
@@ -68,7 +95,8 @@ deb_root="$work/deb"
 mkdir -- "$deb_root"
 cp -a -- "$payload/." "$deb_root/"
 mkdir -- "$deb_root/DEBIAN"
-sed "s/@VERSION@/$version/g" "$recipes/debian.control" > "$deb_root/DEBIAN/control"
+sed -e "s/@VERSION@/$version/g" -e "s/@ARCH@/$deb_arch/g" \
+    "$recipes/debian.control" > "$deb_root/DEBIAN/control"
 {
     printf 'Source: https://github.com/intergrado/rackfinch\n'
     printf 'Upstream contact: https://github.com/intergrado/rackfinch/issues\n\n'
@@ -98,10 +126,10 @@ fi
 
 mkdir -- "$work/arch"
 cp -- "$recipes/arch/"{PKGBUILD,makepkg.conf} "$work/arch/"
-run_builder --workdir /work/arch --env HOME=/work \
+run_builder --workdir /work/arch --env HOME=/work --env "CARCH=$pkg_arch" \
     --env "RACKFINCH_VERSION=$version" --env RACKFINCH_PAYLOAD=/work/payload \
     --env PKGDEST=/work "$arch_image" \
     makepkg --config makepkg.conf --nodeps --nosign --noconfirm --nocolor
 
-mv -f -- "$work/rpm/RPMS/x86_64/$rpm_name" "$work/$deb_name" "$work/$arch_name" "$output/"
+mv -f -- "$work/rpm/RPMS/$rpm_arch/$rpm_name" "$work/$deb_name" "$work/$arch_name" "$output/"
 printf 'Packaged %s\n' "$output/"{"$rpm_name","$deb_name","$arch_name"}

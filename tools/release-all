@@ -1,0 +1,179 @@
+#!/usr/bin/env python3
+"""Package tested native executables and cross-build the 32-bit Linux ports."""
+import argparse
+import gzip
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import struct
+import subprocess
+import tarfile
+import time
+import zipfile
+
+
+LINUX = {
+    # Release name, Rust target, RPM architecture, DEB architecture, Arch CPU
+    "x86_64": ("x86_64-unknown-linux-musl", "x86_64", "amd64", "x86_64"),
+    "aarch64": ("aarch64-unknown-linux-musl", "aarch64", "arm64", "aarch64"),
+    "i686": ("i686-unknown-linux-musl", "i686", "i386", "i686"),
+    "armv7hf": ("armv7-unknown-linux-musleabihf", "armv7hl", "armhf", "armv7h"),
+}
+WINDOWS = {"x86_64": 0x8664, "aarch64": 0xAA64, "i686": 0x14C}
+DOCS = ("README.md", "docs/collector.md", "docs/preview.png", "docs/details.png")
+DIST = Path("dist")
+EPOCH = int(os.environ.get("SOURCE_DATE_EPOCH", "1"))
+
+
+def require(condition, reason):
+    if not condition:
+        raise SystemExit(reason)
+
+
+def check_binary(platform, binary, version):
+    """Check the target in the executable itself, independently of its name."""
+    data = binary.read_bytes()
+    marker = f"rackfinch {version}".encode()
+    require(marker in data, f"Missing version {version} in {binary}")
+    if platform.startswith("windows-"):
+        cpu = platform.removeprefix("windows-")
+        require(data[:2] == b"MZ" and len(data) >= 64, f"Invalid DOS header in {binary}")
+        pe = struct.unpack_from("<I", data, 60)[0]
+        require(data[pe:pe+4] == b"PE\0\0", f"Missing PE image in {binary}")
+        require(struct.unpack_from("<H", data, pe+4)[0] == WINDOWS[cpu], f"Wrong PE CPU in {binary}")
+        require(struct.unpack_from("<H", data, pe+24+68)[0] == 3, f"Expected a console program in {binary}")
+        require(b"vcruntime140" not in data.lower(), f"Dynamic VC runtime in {binary}")
+    elif platform == "macos-universal":
+        require(data[:4] == b"\xca\xfe\xba\xbe", "Expected a universal Mach-O image")
+        require(struct.unpack_from(">I", data, 4)[0] == 2, "Expected two Mach-O slices")
+        found = set()
+        for i in range(2):
+            cpu, _, start, size, _ = struct.unpack_from(">5I", data, 8 + 20*i)
+            part = data[start:start+size]
+            require(len(part) == size and part[:4] == b"\xcf\xfa\xed\xfe" and marker in part,
+                    "Invalid or mismatched Mach-O slice")
+            require(struct.unpack_from("<I", part, 4)[0] == cpu, "Incorrect Mach-O header")
+            found.add(cpu)
+        require(found == {0x1000007, 0x100000C}, "Missing Intel or Apple Silicon slice")
+    return data
+
+
+def notices(target, linux):
+    meta = subprocess.check_output(["cargo", "metadata", "--locked", "--format-version", "1",
+                                    "--filter-platform", target])
+    packages = json.loads(meta)["packages"]
+    parts = ["Rackfinch native build. Rust standard library notices are in RUST-STDLIB-NOTICES.html."]
+    if linux:
+        runtime = Path(os.environ.get("XDG_CACHE_HOME", Path.home()/".cache")) / "rackfinch/musl-1.2.6/COPYRIGHT"
+        parts.extend(["musl libc (https://musl.libc.org/)", runtime.read_text(encoding="utf-8")])
+    for package in sorted(packages, key=lambda p: p["name"]):
+        if package["name"] == "rackfinch":
+            continue
+        directory = Path(package["manifest_path"]).parent
+        license_file = next((p for p in directory.iterdir() if p.name.lower() == "license-mit"), None)
+        require(license_file and "MIT" in package["license"].split(" OR "),
+                "Review license for " + package["name"])
+        parts.append(f"{package['name']} {package['version']} (MIT)")
+        parts.append(license_file.read_text(encoding="utf-8"))
+    return ("\n\n".join(parts) + "\n").encode()
+
+
+def payload(platform, binary, target, version):
+    files = {f: Path(f).read_bytes() for f in (*DOCS, "LICENSE")}
+    files[binary.name] = check_binary(platform, binary, version)
+    files["THIRD-PARTY-NOTICES.txt"] = notices(target, platform.startswith("linux-"))
+    files["RUST-STDLIB-NOTICES.html"] = Path("build/RUST-STDLIB-NOTICES.html").read_bytes()
+    return files
+
+
+def archive(platform, files, version):
+    base = f"rackfinch-{version}-{platform}"
+    windows = platform.startswith("windows-")
+    path = DIST / (base + (".zip" if windows else ".tar.gz"))
+    if windows:
+        with zipfile.ZipFile(path, "w") as z:
+            stamp = time.gmtime(max(EPOCH, 315532800))[:6]
+            for name, data in sorted(files.items()):
+                entry = zipfile.ZipInfo(f"{base}/{name}", stamp)
+                entry.external_attr = (0o100755 if name == "rackfinch.exe" else 0o100644) << 16
+                z.writestr(entry, data, compress_type=zipfile.ZIP_DEFLATED, compresslevel=9)
+        with zipfile.ZipFile(path) as z:
+            for name, data in files.items():
+                require(z.read(f"{base}/{name}") == data, f"Incorrect ZIP payload: {name}")
+    else:
+        with path.open("wb") as stream, gzip.GzipFile(filename="", fileobj=stream, mode="wb", mtime=EPOCH) as gz:
+            with tarfile.open(fileobj=gz, mode="w") as tar:
+                for name, data in sorted(files.items()):
+                    entry = tarfile.TarInfo(f"{base}/{name}")
+                    entry.size, entry.mtime = len(data), EPOCH
+                    entry.mode = 0o755 if name == "rackfinch" else 0o644
+                    tar.addfile(entry, io.BytesIO(data))
+        with tarfile.open(path, "r:gz") as tar:
+            for name, data in files.items():
+                require(tar.extractfile(f"{base}/{name}").read() == data, f"Incorrect tar payload: {name}")
+    print(f"Verified {path}", flush=True)
+    return path.name
+
+
+def build_32bit(target):
+    env = dict(os.environ, RUSTFLAGS=f"-C linker=rust-lld --remap-path-prefix={Path.home()}=/home/builder")
+    subprocess.run(["cargo", "build", "--release", "--locked", "--target", target], env=env, check=True)
+    return Path(os.environ.get("CARGO_TARGET_DIR", "target")) / target / "release/rackfinch"
+
+
+def linux_packages(cpu, stage, version):
+    subprocess.run(["tools/linux-packages", stage, DIST, version, cpu], check=True)
+    subprocess.run(["tests/package-arch.sh", stage, DIST, version, cpu], check=True)
+    _, rpm, deb, arch = LINUX[cpu]
+    return [f"rackfinch-{version}-1.{rpm}.rpm", f"rackfinch_{version}-1_{deb}.deb",
+            f"rackfinch-{version}-1-{arch}.pkg.tar.zst"]
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("artifacts", type=Path, help="directory populated by gh run download")
+    args = parser.parse_args()
+    version = subprocess.check_output(["./rackfinch", "--version"], text=True).split()[1]
+    require(Path("build/stage/usr/bin/rackfinch").read_bytes() == Path("rackfinch").read_bytes(),
+            "Use make release-all so the x86-64 packages are built first")
+    cpu = "x86_64"
+    subprocess.run(["tests/package-arch.sh", "build/stage", DIST, version, cpu], check=True)
+    # This file was freshly written by the x86-64 release step.
+    outputs = [line.split("  ", 1)[1] for line in (DIST/"SHA256SUMS").read_text().splitlines()]
+    require(len(outputs) == 4, "Expected a fresh x86-64 release")
+    for cpu in WINDOWS:
+        name = f"windows-{cpu}"
+        files = payload(name, args.artifacts/name/"rackfinch.exe", f"{cpu}-pc-windows-msvc", version)
+        outputs.append(archive(name, files, version))
+    name = "macos-universal"
+    files = payload(name, args.artifacts/name/"rackfinch", "aarch64-apple-darwin", version)
+    outputs.append(archive(name, files, version))
+    for cpu in ("aarch64", "i686", "armv7hf"):
+        target = LINUX[cpu][0]
+        platform = f"linux-{cpu}"
+        binary = args.artifacts/platform/"rackfinch" if cpu == "aarch64" else build_32bit(target)
+        files = payload(platform, binary, target, version)
+        stage = Path("build") / f"stage-{cpu}"
+        for name, data in files.items():
+            dest = ("bin" if name == "rackfinch" else
+                    "share/doc/rackfinch" if name in DOCS else "share/licenses/rackfinch")
+            path = stage / "usr" / dest / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+            path.chmod(0o755 if name == "rackfinch" else 0o644)
+        outputs.append(archive(platform, files, version))
+        outputs.extend(linux_packages(cpu, stage, version))
+    require(len(set(outputs)) == len(outputs) == 20, "Incomplete multi-platform release")
+    manual = Path("README.md").read_text(encoding="utf-8")
+    prefix = f"https://github.com/intergrado/rackfinch/releases/download/v{version}/"
+    for name in [*outputs, "SHA256SUMS"]:
+        require(f"]({prefix}{name})" in manual, f"Missing README download link for {name}")
+    lines = [f"{hashlib.sha256((DIST/name).read_bytes()).hexdigest()}  {name}\n" for name in sorted(outputs)]
+    (DIST/"SHA256SUMS").write_text("".join(lines), encoding="ascii")
+    subprocess.run(["sha256sum", "--check", "SHA256SUMS"], cwd=DIST, check=True)
+
+
+if __name__ == "__main__":
+    main()

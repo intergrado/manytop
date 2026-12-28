@@ -66,8 +66,10 @@ fn snapshot(options: &Options, feeds: &mut [Feed], panels: &mut [Panel]) -> u8 {
     }
     let ok = panels.iter().all(|p| p.state == State::Live);
     if options.once {
-        if options.demo > 0 { println!("DEMO"); }
-        for p in panels.iter() { println!("{}", summary(p)); }
+        if options.demo > 0 && !send("DEMO\n") { return 1; }
+        for p in panels.iter() {
+            if !send(&format!("{}\n", summary(p))) { return 1; }
+        }
     } else {
         let (w, h) = size(true);
         let mut view = View::new();
@@ -220,9 +222,9 @@ pub fn entry(args: Vec<String>) -> u8 {
         _ => "manytop --help",
     };
     match cli::parse(os::rf_interactive() != 0, args) {
-        Ok(Some(Command::Console(options))) => run(options),
-        Ok(Some(Command::Collector(mode))) => collector::run(mode),
-        Ok(None) => 0,
+        Ok(Command::Console(options)) => run(options),
+        Ok(Command::Collector(mode)) => collector::run(mode),
+        Ok(Command::Output(text)) => if send(&text) { 0 } else { 1 },
         Err(e) => {
             eprintln!("manytop: {e}\nTry '{help}' for usage and examples.");
             2

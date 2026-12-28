@@ -109,6 +109,8 @@ Every binary can print the scripts. With `manytop` on your `PATH`, run the line 
 | Fish | `manytop --completions fish \| source` | `~/.config/fish/config.fish` |
 | PowerShell | `manytop --completions powershell \| Out-String \| Invoke-Expression` | `$PROFILE` |
 
+On **macOS with Bash 3.2**, save the script with `manytop --completions bash > ~/.manytop.bash` and load it with `source ~/.manytop.bash`.
+
 For **Nushell 0.118+**, save the script with `manytop --completions nushell | save -f manytop.nu`. Run `source manytop.nu` on the next line. For persistent setup, use the absolute path to the saved file in `config.nu`.
 
 For **Elvish**, run `manytop --completions elvish > manytop.elv` in the directory containing `rc.elv` and add `use ./manytop` to `rc.elv`.

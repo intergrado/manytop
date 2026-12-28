@@ -71,7 +71,7 @@ pub struct Target {
 pub enum Backend { Auto, Native, Shell }
 
 #[derive(Drop)]
-pub enum Command { Console(Options), Collector(crate::collector::Mode) }
+pub enum Command { Console(Options), Collector(crate::collector::Mode), Output(String) }
 
 // Compare the host part only. Keep the original destination as the label.
 // A short local name must not match an unrelated, fully qualified host.
@@ -146,11 +146,12 @@ fn hosts_file(targets: &mut Vec<Target>, path: &str) -> Result<(), String> {
 }
 
 #[unconfined]
-pub fn parse(tty: bool, arguments: Vec<String>) -> Result<Option<Command>, String> {
+pub fn parse(tty: bool, arguments: Vec<String>) -> Result<Command, String> {
     if let Some(first) = arguments.first() {
         if first == "--complete" {
-            crate::completion::suggest(&arguments[1..]);
-            return Ok(None);
+            let mut out = String::new();
+            crate::completion::suggest(&arguments[1..], &mut out);
+            return Ok(Command::Output(out));
         }
         if first == "--completions" || first.starts_with("--completions=") {
             let shell = if first == "--completions" && arguments.len() == 2 {
@@ -158,8 +159,7 @@ pub fn parse(tty: bool, arguments: Vec<String>) -> Result<Option<Command>, Strin
             } else if arguments.len() == 1 {
                 first.strip_prefix("--completions=")
             } else { None };
-            crate::completion::script(shell.unwrap_or(""))?;
-            return Ok(None);
+            return crate::completion::script(shell.unwrap_or("")).map(Command::Output);
         }
     }
     let mut args = arguments.into_iter().peekable();
@@ -171,7 +171,7 @@ pub fn parse(tty: bool, arguments: Vec<String>) -> Result<Option<Command>, Strin
         }
         let mode = crate::collector::mode(option.as_deref())
             .ok_or_else(|| crate::collector::USAGE.to_string())?;
-        return Ok(Some(Command::Collector(mode)));
+        return Ok(Command::Collector(mode));
     }
     if args.peek().is_some_and(|s| s.as_str() == "--console") { args.next(); }
     let mut opts = Options {
@@ -193,12 +193,10 @@ pub fn parse(tty: bool, arguments: Vec<String>) -> Result<Option<Command>, Strin
         match key {
             "--" => literal = true,
             "-h" | "--help" => {
-                println!("{HELP}");
-                return Ok(None);
+                return Ok(Command::Output(format!("{HELP}\n")));
             }
             "-V" | "--version" => {
-                println!("{}", crate::collector::VERSION);
-                return Ok(None);
+                return Ok(Command::Output(format!("{}\n", crate::collector::VERSION)));
             }
             "--once" => opts.once = true,
             "--snapshot" => opts.snapshot = true,
@@ -258,5 +256,5 @@ pub fn parse(tty: bool, arguments: Vec<String>) -> Result<Option<Command>, Strin
             target.local = target.local || is_local(&target.name, &hostname);
         }
     }
-    Ok(Some(Command::Console(opts)))
+    Ok(Command::Console(opts))
 }

@@ -1,5 +1,5 @@
 """CLI help and the data exchanged with shell adapters."""
-from pathlib import Path
+import os
 import subprocess
 
 from test_manytop import APP, MockSSH
@@ -46,6 +46,18 @@ class HelpAndCompletion(MockSSH):
         self.assertEqual(self.invoke("--collector", "-h"), collector)
         for name in ("--protocol", "--once", "stdin", "stdout", "TPK"):
             self.assertIn(name, collector)
+
+    def test_closed_output_pipe(self):
+        for args in [("--help",), ("--collector", "--help"), ("--completions", "bash"),
+                     ("--complete", "--current=--co")]:
+            with self.subTest(args=args):
+                read_fd, write_fd = os.pipe()
+                os.close(read_fd)
+                with os.fdopen(write_fd, "wb") as output:
+                    proc = subprocess.run([APP, *args], env=self.env, stdout=output,
+                                          stderr=subprocess.PIPE, timeout=5)
+                self.assertEqual(proc.returncode, 1)
+                self.assertNotIn(b"panic", proc.stderr)
 
     def test_scripts_are_embedded_and_current(self):
         for name, file in SCRIPTS.items():

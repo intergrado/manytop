@@ -139,13 +139,9 @@ pub fn run(mode: Mode) -> u8 {
     let once = match mode {
         Mode::Stream => false,
         Mode::Sample => true,
-        Mode::Protocol => {
-            println!("{PROTOCOL}");
-            return 0;
-        }
-        Mode::Help => {
-            println!("{HELP}");
-            return 0;
+        Mode::Protocol | Mode::Help => {
+            let text = if matches!(mode, Mode::Protocol) { PROTOCOL } else { HELP };
+            return if io::write_all(1, format!("{text}\n").as_bytes()).is_ok() { 0 } else { 1 };
         }
     };
     match serve(once) {

@@ -1,7 +1,6 @@
 //! Read local Linux host counters and emit the same record as the remote probe.
-pub const CORE_LIMIT: usize = 128;
-const MAX_COUNTER: u64 = 9_007_199_254_740_991;
-use std::fmt::Write;
+use crate::rates::MAX_COUNTER;
+use crate::records::{self, CORE_LIMIT};
 use std::fs::File;
 use std::io::Read;
 
@@ -10,7 +9,7 @@ const MEMINFO_LIMIT: usize = 64 * 1024;
 const CPU_ERROR: &str = "Invalid /proc/stat counters";
 const MEMORY_ERROR: &str = "Invalid /proc/meminfo counters";
 
-fn fields(line: &str) -> impl Iterator<Item = &str> {
+fn fields(line: &str) -> impl Iterator<Item = &str> + Drop {
     // The remote probe's awk splits a line on spaces and tabs.
     line.split(|c| c == ' ' || c == '\t').filter(|field| !field.is_empty())
 }
@@ -78,9 +77,8 @@ pub fn parse(stats: &str, memory: &str, out: &mut String) -> Result<(), &'static
         // The first eight counters include steal. Guest time is already counted.
         for field in 0..8 {
             let value = fields.next().and_then(counter).ok_or(CPU_ERROR)?;
-            // Both addends are bounded by MAX_COUNTER, and idle is a subset of total.
-            total += value;
-            if total > MAX_COUNTER { return Err(CPU_ERROR); }
+            total = crate::rates::add_ticks(total, value).ok_or(CPU_ERROR)?;
+            // Idle is a subset of the checked total.
             if field == 3 || field == 4 { idle += value; }
         }
         if id.is_empty() {
@@ -95,13 +93,7 @@ pub fn parse(stats: &str, memory: &str, out: &mut String) -> Result<(), &'static
 
     let (total, idle) = aggregate.ok_or(CPU_ERROR)?;
     if cpus == 0 { return Err(CPU_ERROR); }
-    let mut line = format!("TT1 {total} {idle} {mem_total} {available} {cpus}");
-    for &(total, idle) in pairs.iter().take(cpus) {
-        write!(&mut line, " {total} {idle}").map_err(|_| "Cannot format sampler record")?;
-    }
-    line.push('\n');
-    out.push_str(&line);
-    Ok(())
+    records::host(out, (total, idle), (mem_total, available), cpus, &pairs)
 }
 
 fn read(path: &str, limit: usize, error: &'static str) -> Result<String, &'static str> {

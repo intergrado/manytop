@@ -1,22 +1,12 @@
 //! Read Linux process counters for the local sampler's TP1 protocol.
-use std::fmt::Write;
+use crate::rates::MAX_COUNTER;
+use crate::records::{self, Row, ROW_LIMIT};
 use std::fs::{File, ReadDir, read_dir};
 use std::io::Read;
 use std::str::from_utf8;
 
 const PROC: &str = "/proc";
-const LIMIT: usize = 16_384;
 const STAT_LIMIT: usize = 4096;
-const COUNTER_MAX: u64 = 9_007_199_254_740_991;
-
-struct Row<'a> {
-    start: u64,
-    ticks: u64,
-    rss: u64,
-    threads: u64,
-    state: char,
-    name: &'a [u8],
-}
 
 fn digits(text: &str) -> bool {
     !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit())
@@ -25,7 +15,7 @@ fn digits(text: &str) -> bool {
 fn counter(text: &str) -> Option<u64> {
     if text.len() > 16 || !digits(text) { return None; }
     let value = text.parse::<u64>().ok()?;
-    if value > COUNTER_MAX { None } else { Some(value) }
+    if value > MAX_COUNTER { None } else { Some(value) }
 }
 
 fn uptime(line: &[u8]) -> Option<u64> {
@@ -34,7 +24,7 @@ fn uptime(line: &[u8]) -> Option<u64> {
     fields.next()?;
     if hundredths.len() != 2 || fields.next().is_some() { return None; }
     let value = counter(seconds)?.checked_mul(100)?.checked_add(counter(hundredths)?)?;
-    if value > COUNTER_MAX { None } else { Some(value) }
+    if value > MAX_COUNTER { None } else { Some(value) }
 }
 
 fn row<'a>(line: &'a [u8], pid: &str) -> Option<Row<'a>> {
@@ -64,22 +54,9 @@ fn row<'a>(line: &'a [u8], pid: &str) -> Option<Row<'a>> {
         }
         count += 1;
     }
-    let ticks = user.checked_add(system)?;
-    if count < 21 || threads == 0 || threads > 9_999_999 || ticks > COUNTER_MAX { return None; }
+    let ticks = crate::rates::add_ticks(user, system)?;
+    if count < 21 || threads == 0 || threads > 9_999_999 { return None; }
     Some(Row { start, ticks, rss, threads, state: state as char, name })
-}
-
-impl Row<'_> {
-    fn append(&self, out: &mut String, pid: &str) -> Result<(), &'static str> {
-        write!(out, "TPR {pid} {} {} {} {} {} ", self.start, self.ticks, self.rss, self.threads, self.state)
-            .map_err(|_| "Cannot format process counters")?;
-        for &byte in self.name.iter().take(64) {
-            out.push(if byte.is_ascii_graphic() { byte as char } else { '_' });
-        }
-        if self.name.is_empty() { out.push('_'); }
-        out.push('\n');
-        Ok(())
-    }
 }
 
 fn rows(entries: ReadDir, out: &mut String, buffer: &mut [u8]) -> Result<(), &'static str> {
@@ -102,11 +79,11 @@ fn rows(entries: ReadDir, out: &mut String, buffer: &mut [u8]) -> Result<(), &'s
         let Ok(size) = file.read(buffer) else { continue; };
         if size > STAT_LIMIT { continue; }
         let Some(record) = buffer.get(..size).and_then(|line| row(line, pid)) else { continue; };
-        if count == LIMIT {
+        if count == ROW_LIMIT {
             out.push_str("TPE truncated\n");
             return Ok(());
         }
-        record.append(out, pid)?;
+        record.append(out, pid.parse::<u32>().map_err(|_| "Invalid process ID")?)?;
         count += 1;
     }
     out.push_str("TPE\n");
@@ -124,8 +101,7 @@ pub fn sample(out: &mut String, hz: u64, page_bytes: u64) -> Result<(), &'static
     let elapsed = buffer.get(..size).and_then(|line| uptime(line)).ok_or("Invalid Linux uptime")?;
     let entries = read_dir(PROC).map_err(|_| "Cannot list Linux processes")?;
     let previous = out.len();
-    let result = write!(out, "TP1 {elapsed} {hz} {page_bytes}\n")
-        .map_err(|_| "Cannot format process counters")
+    let result = records::process_header(out, elapsed, hz, page_bytes)
         .and_then(|()| rows(entries, out, &mut buffer));
     if result.is_err() { out.truncate(previous); }
     result

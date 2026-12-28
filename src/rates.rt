@@ -3,6 +3,21 @@
 
 pub const MAX_COUNTER: u64 = 9_007_199_254_740_991;
 
+/// Sum a pair of cumulative counters only when the exact sum fits the wire
+/// format. Check before adding, even for an out-of-range operating system value.
+#[total]
+pub fn add_ticks(total: u64, ticks: u64) -> Option<u64>
+    ensures {
+        elim result [
+            Some sum ↦ (sum ≤ 9007199254740991) × (sum ≡ total + ticks)
+          | None ↦ (9007199254740991 < total + ticks)
+        ]
+    }
+{
+    if total > MAX_COUNTER || ticks > MAX_COUNTER - total { return None; }
+    Some(total + ticks)
+}
+
 /// Return tenths of a percent, rounded to the nearest tenth, ties up.
 /// The wire protocol limits its counters to the exact integer range of awk.
 #[total]

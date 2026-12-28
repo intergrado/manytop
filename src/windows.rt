@@ -1,0 +1,76 @@
+//! Native Windows readings to protocol units. Only windows_api touches Win32.
+use crate::counters::{Host, Process, Processes};
+use crate::windows_api as api;
+
+const CPU_ERROR: &str = "Cannot read Windows processor counters";
+const PROCESS_ERROR: &str = "Cannot enumerate Windows processes";
+const UNIX_EPOCH_100NS: u64 = 116_444_736_000_000_000;
+
+// Raw FILETIME values count 100 ns units. Creation is absolute, CPU time
+// cumulative. Keep them separate until both are normalized for a process row.
+#[derive(Drop)]
+pub struct ProcessReading {
+    pub created: u64,
+    pub kernel: u64,
+    pub user: u64,
+    pub working_set: u64,
+    pub active: bool,
+}
+
+pub fn cpu_ticks(cpu: &api::Cpu) -> Result<(u64, u64), &'static str> {
+    // Windows includes idle time in KernelTime. Scale to milliseconds
+    // before summing cores so long uptimes fit the protocol's 53-bit limit.
+    let kernel = u64::try_from(cpu.KernelTime).map_err(|_| CPU_ERROR)?;
+    let user = u64::try_from(cpu.UserTime).map_err(|_| CPU_ERROR)?;
+    let idle = u64::try_from(cpu.IdleTime).map_err(|_| CPU_ERROR)?;
+    let total = kernel + user; // Both inputs were non-negative i64s.
+    if idle > total { return Err(CPU_ERROR); }
+    Ok((total / 10_000, idle / 10_000))
+}
+
+pub fn host() -> Result<Host, &'static str> {
+    let (total, available) = api::memory_bytes().ok_or("Cannot read Windows memory counters")?;
+    let count = api::group_count();
+    if count == 0 { return Err(CPU_ERROR); }
+    let mut query = api::CpuQuery::new(count > 1).ok_or(CPU_ERROR)?;
+    let mut cores = Vec::new();
+    for group in 0..count {
+        let cpus = query.read(group).ok_or(CPU_ERROR)?;
+        if cpus.is_empty() { return Err(CPU_ERROR); }
+        for cpu in cpus {
+            cores.push(cpu_ticks(cpu)?);
+        }
+    }
+    Ok(Host {
+        memory_kib: total / 1024,
+        available_kib: available / 1024,
+        cores,
+    })
+}
+
+fn process(snapshot: &api::Snapshot, pid: u32, threads: u32) -> Option<Process> {
+    if pid == 0 || threads == 0 { return None; }
+    // A process may be protected or have exited since the snapshot.
+    let reading = api::read_process(pid)?;
+    if !reading.active { return None; }
+    let started_us = reading.created.checked_sub(UNIX_EPOCH_100NS)? / 10;
+    Some(Process {
+        pid,
+        started_us,
+        cpu_us: reading.kernel.checked_add(reading.user)? / 10,
+        rss_kib: reading.working_set / 1024,
+        threads,
+        state: 'A', // Active. Windows schedules individual threads.
+        name: snapshot.name(),
+    })
+}
+
+pub fn processes() -> Result<Processes, &'static str> {
+    let mut snapshot = api::Snapshot::open().ok_or(PROCESS_ERROR)?;
+    let mut result = Processes::new(api::uptime_ms() / 10);
+    while let Some((pid, threads)) = snapshot.next().map_err(|_| PROCESS_ERROR)? {
+        let Some(row) = process(&snapshot, pid, threads) else { continue; };
+        if !result.push(row) { break; }
+    }
+    Ok(result)
+}

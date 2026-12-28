@@ -1,0 +1,54 @@
+//! Native collector wire format. Keep OS units in the header so the same
+//! console can compare process samples from any supported machine.
+use std::fmt::Write;
+
+pub const CORE_LIMIT: usize = 128;
+pub const ROW_LIMIT: usize = 16_384;
+const FORMAT_ERROR: &str = "Cannot format sampler record";
+
+pub fn host(
+    out: &mut String,
+    aggregate: (u64, u64),
+    memory_kib: (u64, u64),
+    cpus: usize,
+    cores: &[(u64, u64)],
+) -> Result<(), &'static str> {
+    let (total, idle) = aggregate;
+    let (memory, available) = memory_kib;
+    if cpus == 0 || cpus > 1_048_576 || cores.len() < cpus.min(CORE_LIMIT) {
+        return Err("Invalid CPU count");
+    }
+    write!(out, "TT1 {total} {idle} {memory} {available} {cpus}").map_err(|_| FORMAT_ERROR)?;
+    for &(ticks, inactive) in cores.iter().take(cpus.min(CORE_LIMIT)) {
+        write!(out, " {ticks} {inactive}").map_err(|_| FORMAT_ERROR)?;
+    }
+    out.push('\n');
+    Ok(())
+}
+
+pub fn process_header(out: &mut String, uptime_cs: u64, hz: u64, page: u64) -> Result<(), &'static str> {
+    writeln!(out, "TP1 {uptime_cs} {hz} {page}").map_err(|_| FORMAT_ERROR)
+}
+
+#[derive(Drop)]
+pub struct Row<'a> {
+    pub start: u64,
+    pub ticks: u64,
+    pub rss: u64,
+    pub threads: u64,
+    pub state: char,
+    pub name: &'a [u8],
+}
+
+impl Row<'_> {
+    pub fn append(&self, out: &mut String, pid: u32) -> Result<(), &'static str> {
+        write!(out, "TPR {pid} {} {} {} {} {} ", self.start, self.ticks, self.rss, self.threads, self.state)
+            .map_err(|_| FORMAT_ERROR)?;
+        for &byte in self.name.iter().take(64) {
+            out.push(if byte.is_ascii_graphic() { byte as char } else { '_' });
+        }
+        if self.name.is_empty() { out.push('_'); }
+        out.push('\n');
+        Ok(())
+    }
+}

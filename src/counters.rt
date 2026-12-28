@@ -1,24 +1,25 @@
 //! Convert native Windows and macOS readings to the same cumulative counters
 //! used by the Linux collector. All rates are computed in the console.
 use crate::rates::MAX_COUNTER;
-use std::fmt::Write;
-
-pub const CORE_LIMIT: usize = 128;
-const ROW_LIMIT: usize = 16_384;
+use crate::records::{self, Row};
+pub use crate::records::ROW_LIMIT;
 const INVALID: &str = "Invalid native counters";
 
+#[derive(Drop)]
 pub struct Host {
     pub memory_kib: u64,
     pub available_kib: u64,
     pub cores: Vec<(u64, u64)>,
 }
 
+#[derive(Drop)]
 pub struct Processes {
     pub uptime_cs: u64,
     pub rows: Vec<Process>,
     pub truncated: bool,
 }
 
+#[derive(Drop)]
 pub struct Process {
     pub pid: u32,
     pub started_us: u64,
@@ -27,6 +28,22 @@ pub struct Process {
     pub threads: u32,
     pub state: char,
     pub name: String,
+}
+
+impl Processes {
+    pub fn new(uptime_cs: u64) -> Self {
+        Self { uptime_cs, rows: Vec::new(), truncated: false }
+    }
+
+    /// Probe one extra readable process to distinguish a full list from a partial list.
+    pub fn push(&mut self, row: Process) -> bool {
+        if self.rows.len() == ROW_LIMIT {
+            self.truncated = true;
+            return false;
+        }
+        self.rows.push(row);
+        true
+    }
 }
 
 pub fn host_record(host: Host, out: &mut String) -> Result<(), &'static str> {
@@ -39,23 +56,13 @@ pub fn host_record(host: Host, out: &mut String) -> Result<(), &'static str> {
     }
     let (mut total, mut idle) = (0, 0);
     for &(ticks, inactive) in &host.cores {
-        if inactive > ticks || ticks > MAX_COUNTER - total {
+        if inactive > ticks {
             return Err(INVALID);
         }
-        total += ticks;
+        total = crate::rates::add_ticks(total, ticks).ok_or(INVALID)?;
         idle += inactive;
     }
-    write!(
-        out,
-        "TT1 {total} {idle} {} {} {n}",
-        host.memory_kib, host.available_kib
-    )
-    .map_err(|_| INVALID)?;
-    for (ticks, inactive) in host.cores.into_iter().take(CORE_LIMIT) {
-        write!(out, " {ticks} {inactive}").map_err(|_| INVALID)?;
-    }
-    out.push('\n');
-    Ok(())
+    records::host(out, (total, idle), (host.memory_kib, host.available_kib), n, &host.cores)
 }
 
 pub fn process_records(mut sample: Processes, out: &mut String) -> Result<(), &'static str> {
@@ -64,7 +71,7 @@ pub fn process_records(mut sample: Processes, out: &mut String) -> Result<(), &'
     }
     // One tick per microsecond, one memory unit per KiB. These are wire
     // units, independent of the OS page size and processor clock.
-    writeln!(out, "TP1 {} 1000000 1024", sample.uptime_cs).map_err(|_| INVALID)?;
+    records::process_header(out, sample.uptime_cs, 1_000_000, 1024)?;
     sample.rows.sort_unstable_by_key(|r| r.pid);
     let mut previous = 0;
     let mut count = 0;
@@ -85,19 +92,15 @@ pub fn process_records(mut sample: Processes, out: &mut String) -> Result<(), &'
         }
         previous = row.pid;
         count += 1;
-        write!(
-            out,
-            "TPR {} {} {} {} {} {} ",
-            row.pid, row.started_us, row.cpu_us, row.rss_kib, row.threads, row.state
-        )
-        .map_err(|_| INVALID)?;
-        if row.name.is_empty() {
-            out.push('_');
-        }
-        for b in row.name.bytes().take(64) {
-            out.push(if b.is_ascii_graphic() { b as char } else { '_' });
-        }
-        out.push('\n');
+        let entry = Row {
+            start: row.started_us,
+            ticks: row.cpu_us,
+            rss: row.rss_kib,
+            threads: row.threads as u64,
+            state: row.state,
+            name: row.name.as_bytes(),
+        };
+        entry.append(out, row.pid)?;
     }
     out.push_str(if sample.truncated {
         "TPE truncated\n"
@@ -110,6 +113,7 @@ pub fn process_records(mut sample: Processes, out: &mut String) -> Result<(), &'
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::records::CORE_LIMIT;
     use crate::process::{List, Reader};
 
     #[test]
@@ -147,15 +151,9 @@ mod tests {
                 name: "test app\n\x1b".into(),
             };
             let mut out = String::new();
-            process_records(
-                Processes {
-                    uptime_cs: 200 + 100 * i,
-                    rows: vec![row],
-                    truncated: false,
-                },
-                &mut out,
-            )
-            .unwrap();
+            let mut sample = Processes::new(200 + 100 * i);
+            assert!(sample.push(row));
+            process_records(sample, &mut out).unwrap();
             for line in out.lines() {
                 reader.ingest(line.as_bytes(), &mut list, i);
             }

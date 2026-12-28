@@ -2,7 +2,7 @@
 //! across reads so a recycled PID cannot inherit another task's CPU time.
 use crate::metrics::counter;
 
-const LIMIT: usize = 16384;
+use crate::records::ROW_LIMIT as LIMIT;
 
 #[derive(Drop, Clone)]
 pub struct Row {

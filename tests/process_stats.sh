@@ -12,8 +12,12 @@ cd "$scratch"
 
 # Only this copy uses a relative fixture path. The shipped sampler always uses /proc.
 sed 's@^const PROC: &str = "/proc";$@const PROC: \&str = "proc";@' \
-    "$project/src/process_stats.rs" > process_stats.rs
+    "$project/src/process_stats.rt" > process_stats.rt
+ln -s "$project/src/rates.rt" rates.rt
+ln -s "$project/src/records.rt" records.rt
 cat > main.rt <<'EOF'
+mod rates;
+mod records;
 mod process_stats;
 
 #[unconfined]

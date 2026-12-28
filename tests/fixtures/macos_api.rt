@@ -1,0 +1,78 @@
+//! Fake sysctl, Mach and libproc calls for the Linux Rattle compiler.
+use crate::macos::{self, Memory, Task, Timebase};
+
+pub const STATES: usize = 4;
+pub const IDLE: usize = 2;
+pub const SIDL: u32 = 1;
+pub const SRUN: u32 = 2;
+pub const SSLEEP: u32 = 3;
+pub const SSTOP: u32 = 4;
+pub const SZOMB: u32 = 5;
+
+pub fn host_counters() -> Result<(Memory, Vec<(u64, u64)>), &'static str> {
+    let vm = Memory {
+        bytes: 1_048_576, page_bytes: 16_384, internal: 20,
+        purgeable: 4, wired: 5, compressed: 3,
+    };
+    let cores = macos::core_times(2, &[10, 20, 40, 30, u32::MAX, 1, 2, 0])?;
+    Ok((vm, cores))
+}
+
+pub fn clock() -> Result<(u32, u32, u64), &'static str> {
+    Ok((125, 3, 36_000_000))
+}
+
+pub fn pids(ids: &mut [i32]) -> Result<usize, &'static str> {
+    for (i, id) in ids.iter_mut().take(9).enumerate() { *id = i as i32 - 1; }
+    Ok(9)
+}
+
+pub fn task(pid: i32) -> Option<Task> {
+    assert!(pid > 0);
+    if pid == 1 { return None; }
+    let mut name = [0; 32];
+    let mut command = [0; 16];
+    if pid == 2 { name[0] = b'a'; }
+    command[0] = b'b';
+    Some(Task {
+        pid: if pid == 4 { 99 } else { pid as u32 },
+        start_seconds: if pid == 5 { u64::MAX } else { 42 },
+        start_micros: 123,
+        user_ticks: if pid == 6 { u64::MAX } else { 4_000_000 },
+        system_ticks: 2_000_000,
+        resident_bytes: 8192,
+        threads: if pid == 7 { -1 } else { 4 },
+        running: if pid == 2 { 1 } else { 0 },
+        status: SRUN, name, command,
+    })
+}
+
+pub fn check() {
+    assert!(macos::core_times(0, &[]).is_err());
+    assert!(macos::core_times(1, &[1, 2, 3]).is_err());
+    let host = macos::host().unwrap();
+    assert!(host.memory_kib == 1024 && host.available_kib == 640);
+    assert_eq!(host.cores.len(), 2);
+    assert_eq!(host.cores[0], (100, 40));
+    assert_eq!(host.cores[1], (4_294_967_298, 2));
+
+    assert!(Timebase::new(0, 1).is_err() && Timebase::new(1, 0).is_err());
+    assert_eq!(Timebase::new(1, 1).unwrap().micros(1_000_000_000), 1_000_000);
+    assert_eq!(Timebase::new(125, 3).unwrap().micros(u64::MAX), u64::MAX / 24);
+
+    let sample = macos::processes().unwrap();
+    assert!(sample.uptime_cs == 150 && !sample.truncated);
+    assert_eq!(sample.rows.len(), 2);
+    let first = &sample.rows[0];
+    assert!(first.pid == 2 && first.name == "a" && first.state == 'R');
+    assert!(first.cpu_us == 250_000 && first.started_us == 42_000_123);
+    assert!(first.rss_kib == 8 && first.threads == 4);
+    let second = &sample.rows[1];
+    assert!(second.pid == 3 && second.name == "b" && second.state == 'S');
+    let mut out = String::new();
+    crate::counters::host_record(host, &mut out).unwrap();
+    assert_eq!(out.as_str(), "TT1 4294967398 42 1024 640 2 100 40 4294967298 2\n");
+    out.clear();
+    crate::counters::process_records(sample, &mut out).unwrap();
+    assert_eq!(out.as_str(), "TP1 150 1000000 1024\nTPR 2 42000123 250000 8 4 R a\nTPR 3 42000123 250000 8 4 S b\nTPE\n");
+}

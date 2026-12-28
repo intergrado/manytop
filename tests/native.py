@@ -164,7 +164,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("executable", type=Path)
     parser.add_argument("--runner", help="Linux user-mode CPU emulator")
-    parser.add_argument("--version", default="0.8.0")
+    parser.add_argument("--version", default="0.9.0")
     args = parser.parse_args()
     command = [str(args.executable.resolve())]
     if args.runner:

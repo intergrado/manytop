@@ -7,8 +7,25 @@ use std::io;
 use std::path::PathBuf;
 
 const MODULES: &[&str] = &[
-    "app", "canvas", "cli", "completion", "delta", "demo", "feed", "input", "keys", "layout", "metrics", "plot",
-    "process", "rates", "table", "tile", "ui",
+    "app",
+    "canvas",
+    "cli",
+    "collector",
+    "completion",
+    "delta",
+    "demo",
+    "feed",
+    "input",
+    "keys",
+    "layout",
+    "metrics",
+    "plot",
+    "process",
+    "rates",
+    "records",
+    "table",
+    "tile",
+    "ui",
 ];
 
 fn portable(input: &str) -> io::Result<String> {
@@ -25,6 +42,12 @@ fn portable(input: &str) -> io::Result<String> {
             if let Some(traits) = line.strip_prefix("#[derive(Drop, ") {
                 result.push_str("#[derive(");
                 result.push_str(traits);
+            } else if let Some(signature) = line.strip_suffix(" + Drop {")
+                && signature.contains("-> impl ")
+            {
+                // Rattle requires an explicit bound to discard an opaque iterator.
+                result.push_str(signature);
+                result.push_str(" {");
             } else {
                 result.push_str(line);
             }
@@ -48,24 +71,36 @@ fn main() -> io::Result<()> {
     let out = PathBuf::from(output);
     fs::create_dir_all(&out)?;
     let mut modules = String::new();
-    for name in MODULES {
+    // The Rattle-linked static library always targets Linux. Cargo may be
+    // cross-compiling, so choose the sampler for the target, not the builder.
+    let system = if standalone.is_some() {
+        String::from("linux")
+    } else {
+        env::var("CARGO_CFG_TARGET_OS").map_err(io::Error::other)?
+    };
+    let mut names = MODULES.to_vec();
+    if system == "linux" {
+        names.extend(["host_stats", "process_stats"]);
+    } else if matches!(system.as_str(), "macos" | "windows") {
+        names.push(&system);
+    }
+    if standalone.is_none() {
+        names.push("counters");
+    }
+    for name in names {
         let path = format!("src/{name}.rt");
         if standalone.is_none() {
             println!("cargo:rerun-if-changed={path}");
         }
         let target = out.join(format!("{name}.rs"));
         fs::write(&target, portable(&fs::read_to_string(path)?)?)?;
+        if name == "counters" && system == "linux" {
+            modules.push_str("#[cfg(test)]\n");
+        }
         modules.push_str(&format!("#[path = {target:?}]\nmod {name};\n"));
     }
     if standalone.is_some() {
-        for name in [
-            "collector",
-            "host_stats",
-            "portable",
-            "process_stats",
-            "stdio",
-            "scripts",
-        ] {
+        for name in ["portable", "stdio", "scripts"] {
             fs::copy(format!("src/{name}.rs"), out.join(format!("{name}.rs")))?;
         }
     } else {

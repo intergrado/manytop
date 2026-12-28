@@ -3,7 +3,7 @@
 use crate::stdio as io;
 use crate::{delta, host_stats, os, process_stats};
 
-pub const VERSION: &str = "manytop 0.8.0";
+pub const VERSION: &str = "manytop 0.9.0";
 // Keep the existing wire identifier so pre-rename consoles can find this collector.
 pub const PROTOCOL: &str = "rackfinch/1";
 pub const USAGE: &str = "Usage: manytop --collector [--once | --protocol | --help]";
@@ -31,6 +31,7 @@ Examples:
 Use manytop --once for a human-readable report with percentages.
 Exits with 0 on success, 1 on request or I/O errors, 2 on invalid options.";
 
+#[derive(Drop)]
 pub enum Mode { Stream, Sample, Protocol, Help }
 
 pub fn mode(arg: Option<&str>) -> Option<Mode> {
@@ -43,6 +44,7 @@ pub fn mode(arg: Option<&str>) -> Option<Mode> {
     }
 }
 
+#[derive(Drop)]
 pub struct Collector {
     ticks: u64,
     page: u64,

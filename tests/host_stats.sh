@@ -12,9 +12,13 @@ crates=()
 for crate in core os access global alloc heap std; do
     crates+=("$crate=$project/build/std/$crate.rti")
 done
-ln -s "$project/src/host_stats.rs" "$scratch/host_stats.rs"
-for module in metrics process rates delta; do
+for module in host_stats metrics process rates records delta counters macos windows; do
     ln -s "$project/src/$module.rt" "$scratch/$module.rt"
+done
+# Compile both non-Linux samplers as plain Rattle, substituting only their
+# operating-system bindings. Native runs exercise the real bindings too.
+for api in macos_api windows_api; do
+    ln -s "$project/tests/fixtures/$api.rt" "$scratch/$api.rt"
 done
 ln -s "$project/tests/delta_checks.rt" "$scratch/delta_checks.rt"
 /bin/cp -f "$project/tests/host_stats.rt" "$scratch/main.rt"
@@ -27,4 +31,4 @@ native=$(./host_stats_test)
 probe=$(printf 'g\n' | sh "$project/src/probe.sh")
 # Memory size and CPU count are stable across reads. Ticks and free memory change.
 [[ $(awk '{ print $4, $6, NF }' <<< "$native") == $(awk '{ print $4, $6, NF }' <<< "$probe") ]]
-printf 'Native host sampler and process delta tests passed\n'
+printf 'Rattle Linux, macOS and Windows sampler and process delta tests passed\n'

@@ -1,0 +1,86 @@
+//! Deterministic Win32 readings for the real Rattle Windows sampler.
+use crate::windows::{self, ProcessReading};
+
+pub fn memory_bytes() -> Option<(u64, u64)> { Some((8192 * 1024, 4096 * 1024 + 19)) }
+pub fn group_count() -> u16 { 2 }
+pub fn uptime_ms() -> u64 { 123_459 }
+
+#[derive(Drop)]
+pub struct Cpu {
+    pub KernelTime: i64,
+    pub UserTime: i64,
+    pub IdleTime: i64,
+}
+
+#[derive(Drop)]
+pub struct CpuQuery {
+    cpus: [Cpu; 2],
+}
+
+impl CpuQuery {
+    pub fn new(extended: bool) -> Option<Self> {
+        assert!(extended);
+        Some(Self { cpus: [
+            Cpu { KernelTime: 40_000, UserTime: 20_000, IdleTime: 30_000 },
+            Cpu { KernelTime: 80_005, UserTime: 10_000, IdleTime: 10_008 },
+        ] })
+    }
+
+    pub fn read(&mut self, group: u16) -> Option<&[Cpu]> {
+        match group {
+            0 => Some(&self.cpus[..1]),
+            1 => Some(&self.cpus[1..]),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Drop)]
+pub struct Snapshot {
+    index: u32,
+}
+
+impl Snapshot {
+    pub fn open() -> Option<Self> { Some(Self { index: 0 }) }
+
+    pub fn next(&mut self) -> Result<Option<(u32, u32)>, ()> {
+        let pid = self.index;
+        self.index += 1;
+        if pid > 7 { return Ok(None); }
+        Ok(Some((pid, if pid == 1 { 0 } else { 4 })))
+    }
+
+    pub fn name(&self) -> String {
+        assert!(self.index == 7 || self.index == 8);
+        format!("worker{}", self.index - 1)
+    }
+}
+
+pub fn read_process(pid: u32) -> Option<ProcessReading> {
+    // The idle task and threadless entries are rejected before opening a handle.
+    assert!(pid >= 2);
+    if pid == 2 { return None; }
+    Some(ProcessReading {
+        active: pid != 3,
+        created: if pid == 4 { 5 } else { 116_444_736_001_239_999 },
+        kernel: if pid == 5 { u64::MAX } else { 1_007 },
+        user: 2_004,
+        working_set: 8192 + 99,
+    })
+}
+
+pub fn check() {
+    let mut out = String::new();
+    crate::counters::host_record(windows::host().unwrap(), &mut out).unwrap();
+    assert_eq!(out.as_str(), "TT1 15 4 8192 4096 2 6 3 9 1\n");
+    for idle in [-1, 61_000] {
+        let bad = Cpu { KernelTime: 40_000, UserTime: 20_000, IdleTime: idle };
+        assert!(windows::cpu_ticks(&bad).is_err());
+    }
+    out.clear();
+    crate::counters::process_records(windows::processes().unwrap(), &mut out).unwrap();
+    assert_eq!(
+        out.as_str(),
+        "TP1 12345 1000000 1024\nTPR 6 123999 301 8 4 A worker6\nTPR 7 123999 301 8 4 A worker7\nTPE\n",
+    );
+}

@@ -46,4 +46,4 @@ EOF
 cmp "$project/src/rates.rt" src/lib.rt
 test -s bazel-bin/manytop_rates.theorem
 test -s bazel-bin/manytop_rates.typing
-echo 'Rattle checked the CPU and memory arithmetic and process delta bounds in src/rates.rt.'
+echo 'Rattle checked counter addition, CPU and memory arithmetic and process delta bounds in src/rates.rt.'

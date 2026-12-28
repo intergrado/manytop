@@ -20,6 +20,7 @@ mod plot;
 mod process;
 mod process_stats;
 mod rates;
+mod records;
 mod table;
 mod tile;
 mod ui;

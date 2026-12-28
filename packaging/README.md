@@ -25,12 +25,14 @@ The following additional targets apply to the x86-64 Linux distribution.
 
 | Command | Requirements and coverage |
 | --- | --- |
-| `make test` | Python 3, Bash, POSIX shell utilities and awk. Runs sampling fixtures, a mock SSH command and real pseudoterminal tests. |
+| `make test` | Python 3, Bash, POSIX shell utilities and awk. Compiles all three samplers with Rattle, then runs sampling fixtures, a mock SSH command and real pseudoterminal tests. |
 | `make test-ssh` | OpenSSH client and server binaries. Starts an isolated server on loopback with temporary keys, opens four sessions and interrupts one to check recovery. |
 | `make test-portable` | Python 3 and `qemu-x86_64`. Runs the release executable with an emulated Westmere CPU, including the interactive dashboard, local sampling and incremental collector protocol. |
 | `make benchmark` | The same tools as `make test-ssh`. Compares shell sampling, full native snapshots and incremental snapshots over loopback SSH. Rendering is excluded. |
 
-`make proof` is optional. It downloads the pinned Bazel version and upstream proof sources into the local cache. Allow several minutes and several GiB for the first run. Rattle checks the two host percentage functions and the bounds for copying unchanged rows in [rates.rt](../src/rates.rt). The application links with `--unproved`. The remaining code, including timing, the POSIX adapter and SSH handling, is covered by tests. See [Rattle's limitations](https://github.com/anthropics/rattle/blob/main/rattle/README.md#limitations).
+The Windows and macOS Rattle tests use deterministic API fixtures from `tests/fixtures/` on Linux. They check the same sampling code that runs with Win32 and Darwin bindings on the native builds. The native tests also compare measured process CPU time with a controlled workload on each OS.
+
+`make proof` is optional. It downloads the pinned Bazel version and upstream proof sources into the local cache. Allow several minutes and several GiB for the first run. Rattle checks bounded counter addition, the two host percentage functions and the bounds for copying unchanged rows in [rates.rt](../src/rates.rt). The application links with `--unproved`. The remaining code, including timing, the POSIX adapter and SSH handling, is covered by tests. See [Rattle's limitations](https://github.com/anthropics/rattle/blob/main/rattle/README.md#limitations).
 
 ## Make the x86-64 Linux packages
 
@@ -78,7 +80,7 @@ podman pull docker.io/library/alpine:latest
 make test-packages
 ```
 
-This rebuilds the release, installs via DNF, APT and pacman, and extracts the portable archive on Alpine. Each test checks the installed binary and license hashes, bundled notices, version, local CPU and memory report, demo and collector protocol. It also compares each installed completion script with the executable's output. Package tests then remove ManyTop and check that the executable, license and scripts are gone. Run `tests/packages.sh dist 0.8.0` to test the existing artifacts without rebuilding.
+This rebuilds the release, installs via DNF, APT and pacman, and extracts the portable archive on Alpine. Each test checks the installed binary and license hashes, bundled notices, version, local CPU and memory report, demo and collector protocol. It also compares each installed completion script with the executable's output. Package tests then remove ManyTop and check that the executable, license and scripts are gone. Run `tests/packages.sh dist 0.9.0` to test the existing artifacts without rebuilding.
 
 ## Build the complete release
 

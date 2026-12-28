@@ -13,29 +13,21 @@ const PROBE: &str = concat!(
 );
 
 include!(concat!(env!("OUT_DIR"), "/modules.rs"));
-mod collector;
 mod scripts;
 mod stdio;
 
-#[cfg(any(not(target_os = "linux"), test))]
-mod counters;
-
-#[cfg(target_os = "linux")]
-mod host_stats;
-#[cfg(target_os = "linux")]
-mod process_stats;
-
 #[cfg(target_os = "macos")]
-#[path = "macos_stats.rs"]
-mod platform;
+mod macos_api;
+#[cfg(target_os = "macos")]
+use macos as platform;
 
 #[cfg(windows)]
-#[path = "windows_stats.rs"]
-mod platform;
+mod windows_api;
+#[cfg(windows)]
+use windows as platform;
 
 #[cfg(not(target_os = "linux"))]
 mod host_stats {
-    pub use crate::counters::CORE_LIMIT;
     pub fn sample(out: &mut String) -> Result<(), &'static str> {
         crate::counters::host_record(crate::platform::host()?, out)
     }

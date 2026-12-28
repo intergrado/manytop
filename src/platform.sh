@@ -21,5 +21,11 @@ rf_cpu_compatible() {
 }
 
 rf_collector_compatible() {
-    rf_cpu_has lm sse2
+    case "$(uname -sm 2>/dev/null)" in
+        'Linux x86_64') rf_cpu_has lm sse2 ;;
+        'Linux i686') rf_cpu_has sse2 ;;
+        'Linux aarch64'|'Linux arm64'|'Linux armv7l'|'Linux armv8l') return 0 ;;
+        'Darwin arm64'|'Darwin x86_64') return 0 ;;
+        *) return 1 ;;
+    esac
 }

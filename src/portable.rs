@@ -1,6 +1,7 @@
 //! Baseline x86-64 entry for Linux machines without x86-64-v3.
 //! tools/build supplies the same console and collector modules to both
 //! compilers. Only argument handling, POSIX slice bindings and I/O differ.
+const PROBE: &str = env!("PROBE");
 mod app;
 mod canvas;
 mod cli;
@@ -68,19 +69,7 @@ mod os {
     }
 }
 
-mod stdio {
-    use std::io::{self, Read, Write};
-
-    pub fn read(_: u32, buf: &mut [u8]) -> io::Result<usize> {
-        io::stdin().read(buf)
-    }
-
-    pub fn write_all(_: u32, bytes: &[u8]) -> io::Result<()> {
-        let mut output = io::stdout().lock();
-        output.write_all(bytes)?;
-        output.flush()
-    }
-}
+mod stdio;
 
 /// # Safety
 /// Called only by __wrap_main with the process's original argc and argv.

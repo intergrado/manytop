@@ -102,6 +102,19 @@ class Collector(Terminal, MockSSH):
         self.program.symlink_to(APP)
         self.assertIn(b", native)", self.run_app("--backend", "native", "--once", "local-script"))
 
+    def test_native_first_command_needs_no_posix_shell(self):
+        # A Windows OpenSSH server can execute this command from cmd.exe or
+        # PowerShell. No POSIX script or shell metacharacter reaches it.
+        self.program.symlink_to(APP)
+        self.assertIn(b", native)", self.run_app("--once", "local-script"))
+        args = (self.directory / "args").read_text().splitlines()
+        self.assertEqual(args[args.index("--") + 1:], ["local-script", "rackfinch --collector"])
+
+    def test_windows_missing_collector_has_an_actionable_message(self):
+        output = self.run_app("--once", "win-missing", status=1)
+        self.assertIn(b"rackfinch.exe", output)
+        self.assertEqual((self.directory / "hosts").read_text().splitlines(), ["win-missing"])
+
     def test_wrong_version_falls_back_without_consuming_first_poll(self):
         self.program.write_text("#!/bin/sh\nread -r ignored\necho 'rackfinch/999'\n")
         self.program.chmod(0o700)
@@ -132,6 +145,15 @@ class Collector(Terminal, MockSSH):
         self.program.chmod(0o700)
         self.assertEqual(self.select_with_flags("sse2 sse4_1"), b"RF1 shell\n")
         self.assertFalse((self.directory / "attempted").exists())
+
+    def test_portable_collector_discovery_on_other_unix_targets(self):
+        self.installed.symlink_to(APP)
+        uname = self.directory / "uname"
+        for system in ("Linux aarch64", "Linux armv7l", "Linux i686", "Darwin arm64", "Darwin x86_64"):
+            with self.subTest(system=system):
+                uname.write_text(f"#!/bin/sh\necho '{system}'\n")
+                uname.chmod(0o700)
+                self.assertTrue(self.select_with_flags("sse2").startswith(b"RF1 native\nTT1 "))
 
     def test_native_delta_reader_handles_churn_and_invalid_references(self):
         self.program.write_text(r"""#!/bin/sh

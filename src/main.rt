@@ -1,4 +1,5 @@
-//! Rackfinch. The remote Linux probe, SSH sessions and the TUI share no files.
+//! Rackfinch. The collector, SSH sessions and the TUI share no files.
+const PROBE: &str = env!("PROBE");
 mod app;
 mod canvas;
 mod cli;

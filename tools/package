@@ -9,7 +9,7 @@ trap 'rm -rf -- "$stage"' EXIT
 base=$stage/$name
 mkdir "$base"
 /bin/cp -fR src tools tests docs packaging "$base/"
-/bin/cp -f README.md LICENSE Makefile .gitignore rackfinch build/THIRD-PARTY-NOTICES.txt build/RUST-STDLIB-NOTICES.html "$base/"
+/bin/cp -f README.md LICENSE Makefile .gitignore .gitattributes Cargo.toml Cargo.lock build.rs rackfinch build/THIRD-PARTY-NOTICES.txt build/RUST-STDLIB-NOTICES.html "$base/"
 tar -C "$stage" --exclude='__pycache__' --exclude='*.pyc' \
     --sort=name --mtime="@${SOURCE_DATE_EPOCH:-1}" --owner=0 --group=0 -czf "dist/$name.tar.gz" "$name"
 (cd dist && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")

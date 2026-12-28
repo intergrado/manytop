@@ -12,7 +12,7 @@ Usage    rackfinch [--console] [options] [user@host ...]
          rackfinch --collector [--once | --protocol]
 
       --console       Show the dashboard (default)
-      --collector     Serve native Linux samples over stdin and stdout
+      --collector     Serve native samples over stdin and stdout
       --backend MODE  auto (default), native (require), or shell (force)
   -l, --local         Include this machine (default if no hosts are given)
   -f, --file FILE     Add machines from FILE, one per line
@@ -29,7 +29,7 @@ Usage    rackfinch [--console] [options] [user@host ...]
 This machine's hostname and localhost are sampled locally, without SSH.
 Use SSH aliases for remote ports, keys and jump hosts. Up to 64 hosts.
 Verify remote hosts first with ssh. Rackfinch never prompts for passwords.
-Auto prefers Rackfinch on each host and falls back to sh and awk.
+Auto prefers Rackfinch on each host. Linux can fall back to sh and awk.
 Run rackfinch --collector --help for the request protocol.
 
 Keys     arrows / Tab select   Enter details   Space freeze   r reconnect

@@ -3,11 +3,11 @@
 use crate::stdio as io;
 use crate::{delta, host_stats, os, process_stats};
 
-pub const VERSION: &str = "rackfinch 0.5.0";
+pub const VERSION: &str = "rackfinch 0.6.0";
 pub const PROTOCOL: &str = "rackfinch/1";
 pub const USAGE: &str = "usage: rackfinch --collector [--once | --protocol]";
 pub const HELP: &str = "\
-rackfinch --collector  ·  Linux CPU, memory and process counters
+rackfinch --collector  ·  CPU, memory and process counters
 
 Send one command per line on stdin. Responses go to stdout.
   g   Host counters (one TT1 line)
@@ -33,7 +33,7 @@ pub fn mode(arg: Option<&str>) -> Option<Mode> {
     }
 }
 
-struct Collector {
+pub struct Collector {
     ticks: u64,
     page: u64,
     buffer: String,
@@ -42,7 +42,17 @@ struct Collector {
 }
 
 impl Collector {
-    fn answer(&mut self, command: u8) -> Result<(), &'static str> {
+    pub fn new() -> Self {
+        Self {
+            ticks: os::rf_clock_ticks().max(0) as u64,
+            page: os::rf_page_bytes().max(0) as u64,
+            buffer: String::new(), previous: String::new(), packed: String::new(),
+        }
+    }
+
+    // Both the stdin server and the in-process worker on portable targets
+    // use the same request state, wire encoder and process baseline.
+    pub fn response(&mut self, command: u8) -> Result<&[u8], &'static str> {
         self.buffer.clear();
         let reply = match command {
             b'g' => {
@@ -67,20 +77,21 @@ impl Collector {
                 self.buffer = String::new();
                 self.previous = String::new();
                 self.packed = String::new();
-                return Ok(());
+                return Ok(&[]);
             }
             _ => return Err("unknown request (use g, p, d, x or q)"),
         };
+        Ok(reply)
+    }
+
+    fn answer(&mut self, command: u8) -> Result<(), &'static str> {
+        let reply = self.response(command)?;
         io::write_all(1, reply).map_err(|_| "cannot write to stdout")
     }
 }
 
 fn serve(once: bool) -> Result<(), &'static str> {
-    let mut collector = Collector {
-        ticks: os::rf_clock_ticks().max(0) as u64,
-        page: os::rf_page_bytes().max(0) as u64,
-        buffer: String::new(), previous: String::new(), packed: String::new(),
-    };
+    let mut collector = Collector::new();
     if once { return collector.answer(b'g'); }
     if os::rf_interactive() != 0 { eprintln!("{HELP}"); }
 

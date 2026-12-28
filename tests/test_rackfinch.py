@@ -28,6 +28,7 @@ first="TT1 1000 500 8388608 6291456 2 500 250 500 250"
 second="TT1 1200 650 8388608 5242880 2 600 300 600 350"
 case "$host" in
     ranked|malformed)
+        echo 'RF1 shell'
         polls=0
         seq=0
         while read -r mode; do
@@ -49,6 +50,7 @@ case "$host" in
             esac
         done
         exit ;;
+    win-missing) echo "'rackfinch' is not recognized as an internal or external command" >&2; exit 1 ;;
     denied) printf '\033[2JPermission denied (publickey).\033[H\n' >&2; exit 255 ;;
     bogus) echo 'TT1 150 420 43 12 0'; exit ;;
     huge) printf 'TT1 %010000d\n' 1; exit ;;

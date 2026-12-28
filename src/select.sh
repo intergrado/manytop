@@ -17,9 +17,17 @@ if [ "$1" != shell ] && rf_collector_compatible; then
     if [ -n "${HOME-}" ] && [ "$rf_path" != "$HOME/.local/bin/rackfinch" ]; then
         rf_try "$HOME/.local/bin/rackfinch"
     fi
+    if [ "$(uname -s 2>/dev/null)" = Darwin ]; then
+        rf_try /opt/homebrew/bin/rackfinch
+        rf_try /usr/local/bin/rackfinch
+    fi
 fi
 if [ "$1" = native ]; then
     echo 'Compatible native Rackfinch collector unavailable' >&2
+    exit 1
+fi
+if [ ! -r /proc/stat ] || [ ! -r /proc/meminfo ]; then
+    echo 'Install Rackfinch on this host. The shell probe requires Linux /proc.' >&2
     exit 1
 fi
 printf 'RF1 shell\n'

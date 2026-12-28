@@ -5,7 +5,7 @@ use crate::metrics::{decode, Panel, Sample, Source, State};
 use crate::os::{rf_read, rf_request, rf_start, rf_stop};
 use crate::process::{List, Reader};
 
-const PROBE: &str = env!("PROBE");
+use crate::PROBE;
 const LINE_LIMIT: usize = 8192;
 const CONNECT_MS: u64 = 8000;
 
@@ -14,7 +14,25 @@ fn arg(argv: &mut String, word: &str) {
     argv.push('\0');
 }
 
-fn command(target: &Target, backend: Backend) -> String {
+// A single ASCII argument carries the embedded POSIX fallback. Encode shell
+// syntax and line breaks so a non-POSIX login shell never interprets the
+// contents as separate commands. Only fixed program text is encoded here.
+fn posix_probe(mode: &str) -> String {
+    let mut payload = String::new();
+    for c in PROBE.bytes() {
+        if c.is_ascii_alphanumeric() || b" ._/-".contains(&c) {
+            payload.push(c as char);
+        } else {
+            payload.push_str("\\0");
+            payload.push((b'0' + (c >> 6)) as char);
+            payload.push((b'0' + ((c >> 3) & 7)) as char);
+            payload.push((b'0' + (c & 7)) as char);
+        }
+    }
+    format!("sh -c 'exec sh -c \"$(printf %b \"$1\")\" rackfinch {mode}' rackfinch '{payload}'")
+}
+
+fn command(target: &Target, backend: Backend, direct: bool) -> String {
     let mut argv = String::new();
     let mode = match backend {
         Backend::Native => "native", Backend::Shell => "shell", Backend::Auto => "auto",
@@ -39,10 +57,13 @@ fn command(target: &Target, backend: Backend) -> String {
         ] {
             arg(&mut argv, word);
         }
-        // Only the embedded script reaches the remote
-        // shell. The destination remains its own argument to the local ssh.
-        let escaped = PROBE.replace('\'', "'\\''");
-        arg(&mut argv, &format!("sh -c '{escaped}' rackfinch {mode}"));
+        // The first command works unmodified in cmd.exe, PowerShell and sh.
+        // User input is always a separate destination argument to local ssh.
+        if direct {
+            arg(&mut argv, "rackfinch --collector");
+        } else {
+            arg(&mut argv, &posix_probe(mode));
+        }
     }
     argv
 }
@@ -52,6 +73,7 @@ pub struct Feed {
     slot: usize,
     argv: String,
     backend: Backend,
+    direct: bool,
     running: bool,
     previous: Option<Sample>,
     line: Vec<u8>,
@@ -72,8 +94,9 @@ pub struct Feed {
 
 impl Feed {
     pub fn new(slot: usize, target: &Target, seconds: u64, backend: Backend) -> Self {
+        let direct = !target.local && backend != Backend::Shell;
         Self {
-            slot, argv: command(target, backend), backend, running: false,
+            slot, argv: command(target, backend, direct), backend, direct, running: false,
             last_poll: 0, waiting: false, details: None,
             process_poll: 0, process_pending: false, first_pair: false, discard: false,
             previous: None, line: Vec::new(), diagnostic: Vec::new(),
@@ -137,6 +160,8 @@ impl Feed {
 
     pub fn reconnect(&mut self, panel: &mut Panel) {
         rf_stop(self.slot);
+        self.direct = !panel.target.local && self.backend != Backend::Shell;
+        self.argv = command(&panel.target, self.backend, self.direct);
         self.running = false;
         self.previous = None;
         self.backoff = 2;
@@ -168,7 +193,7 @@ impl Feed {
         self.details = None;
         self.process_pending = false;
         self.discard = false;
-        panel.source = if panel.target.local && self.backend != Backend::Shell {
+        panel.source = if self.direct || (panel.target.local && self.backend != Backend::Shell) {
             Source::Native
         } else { Source::Shell };
         panel.processes = List::new();
@@ -184,7 +209,7 @@ impl Feed {
             }
             panel.state = State::Connecting;
         } else {
-            let cmd = if panel.source == Source::Native { "rackfinch" } else if panel.target.local { "sh" } else { "ssh" };
+            let cmd = if !panel.target.local { "ssh" } else if panel.source == Source::Native { "rackfinch" } else { "sh" };
             let message = if err == 2 { format!("{cmd} not found in PATH") }
                 else { format!("Cannot start {cmd} (error {err})") };
             self.fail(panel, now, &message);
@@ -219,7 +244,7 @@ impl Feed {
         let line = text.trim().lines().last().unwrap_or("").trim();
         if !line.is_empty() { return line.chars().take(180).collect(); }
         if self.previous.is_none() {
-            "No samples. Check Linux /proc and awk.".to_string()
+            "No samples. Check the remote Rackfinch installation.".to_string()
         } else {
             "Sampler disconnected".to_string()
         }
@@ -281,6 +306,25 @@ impl Feed {
         let got = rf_read(self.slot, 0, &mut buf);
         if got < 0 {
             self.read_error();
+            if self.direct && self.previous.is_none() {
+                let text = std::str::from_utf8(&self.diagnostic).unwrap_or("");
+                if text.contains("is not recognized") || text.contains("CommandNotFoundException") {
+                    self.fail(panel, now, "Install rackfinch.exe on the remote SSH PATH");
+                    return;
+                }
+                // Retry a missing or incompatible command once with the Unix
+                // search path and optional Linux shell probe. Do not retry
+                // authentication, trust or connection errors as shell errors.
+                if text.is_empty() || (text.contains("rackfinch") &&
+                    !text.contains("Permission denied (") && !text.contains("Host key verification failed")) {
+                    rf_stop(self.slot);
+                    self.direct = false;
+                    self.running = false;
+                    self.argv = command(&panel.target, self.backend, false);
+                    self.start(panel, now);
+                    return;
+                }
+            }
             let reason = self.reason();
             self.fail(panel, now, &reason);
             return;

@@ -127,10 +127,13 @@ impl Reader {
         if !self.native || self.hz == 0 || line.len() > 32 { return None; }
         let mut words = std::str::from_utf8(line).ok()?.split_ascii_whitespace();
         words.next()?;
-        let from = counter(words.next()?)? as usize;
-        let count = counter(words.next()?)? as usize;
+        // Check before narrowing, including in the 32-bit x86 and ARM builds.
+        let from = counter(words.next()?)?;
+        let count = counter(words.next()?)?;
+        if from > LIMIT as u64 || count > LIMIT as u64 { return None; }
         if words.next().is_some() { return None; }
-        let end = crate::rates::copy_end(from, count, self.next_copy, self.baseline.len(),
+        let from = from as usize;
+        let end = crate::rates::copy_end(from, count as usize, self.next_copy, self.baseline.len(),
             LIMIT.saturating_sub(self.rows.len()))?;
         for i in from..end {
             let row = std::mem::take(self.baseline.get_mut(i)?);

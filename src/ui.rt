@@ -31,14 +31,14 @@ impl View {
 fn totals(panels: &[Panel], now: u64, options: &Options) -> (usize, u16, u16) {
     // Match the share of all live logical CPUs and all live RAM in use.
     let mut online = 0;
-    let (mut busy, mut cpus) = (0usize, 0usize);
+    let (mut busy, mut cpus) = (0u64, 0u64);
     let (mut used, mut total) = (0u128, 0u128);
     for p in panels {
         if p.state != State::Live || (!options.snapshot && p.late(now, options.interval)) { continue; }
         if let Some(s) = &p.stats {
             online += 1;
-            busy += s.cpu.unwrap_or(0) as usize * s.cpus;
-            cpus += s.cpus;
+            busy += s.cpu.unwrap_or(0) as u64 * s.cpus as u64;
+            cpus += s.cpus as u64;
             used += s.used_kib as u128;
             total += s.total_kib as u128;
         }

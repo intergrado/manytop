@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Collect notices for the Rattle runtime and the baseline Rust collector.
+# Collect notices for the Rattle and baseline Rust builds and static runtime.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source tools/rattle-source
@@ -15,9 +15,17 @@ fi
 /bin/cp -f "$rust_notice" build/RUST-STDLIB-NOTICES.html
 out=$PWD/build/THIRD-PARTY-NOTICES.txt
 (
-    printf 'The baseline collector includes the Rust standard library (%s).\n' "$("$rustc" --version)"
+    printf 'Rackfinch includes musl libc 1.2.6 (https://musl.libc.org/).\n'
+    cat "$musl/COPYRIGHT"
+    printf '\nThe baseline build includes the Rust standard library (%s).\n' "$("$rustc" --version)"
     printf 'Copyright The Rust Project Developers. Apache-2.0 OR MIT.\n'
     printf 'See RUST-STDLIB-NOTICES.html for credits, dependencies and exceptions.\n\n'
+    printf 'Runtime support includes LLVM libunwind and GCC runtime components.\n'
+    for f in Apache-2.0 LLVM-exception GCC-exception-3.1 GPL-3.0-or-later; do
+        if [[ -s "$rust_doc/licenses/$f.txt" ]]; then
+            cat "$rust_doc/licenses/$f.txt"
+        fi
+    done
     cd "$root"
     printf 'Rackfinch includes the Rattle standard library and runtime.\n'
     printf 'Rattle\nCopyright 2026 Anthropic PBC\n\n'

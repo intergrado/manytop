@@ -1,9 +1,9 @@
 //! Native stdin/stdout endpoint. No terminal setup, network listener or
 //! child processes. Each request is exactly one ASCII command on a line.
-use crate::collector_io as io;
+use crate::stdio as io;
 use crate::{delta, host_stats, os, process_stats};
 
-pub const VERSION: &str = "rackfinch 0.4.1";
+pub const VERSION: &str = "rackfinch 0.5.0";
 pub const PROTOCOL: &str = "rackfinch/1";
 pub const USAGE: &str = "usage: rackfinch --collector [--once | --protocol]";
 pub const HELP: &str = "\

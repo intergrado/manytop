@@ -1,4 +1,4 @@
-"""Run the Linux x86-64 binary on Westmere with QEMU and Linux procfs."""
+"""Exercise both roles in the release binary on emulated pre-AVX hardware."""
 
 import argparse
 import os
@@ -7,6 +7,9 @@ import re
 import shutil
 import subprocess
 import tempfile
+import unittest
+
+from test_rackfinch import Interactive
 
 
 def require(condition, message):
@@ -66,7 +69,7 @@ def snapshot(lines, previous=()):
     raise AssertionError("Missing process terminator")
 
 
-def check_collector(qemu, binary, directory):
+def check_binary(qemu, binary, directory):
     command = [qemu, "-cpu", "Westmere", binary]
     env = {**os.environ, "PATH": directory}
 
@@ -83,6 +86,18 @@ def check_collector(qemu, binary, directory):
     version, _ = run("--version")
     require(len(version) == 1 and re.fullmatch(rb"rackfinch [0-9][^\s]*", version[0]),
             f"Invalid version: {version!r}")
+    demo, _ = run("--console", "--demo", "4", "--once")
+    require(len(demo) == 5 and demo[0] == b"DEMO" and
+            all(b"CPU " in line and b"MEM " in line for line in demo[1:]),
+            "The baseline CPU must support the console as well as the collector")
+    grid, _ = run("--demo", "4", "--snapshot", "--ascii", "--no-color")
+    require(any(b"atlas-01" in line and b"birch-02" in line for line in grid),
+            "Missing first dashboard row")
+    require(any(b"cinder-03" in line and b"delta-04" in line for line in grid),
+            "Missing second dashboard row")
+    report, _ = run("--console", "--local", "--once")
+    require(len(report) == 1 and b"native)" in report[0], "Local native sampling failed")
+    run("--collector", "--console", status=2)
     protocol, _ = run("--collector", "--protocol")
     require(protocol == [b"rackfinch/1"], f"Invalid protocol reply: {protocol!r}")
     once, _ = run("--collector", "--once")
@@ -107,6 +122,19 @@ def check_collector(qemu, binary, directory):
             f"Invalid response to malformed command: {replies!r}, {error!r}")
     host(replies[0])
 
+    # Drive a real pseudoterminal through the pre-AVX entry point. Reuse the
+    # same geometry, input and terminal-restoration assertions as the v3 run.
+    cases = unittest.TestSuite()
+    for method in ("test_mouse_select_and_open_details",
+                   "test_mouse_refresh_buttons_and_interval_limits",
+                   "test_mouse_right_click_goes_back",
+                   "test_recent_cpu_sort_and_demand"):
+        case = Interactive(method)
+        case.command = command
+        cases.addTest(case)
+    require(unittest.TextTestRunner().run(cases).wasSuccessful(),
+            "The interactive console failed on the emulated CPU")
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -117,8 +145,8 @@ def main():
     if not qemu:
         parser.error("qemu-x86_64 is required")
     with tempfile.TemporaryDirectory() as directory:
-        check_collector(Path(qemu).resolve(), args.binary.resolve(), directory)
-    print("Westmere version and collector protocol passed")
+        check_binary(Path(qemu).resolve(), args.binary.resolve(), directory)
+    print("Westmere console and collector passed")
 
 
 if __name__ == "__main__":

@@ -17,14 +17,14 @@
 #include <unistd.h>
 
 // Link with --wrap=main so no Rattle instructions run on pre-v3 machines.
-// The startup code and the portable collector both target baseline x86-64.
+// The startup code and the portable runtime both target baseline x86-64.
 extern int __real_main(int argc, char **argv, char **envp);
-extern int rf_portable_main(void);
+extern int rf_portable_main(int argc, char **argv);
 
 int __wrap_main(int argc, char **argv, char **envp) {
     __builtin_cpu_init();
     if (__builtin_cpu_supports("x86-64-v3")) return __real_main(argc, argv, envp);
-    return rf_portable_main();
+    return rf_portable_main(argc, argv);
 }
 
 enum { SLOTS = 64, MAX_ARGS = 48 };

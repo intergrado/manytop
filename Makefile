@@ -1,14 +1,17 @@
 PREFIX ?= $(HOME)/.local
 BINDIR ?= $(PREFIX)/bin
 DOCDIR ?= $(PREFIX)/share/doc/rackfinch
+LICENSEDIR ?= $(PREFIX)/share/licenses/rackfinch
+export SOURCE_DATE_EPOCH ?= $(shell git log -1 --format=%ct 2>/dev/null || echo 1)
 
-.PHONY: all toolchain clean test test-ssh test-portable benchmark proof notices package install
+.PHONY: all toolchain clean test test-ssh test-portable benchmark proof notices package release test-packages install
 
 all:
 	@tools/build
 
 toolchain:
 	@tools/fetch-rattle
+	@tools/fetch-musl
 
 proof:
 	@tools/prove-rates
@@ -39,11 +42,11 @@ notices:
 package: all notices
 	@tools/package
 
+release: package
+	@tools/release
+
+test-packages: release
+	@tests/packages.sh dist "$$(./rackfinch --version | cut -d' ' -f2)"
+
 install: all notices
-	install -Dm755 rackfinch "$(DESTDIR)$(BINDIR)/rackfinch"
-	install -Dm644 build/THIRD-PARTY-NOTICES.txt "$(DESTDIR)$(DOCDIR)/THIRD-PARTY-NOTICES.txt"
-	install -Dm644 build/RUST-STDLIB-NOTICES.html "$(DESTDIR)$(DOCDIR)/RUST-STDLIB-NOTICES.html"
-	install -Dm644 README.md "$(DESTDIR)$(DOCDIR)/README.md"
-	install -Dm644 docs/collector.md "$(DESTDIR)$(DOCDIR)/docs/collector.md"
-	install -Dm644 docs/preview.png "$(DESTDIR)$(DOCDIR)/docs/preview.png"
-	install -Dm644 docs/details.png "$(DESTDIR)$(DOCDIR)/docs/details.png"
+	@tools/install-files "$(DESTDIR)$(BINDIR)" "$(DESTDIR)$(DOCDIR)" "$(DESTDIR)$(LICENSEDIR)"

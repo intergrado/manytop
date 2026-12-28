@@ -1,0 +1,226 @@
+//! Both CPU paths call this entry after collecting the command line.
+use crate::{cli, collector, demo, os, table, ui};
+use crate::canvas::Canvas;
+use crate::cli::{Command, Options};
+use crate::feed::Feed;
+use crate::input::Decoder;
+use crate::keys::{Action, Pointer};
+use crate::layout::Grid;
+use crate::metrics::{Panel, State, memory, percent};
+use crate::ui::View;
+
+fn summary(p: &Panel) -> String {
+    if p.state == State::Live {
+        if let Some(stats) = &p.stats {
+            if let Some(cpu) = stats.cpu {
+                let source = p.source.label();
+                return format!("{}  CPU {}  MEM {}  {}  ({} CPUs, {source})",
+                    p.target.name, percent(cpu), percent(stats.mem), memory(stats), stats.cpus);
+            }
+        }
+    }
+    let reason = if p.error.is_empty() { "Waiting for valid samples" } else { &p.error };
+    format!("{}  OFFLINE  {}", p.target.name, reason)
+}
+
+#[unconfined]
+fn dimension(key: &str, fallback: i32) -> i32 {
+    std::env::var(key).ok().and_then(|v| v.parse::<i32>().ok()).unwrap_or(fallback)
+}
+
+#[unconfined]
+fn size(snapshot: bool) -> (usize, usize) {
+    let (mut width, mut height) = (120, 36);
+    if snapshot {
+        width = dimension("COLUMNS", width);
+        height = dimension("LINES", height);
+    }
+    os::rf_size(&mut width, &mut height);
+    (width.clamp(1, 512) as usize, height.clamp(1, 192) as usize)
+}
+
+#[unconfined]
+fn send(output: &str) -> bool {
+    output.is_empty() || crate::stdio::write_all(1, output.as_bytes()).is_ok()
+}
+
+#[unconfined]
+fn snapshot(options: &Options, feeds: &mut [Feed], panels: &mut [Panel]) -> u8 {
+    let deadline = os::rf_now() + 8500 + 2 * options.interval * 1000;
+    loop {
+        let now = os::rf_now();
+        for (f, p) in feeds.iter_mut().zip(panels.iter_mut()) {
+            f.tick(p, now, true, false);
+        }
+        if now >= deadline || panels.iter().all(|p| p.state == State::Live || p.state == State::Offline) {
+            break;
+        }
+        if os::rf_wait(250, &mut [0u8; 32]) == -1 { return 130; }
+    }
+    for p in panels.iter_mut() {
+        if p.state == State::Connecting || p.state == State::Warming {
+            p.state = State::Offline;
+            p.error = "Timed out waiting for compatible samples".to_string();
+        }
+        p.retry_at = 0;
+    }
+    let ok = panels.iter().all(|p| p.state == State::Live);
+    if options.once {
+        if options.demo > 0 { println!("DEMO"); }
+        for p in panels.iter() { println!("{}", summary(p)); }
+    } else {
+        let (w, h) = size(true);
+        let mut view = View::new();
+        while view.selected < panels.len() {
+            let grid = Grid::new(w, h, panels.len(), view.selected, false);
+            let scene = ui::render(grid, panels, options, &view, os::rf_now(), os::rf_clock());
+            if !send(&scene.encode(None, true)) { return 1; }
+            view.selected += grid.capacity;
+        }
+    }
+    if ok { 0 } else { 1 }
+}
+
+#[unconfined]
+fn watch(options: &mut Options, feeds: &mut [Feed], panels: &mut [Panel]) -> u8 {
+    let mut keys = Decoder::new();
+    let mut pointer = Pointer::new();
+    let mut view = View::new();
+    let mut previous: Option<Canvas> = None;
+    let mut frozen = Vec::new();
+    let mut frozen_at = 0;
+    let mut tick = 0;
+    let mut next_demo = os::rf_now() + options.interval * 1000;
+    let mut dirty = true;
+    let mut changed = false;
+    let mut draw_after = 0;
+    let mut last_clock = -1;
+    let mut screen = size(false);
+    loop {
+        let now = os::rf_now();
+        if options.demo > 0 && now >= next_demo {
+            tick += 1;
+            demo::advance(panels, tick, now, options.interval);
+            next_demo = now + options.interval * 1000;
+            dirty = true;
+        }
+        let mut next = now + 150;
+        if options.demo > 0 { next = next.min(next_demo); }
+        for (i, (feed, panel)) in feeds.iter_mut().zip(panels.iter_mut()).enumerate() {
+            let old = (panel.state, panel.sampled_at, panel.processes.updated);
+            feed.tick(panel, now, false, view.zoom && i == view.selected);
+            changed |= old != (panel.state, panel.sampled_at, panel.processes.updated);
+            next = next.min(feed.next_due(panel));
+        }
+        if keys.expire(now) {
+            pointer = Pointer::new();
+            view.back();
+            dirty = true;
+        }
+        let (w, h) = size(false);
+        if screen != (w, h) { pointer = Pointer::new(); }
+        if view.zoom && w >= 20 && h >= 7 {
+            let grid = Grid::new(w, h, panels.len(), view.selected, true);
+            if let Some(area) = table::split(grid.tile(0)).1 {
+                let shown = if view.frozen { &frozen[view.selected] } else { &panels[view.selected] };
+                let last = shown.processes.rows.len().saturating_sub(1) / (area.h - 3);
+                view.process_page = view.process_page.min(last);
+            }
+        }
+        let clock = os::rf_clock();
+        // Coalesce bursts from many hosts. Keystrokes and resizes remain
+        // immediate even while a page of late hosts is reconnecting.
+        if dirty || screen != (w, h) || clock != last_clock || (changed && now >= draw_after) {
+            let grid = Grid::new(w, h, panels.len(), view.selected, view.zoom);
+            let scene = if view.frozen {
+                ui::render(grid, &frozen, options, &view, frozen_at, clock)
+            } else {
+                ui::render(grid, panels, options, &view, now, clock)
+            };
+            if !send(&scene.encode(previous.as_ref(), false)) { return 1; }
+            previous = Some(scene);
+            last_clock = clock;
+            screen = (w, h);
+            dirty = false;
+            changed = false;
+            draw_after = now + 75;
+        }
+        let mut input = [0u8; 128];
+        if changed { next = next.min(draw_after); }
+        let timeout = next.saturating_sub(os::rf_now()).min(150) as i32;
+        let count = os::rf_wait(timeout, &mut input);
+        if count == -1 { break; }
+        if count == -2 {
+            previous = None;
+            pointer = Pointer::new();
+            keys = Decoder::new();
+            dirty = true;
+            continue;
+        }
+        let time = os::rf_now();
+        let mut repaint = false;
+        for &byte in input.iter().take(count as usize) {
+            let Some(event) = keys.byte(byte, time) else { continue; };
+            dirty = true;
+            let grid = Grid::new(w, h, panels.len(), view.selected, view.zoom);
+            match pointer.handle(event, time, &mut view, grid, panels.len(), previous.as_ref()) {
+                Action::Quit => return 0,
+                Action::Redraw => repaint = true,
+                Action::Interval(increase) => {
+                    let old = options.interval;
+                    options.interval = if increase { (old + 1).min(60) } else { (old - 1).max(1) };
+                    for feed in feeds.iter_mut() { feed.retime(options.interval); }
+                    next_demo = next_demo.saturating_sub(old * 1000) + options.interval * 1000;
+                }
+                Action::Retry => {
+                    if let Some(feed) = feeds.get_mut(view.selected) {
+                        feed.reconnect(&mut panels[view.selected]);
+                        view.frozen = false;
+                    }
+                }
+                Action::Freeze => {
+                    view.frozen = !view.frozen;
+                    frozen.clear();
+                    if view.frozen {
+                        frozen_at = time;
+                        frozen = panels.to_vec();
+                    }
+                }
+                Action::None => {}
+            }
+        }
+        // All clicks in this read refer to the screen that is still visible.
+        if repaint { previous = None; }
+    }
+    0
+}
+
+#[unconfined]
+fn run(mut options: Options) -> u8 {
+    let mut feeds = Vec::new();
+    let mut panels = demo::seed(options.demo, os::rf_now(), options.interval);
+    for target in &options.targets {
+        feeds.push(Feed::new(feeds.len(), target, options.interval, options.backend));
+        panels.push(Panel::new(target.clone()));
+    }
+    let single = options.once || options.snapshot;
+    if os::rf_setup(if single { 0 } else { 1 }) != 0 {
+        eprintln!("rackfinch: cannot set up terminal. Try --once.");
+        return 1;
+    }
+    if single { snapshot(&options, &mut feeds, &mut panels) }
+    else { watch(&mut options, &mut feeds, &mut panels) }
+}
+
+#[unconfined]
+pub fn entry(args: Vec<String>) -> u8 {
+    match cli::parse(os::rf_interactive() != 0, args) {
+        Ok(Some(Command::Console(options))) => run(options),
+        Ok(Some(Command::Collector(mode))) => collector::run(mode),
+        Ok(None) => 0,
+        Err(e) => {
+            eprintln!("rackfinch: {e}");
+            2
+        }
+    }
+}

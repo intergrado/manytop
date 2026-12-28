@@ -1,0 +1,12 @@
+Package: rackfinch
+Version: @VERSION@-1
+Architecture: amd64
+Maintainer: Rackfinch contributors <71072762+intergrado-cg@users.noreply.github.com>
+Section: utils
+Priority: optional
+Recommends: openssh-client
+Homepage: https://github.com/intergrado/rackfinch
+Description: terminal monitor for local and remote Linux machines
+ Watch live CPU and memory use on one or more Linux machines in a terminal.
+ Rackfinch samples local machines directly and connects to remote machines
+ with SSH.

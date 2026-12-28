@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Build a Rust view of the same application modules. Rattle's linear Drop
+# derive and effect/proof annotations have no runtime counterpart in Rust.
+# Keep the original .rt files intact for the Rattle compiler and proof checks.
+set -euo pipefail
+dest=$1
+mkdir -p "$dest"
+for module in app canvas cli delta demo feed input keys layout metrics plot process rates table tile ui; do
+    sed -e '/^#\[unconfined\]$/d' -e '/^#\[total\]$/d' \
+        -e '/^#\[derive(Drop)\]$/d' -e 's/^#\[derive(Drop, /#[derive(/' \
+        -e '/^    ensures {$/,/^    }$/d' \
+        "src/$module.rt" > "$dest/$module.rs"
+done
+cp src/{collector,host_stats,portable,process_stats}.rs "$dest/"

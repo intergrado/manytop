@@ -312,6 +312,8 @@ os.write(1, batch.encode())
 
 
 class Terminal:
+    command = (APP,)
+
     @contextlib.contextmanager
     def tty(self, *args, w=100, h=30):
         master, slave = pty.openpty()
@@ -319,7 +321,7 @@ class Terminal:
         self.addCleanup(os.close, master)
         self.addCleanup(os.close, slave)
         self.resize(slave, w, h)
-        with subprocess.Popen([APP, "--no-color", *args], env=self.env, stdin=slave,
+        with subprocess.Popen([*self.command, "--no-color", *args], env=self.env, stdin=slave,
                               stdout=slave, stderr=slave) as proc:
             try:
                 # Wait until the terminal is in noncanonical mode and its

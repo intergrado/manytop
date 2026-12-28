@@ -130,8 +130,8 @@ fn hosts_file(targets: &mut Vec<Target>, path: &str) -> Result<(), String> {
 }
 
 #[unconfined]
-pub fn parse(tty: bool) -> Result<Option<Command>, String> {
-    let mut args = env::try_args().map_err(|_| "arguments must be UTF-8".to_string())?.skip(1).peekable();
+pub fn parse(tty: bool, arguments: Vec<String>) -> Result<Option<Command>, String> {
+    let mut args = arguments.into_iter().peekable();
     if args.peek().is_some_and(|s| s.as_str() == "--collector") {
         args.next();
         let option = args.next();

@@ -1,0 +1,107 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ $# != 3 || ! ${3:-} =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    printf 'Usage: %s STAGING_DIR OUTPUT_DIR VERSION (major.minor.patch)\n' "$0" >&2
+    exit 2
+fi
+
+umask 022
+export LC_ALL=C TZ=UTC
+# Use the caller's release timestamp, with a fixed default for local builds.
+export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-1}"
+export DPKG_DEB_THREADS_MAX=1
+if [[ ! $SOURCE_DATE_EPOCH =~ ^[0-9]+$ ]]; then
+    printf 'SOURCE_DATE_EPOCH must be a nonnegative Unix timestamp.\n' >&2
+    exit 2
+fi
+
+recipes="$(cd -- "$(dirname -- "$0")/../packaging" && pwd -P)"
+staging="$(realpath -e -- "$1")"
+version=$3
+arch_image=${RACKFINCH_ARCH_IMAGE:-localhost/rackfinch-arch:latest}
+deb_image=${RACKFINCH_DEB_IMAGE:-docker.io/library/ubuntu:22.04}
+
+for tool in rpmbuild podman; do
+    if ! command -v "$tool" >/dev/null; then
+        printf 'Install %s to build Rackfinch Linux packages.\n' "$tool" >&2
+        exit 1
+    fi
+done
+
+mkdir -p -- "$2"
+output="$(realpath -e -- "$2")"
+work_parent="${TMPDIR:-${XDG_CACHE_HOME:-$HOME/.cache}/rackfinch}"
+mkdir -p -- "$work_parent"
+work="$(mktemp -d -- "$(realpath -e -- "$work_parent")/package-build.XXXXXXXX")"
+trap 'rm -rf -- "$work"' EXIT
+
+# Copy the release files into a clean tree with fixed modes and timestamps.
+# All three package generators consume the same payload.
+payload="$work/payload"
+docdir=usr/share/doc/rackfinch
+licenses=usr/share/licenses/rackfinch
+install -Dm755 -- "$staging/usr/bin/rackfinch" "$payload/usr/bin/rackfinch"
+for path in "$docdir"/README.md "$docdir"/docs/{preview.png,details.png,collector.md} \
+    "$licenses"/{LICENSE,THIRD-PARTY-NOTICES.txt,RUST-STDLIB-NOTICES.html}; do
+    install -Dm644 -- "$staging/$path" "$payload/$path"
+done
+find "$payload" -exec touch -h -d "@$SOURCE_DATE_EPOCH" -- {} +
+
+rpm_name="rackfinch-$version-1.x86_64.rpm"
+deb_name="rackfinch_${version}-1_amd64.deb"
+arch_name="rackfinch-$version-1-x86_64.pkg.tar.zst"
+
+RACKFINCH_PAYLOAD="$payload" rpmbuild --quiet -bb --target x86_64 \
+    --define "_topdir $work/rpm" \
+    --define "rackfinch_version $version" \
+    --define "_buildhost rackfinch.invalid" \
+    --define "_buildtime $SOURCE_DATE_EPOCH" \
+    --define 'use_source_date_epoch_as_buildtime 1' \
+    --define 'source_date_epoch_from_changelog 0' \
+    --define '_rpmformat 4' \
+    --define '_binary_payload w6T1.xzdio' \
+    --define '_openpgp_autosign_id %{nil}' \
+    "$recipes/rackfinch.spec"
+
+deb_root="$work/deb"
+mkdir -- "$deb_root"
+cp -a -- "$payload/." "$deb_root/"
+mkdir -- "$deb_root/DEBIAN"
+sed "s/@VERSION@/$version/g" "$recipes/debian.control" > "$deb_root/DEBIAN/control"
+{
+    printf 'Source: https://github.com/intergrado/rackfinch\n'
+    printf 'Upstream contact: https://github.com/intergrado/rackfinch/issues\n\n'
+    cat -- "$deb_root/$licenses/LICENSE"
+    printf '\nSee THIRD-PARTY-NOTICES.txt and RUST-STDLIB-NOTICES.html in /%s\n' "$licenses"
+    printf 'for the notices and licenses of bundled components.\n'
+} > "$deb_root/$docdir/copyright"
+(
+    cd -- "$deb_root"
+    find usr -type f -print0 | sort -z | xargs -0 md5sum > DEBIAN/md5sums
+)
+find "$deb_root" -exec touch -h -d "@$SOURCE_DATE_EPOCH" -- {} +
+
+# A private bind mount also gives makepkg a stable path to record in .BUILDINFO.
+run_builder() {
+    podman run --rm --pull=never --network=none --userns=keep-id \
+        --env SOURCE_DATE_EPOCH --env DPKG_DEB_THREADS_MAX --env LC_ALL --env TZ \
+        --volume "$work:/work:Z" "$@"
+}
+
+if command -v dpkg-deb >/dev/null; then
+    dpkg-deb -Zxz -z6 --root-owner-group --build "$deb_root" "$work/$deb_name"
+else
+    run_builder "$deb_image" dpkg-deb -Zxz -z6 --root-owner-group \
+        --build /work/deb "/work/$deb_name"
+fi
+
+mkdir -- "$work/arch"
+cp -- "$recipes/arch/"{PKGBUILD,makepkg.conf} "$work/arch/"
+run_builder --workdir /work/arch --env HOME=/work \
+    --env "RACKFINCH_VERSION=$version" --env RACKFINCH_PAYLOAD=/work/payload \
+    --env PKGDEST=/work "$arch_image" \
+    makepkg --config makepkg.conf --nodeps --nosign --noconfirm --nocolor
+
+mv -f -- "$work/rpm/RPMS/x86_64/$rpm_name" "$work/$deb_name" "$work/$arch_name" "$output/"
+printf 'Packaged %s\n' "$output/"{"$rpm_name","$deb_name","$arch_name"}

@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# Build the static C runtime in the same private cache as the Rattle compiler.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+source tools/rattle-source
+if [[ -x "$musl/bin/musl-gcc" && -s "$musl/COPYRIGHT" ]]; then
+    echo "Static C toolchain already installed in $musl"
+    exit 0
+fi
+mkdir -p "$base"
+scratch=$(mktemp -d "$base/musl-build.XXXXXXXX")
+trap 'rm -rf -- "$scratch"' EXIT
+cd "$scratch"
+fetch musl.tar.gz https://musl.libc.org/releases/musl-1.2.6.tar.gz \
+    d585fd3b613c66151fc3249e8ed44f77020cb5e6c1e635a616d3f9f82460512a
+tar -xzf musl.tar.gz
+cd musl-1.2.6
+./configure --disable-shared --prefix="$musl" > "$scratch/configure.log" || { tail "$scratch/configure.log"; exit 1; }
+make -s -j"${JOBS:-6}" install
+install -m644 COPYRIGHT "$musl/COPYRIGHT"
+echo "Installed musl in $musl"

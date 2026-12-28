@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Install or stage one payload. Nothing in this step edits the linked image.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+bin=$1 doc=$2 licenses=$3
+install -Dm755 rackfinch "$bin/rackfinch"
+install -Dm644 LICENSE "$licenses/LICENSE"
+install -Dm644 README.md "$doc/README.md"
+for notice in THIRD-PARTY-NOTICES.txt RUST-STDLIB-NOTICES.html; do
+    install -Dm644 "build/$notice" "$licenses/$notice"
+done
+for file in collector.md preview.png details.png; do
+    install -Dm644 "docs/$file" "$doc/docs/$file"
+done

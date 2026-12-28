@@ -3,16 +3,29 @@
 # using the compiler's imports/image/link path, without Bazel or Cargo.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cache=${XDG_CACHE_HOME:-$HOME/.cache}/rackfinch/rattle-3237c1496
-compiler=${RATTLE:-$cache/rattle}
-lib=${RATTLE_LIB:-$cache/library}
+source tools/rattle-source
+compiler=${RATTLE:-$dest/rattle}
+lib=${RATTLE_LIB:-$dest/library}
+rustc=${RUSTC:-rustc}
+target=x86_64-unknown-linux-musl
+cc=$musl/bin/musl-gcc
+if [[ ! -x "$cc" ]]; then
+    echo "Missing musl-gcc. Run 'make toolchain' first." >&2
+    exit 1
+fi
+runtime=$("$rustc" --target "$target" --print target-libdir)/self-contained
+if [[ ! -s "$runtime/libunwind.a" ]]; then
+    echo "Missing Rust musl target. Run 'rustup target add $target' first." >&2
+    exit 1
+fi
+probe=$(cat src/platform.sh src/select.sh src/processes.sh src/probe.sh)
 out=build
 if [[ ! -x "$compiler" || ! -f "$lib/core/src/lib.rt" ]]; then
     echo "Missing Rattle compiler or standard library. Run 'make toolchain' or set RATTLE and RATTLE_LIB." >&2
     exit 1
 fi
 mkdir -p "$out/std"
-flags=(--library-crates core,os,access,global,alloc,heap,std --threads "${JOBS:-6}")
+flags=(--library-crates "core,os,access,global,alloc,heap,std" --threads "${JOBS:-6}")
 objects=()
 exports=()
 # Explicit interfaces keep Rattle's source dependency checks in effect.
@@ -29,7 +42,7 @@ compile() {
             "$compiler" interface "${opts[@]}" "${deps[@]}" "$source" --output "$dest.rti" --codegen-output "$dest.rtc"
         fi
     else
-        opts+=(--env "rackfinch/PROBE=$(cat src/platform.sh src/select.sh src/processes.sh src/probe.sh)")
+        opts+=(--env "rackfinch/PROBE=$probe")
         echo "  app  $source"
     fi
     if [[ $name == rackfinch || ! -f $dest.rts ]]; then
@@ -55,13 +68,15 @@ standard std core os access global alloc heap
 [[ ${1:-} == std ]] && exit 0
 compile rackfinch src/main.rt "$out/rackfinch" core std
 "$compiler" imports --crate-name rackfinch --output "$out/imports.o" "${objects[@]}"
-# The same sampler source builds twice. The fallback runs on pre-v3 CPUs
-# before the Rattle runtime starts. Only the joined executable is shipped.
-"${RUSTC:-rustc}" --edition=2024 --crate-type=staticlib --crate-name rf_portable \
+# Both CPU paths use the same console and collector code. The dispatcher
+# runs before the Rattle runtime starts. Only the final static ELF ships.
+tools/portable-source "$out/portable"
+PROBE="$probe" "$rustc" --edition=2024 --target "$target" --crate-type=staticlib --crate-name rf_portable \
     -C target-cpu=x86-64 -C opt-level=3 -C panic=abort -C codegen-units=1 \
-    -o "$out/portable.a" src/portable.rs
-"${CC:-cc}" -std=c11 -O2 -march=x86-64 -Wall -Wextra -Werror -pedantic \
-    -Wl,--wrap=main,--gc-sections,-s -o "$out/image" src/posix.c "$out/imports.o" "$out/portable.a" -pthread -ldl -lm
+    --remap-path-prefix "$HOME=/home/builder" -o "$out/portable.a" "$out/portable/portable.rs"
+"$cc" -static -std=c11 -O2 -march=x86-64 -Wall -Wextra -Werror -pedantic \
+    -Wl,--wrap=main,--gc-sections,-s -o "$out/image" src/posix.c "$out/imports.o" \
+    "$out/portable.a" "$runtime/libunwind.a" -pthread -ldl -lm
 "$compiler" link --unproved --crate-name rackfinch --output "$out/rackfinch" --image "$out/image" "${objects[@]}"
 /bin/mv -f "$out/rackfinch" ./rackfinch
 echo '  bin  ./rackfinch'

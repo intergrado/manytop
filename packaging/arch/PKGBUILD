@@ -1,0 +1,14 @@
+pkgname=rackfinch
+pkgver=$RACKFINCH_VERSION
+pkgrel=1
+pkgdesc='Terminal monitor for local and remote Linux machines'
+arch=('x86_64')
+url='https://github.com/intergrado/rackfinch'
+license=('MIT')
+optdepends=('openssh: Monitor remote machines over SSH')
+# Stripping the joined runtime image would break the executable.
+options=('!strip' '!debug')
+
+package() {
+    cp -a -- "$RACKFINCH_PAYLOAD/." "$pkgdir/"
+}

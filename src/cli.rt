@@ -30,6 +30,9 @@ Keys     arrows / Tab select   Enter details   Space freeze   r reconnect
          + / - interval (slower / faster)      [ ] page through processes
          ? help                Esc back        q quit
 
+Mouse    click to select, double-click for details or to return
+         [+] / [-] adjust the interval, scroll to change pages
+
 Examples
   tiletop atlas boreal coral delta
   tiletop --local -i 2 ops@render-01 buildbox
@@ -132,7 +135,7 @@ pub fn parse(tty: bool) -> Result<Option<Options>, String> {
                 return Ok(None);
             }
             "-V" | "--version" => {
-                println!("tiletop 0.2.1");
+                println!("tiletop 0.3.0");
                 return Ok(None);
             }
             "--once" => opts.once = true,

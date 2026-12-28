@@ -33,6 +33,7 @@ pub struct Canvas {
     pub ascii: bool,
     pub color: bool,
     cells: Vec<Cell>,
+    buttons: Vec<(Rect, u8)>,
 }
 
 fn ascii_char(glyph: char) -> char {
@@ -63,7 +64,21 @@ fn sgr(prefix: &str, color: u32) -> String {
 
 impl Canvas {
     pub fn new(w: usize, h: usize, ascii: bool, color: bool) -> Self {
-        Self { w, h, ascii, color, cells: vec![Cell { glyph: ' ', ink: TEXT, bg: BASE }; w * h] }
+        Self { w, h, ascii, color, cells: vec![Cell { glyph: ' ', ink: TEXT, bg: BASE }; w * h],
+            buttons: Vec::new() }
+    }
+
+    // Record the shortcut where its label was actually painted. Clipped or
+    // omitted controls never get invisible hit areas on smaller terminals.
+    pub fn bind(&mut self, x: usize, y: usize, width: usize, key: u8) {
+        self.buttons.push((Rect { x, y, w: width, h: 1 }, key));
+    }
+
+    pub fn key_at(&self, x: usize, y: usize) -> Option<u8> {
+        for (area, key) in self.buttons.iter().rev() {
+            if area.contains(x, y) { return Some(*key); }
+        }
+        None
     }
 
     pub fn fill(&mut self, r: Rect, bg: u32) {

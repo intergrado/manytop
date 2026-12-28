@@ -8,6 +8,12 @@ pub struct Rect {
     pub h: usize,
 }
 
+impl Rect {
+    pub fn contains(&self, x: usize, y: usize) -> bool {
+        x >= self.x && x < self.x + self.w && y >= self.y && y < self.y + self.h
+    }
+}
+
 #[derive(Drop, Copy, Clone)]
 pub struct Grid {
     pub width: usize,
@@ -51,6 +57,14 @@ impl Grid {
             width: w, height: h, cols, first, capacity, zoom,
             visible: count.saturating_sub(first).min(capacity), pages: ceil(count, capacity),
         }
+    }
+
+    pub fn host_at(&self, x: usize, y: usize) -> Option<usize> {
+        if self.width < 20 || self.height < 7 { return None; }
+        for i in 0..self.visible {
+            if self.tile(i).contains(x, y) { return Some(self.first + i); }
+        }
+        None
     }
 
     pub fn tile(&self, index: usize) -> Rect {

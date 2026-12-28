@@ -220,6 +220,9 @@ class Cli(MockSSH):
         self.assertIn("\033[48;2;", color)
         self.assertIn("\033[1;38;2;", color)
         self.assertNotIn("?1049", color)
+        self.assertNotIn("?1000", color)
+        self.assertNotIn("?1006", color)
+        self.assertNotIn("[+]", color)
         self.assertEqual(self.cli("--demo", "64", "--once").count("CPU "), 64)
         self.assertFalse((self.directory / "hosts").exists())
 
@@ -273,11 +276,11 @@ class Terminal:
                         self.fail("Tiletop did not quit on q")
             self.assertEqual(proc.returncode, 0)
             self.assertEqual(termios.tcgetattr(slave), saved)
-            tail = bytearray()
+            self.exit_output = bytearray()
             while select.select([master], [], [], 0)[0]:
-                tail.extend(os.read(master, 65536))
-            self.assertIn(b"\033[?1049l", tail)
-            self.assertIn(b"\033[?25h", tail)
+                self.exit_output.extend(os.read(master, 65536))
+            self.assertIn(b"\033[?1049l", self.exit_output)
+            self.assertIn(b"\033[?25h", self.exit_output)
         if hasattr(self, "directory") and (self.directory / "children").exists():
             children = self.directory / "children"
             for pid in children.read_text().splitlines():
@@ -305,11 +308,158 @@ class Terminal:
                 text = frame.decode("utf-8", errors="ignore")
                 rows = re.split(r"\x1b\[\d+;1H", text)[1:]
                 if len(rows) >= self.h and len(rows[self.h - 1]) >= self.w:
+                    self.frame_output = bytes(data)
                     return "\n".join(row[:self.w] for row in rows[:self.h])
         self.fail(f"missing repaint, tail {data[-160:]!r}")
 
 
+def mouse_report(x, y, button=0, end="M"):
+    return f"\033[<{button};{x};{y}{end}".encode()
+
+
+def click(x, y):
+    return mouse_report(x, y) + mouse_report(x, y, end="m")
+
+
 class Interactive(Terminal, MockSSH):
+    def locate(self, frame, text):
+        for y, row in enumerate(frame.splitlines(), 1):
+            if text in row:
+                return row.index(text) + 1, y
+        self.fail(f"missing {text!r} in frame\n{frame}")
+
+    def test_mouse_select_and_open_details(self):
+        with self.tty("--demo", "--ascii", w=80, h=24) as (m, _, _proc):
+            grid = self.frame(m)
+            birch = self.locate(grid, "birch-02")
+            selected = self.frame(m, click(*birch))
+            self.assertIn("+> 02 birch-02", selected)
+            self.assertNotIn("PROCESSES", selected)
+
+            delta = self.locate(selected, "delta-04")
+            details = self.frame(m, click(*delta) * 2)
+            self.assertIn("delta-04", details)
+            self.assertNotIn("birch-02", details)
+            self.assertIn("1-8 of 48", details)
+
+            panel = self.locate(details, "PROCESSES")
+            self.assertIn("9-16 of 48", self.frame(m, mouse_report(*panel, button=65)))
+            self.assertIn("1-8 of 48", self.frame(m, mouse_report(*panel, button=64)))
+            title = self.locate(details, "delta-04")
+            grid = self.frame(m, click(*title) * 2)
+            self.assertIn("+> 04 delta-04", grid)
+            self.assertNotIn("PROCESSES", grid)
+
+    def test_mouse_pages_and_hits_widened_tile_after_resize(self):
+        with self.tty("--demo", "15", "--ascii") as (m, slave, _proc):
+            self.resize(slave, 56, 15)
+            self.assertIn("page 1/4", self.frame(m))
+            wheel = mouse_report(20, 4, button=65)
+            self.assertIn("page 2/4", self.frame(m, wheel))
+            self.assertIn("page 4/4", self.frame(m, wheel * 2))
+            self.assertIn("page 3/4", self.frame(m, mouse_report(20, 4, button=64)))
+            last = self.frame(m, wheel)
+            gx, gy = self.locate(last, "+ +")
+            self.assertIn("page 4/4", self.frame(m, click(gx + 1, gy) * 2))
+
+            _, ty = self.locate(last, "grove-15")
+            details = self.frame(m, click(self.w - 2, ty + 1) * 2)
+            self.assertIn("host 15/15", details)
+            self.assertIn("grove-15", details)
+
+    def test_mouse_refresh_buttons_and_interval_limits(self):
+        with self.tty("--demo", "--ascii") as (m, _, _proc):
+            frame = self.frame(m)
+            for label, interval in (("[-]", 1), ("[+]", 2), ("[-]", 1)):
+                with self.subTest(label=label, interval=interval):
+                    x, y = self.locate(frame, label)
+                    frame = self.frame(m, click(x + 1, y))
+                    self.assertIn(f" {interval}s ", frame.splitlines()[0])
+            frame = self.frame(m, b"+" * 59)
+            x, y = self.locate(frame, "[+]")
+            self.assertIn(" 60s ", self.frame(m, click(x + 1, y)).splitlines()[0])
+
+    def test_mouse_wide_header_and_modal(self):
+        with self.tty("--demo", "-i", "9", w=252, h=32) as (m, _, _proc):
+            grid = self.frame(m)
+            plus = self.locate(grid, "[+]")
+            self.assertGreater(plus[0], 223)
+            # A queued repaint must not discard the displayed click targets.
+            grid = self.frame(m, b"\x0c" + click(*plus))
+            self.assertIn(" 10s ", grid.splitlines()[0])
+            self.assertEqual(self.locate(grid, "[+]"), plus)
+            help_view = self.frame(m, click(*self.locate(grid, "? help")))
+            blocked = self.frame(m, click(*plus) + click(210, 26) * 2)
+            self.assertIn(" 10s ", blocked.splitlines()[0])
+            self.assertIn("Close help", blocked)
+            grid = self.frame(m, click(*self.locate(help_view, "[x]")))
+            self.assertNotIn("PROCESSES", grid)
+            frozen = self.frame(m, click(*self.locate(grid, "freeze")))
+            self.assertIn("FROZEN", frozen)
+            live = self.frame(m, click(*self.locate(frozen, "resume")))
+            self.assertNotIn("FROZEN", live)
+
+    def test_mouse_timing_and_legacy_coordinates(self):
+        with self.tty("--demo", "--ascii", w=120, h=32) as (m, _, _proc):
+            # A legacy X10 event with the character 'q' as its column byte.
+            selected = self.frame(m, b"\x1b[M q&\x1b[M#q&")
+            self.assertIn("+> 02 birch-02", selected)
+            time.sleep(0.45)
+            self.assertNotIn("PROCESSES", self.frame(m, click(81, 6)))
+            self.assertNotIn("PROCESSES", self.frame(m, click(97, 8)))
+            self.assertIn("PROCESSES", self.frame(m, click(97, 8)))
+
+    def test_mouse_fragmented_and_ignored_reports(self):
+        with self.tty("--demo", "--ascii") as (m, _, _proc):
+            x, y = self.locate(self.frame(m), "birch-02")
+            malformed = f"\033[<0;{x};{y};1M".encode()
+            malformed += b"\033[<0;bad;43M\033[<0;0;1M\033[<0;999999999999999999999999999999999999999;1M"
+            ignored = self.frame(m, mouse_report(x, y, button=2) + malformed)
+            self.assertIn("+> 01 atlas-01", ignored)
+
+            report = click(x, y)
+            # Consume a repaint with part of the mouse report still pending.
+            os.write(m, b"\x0c" + report[:5])
+            self.assertIn("+> 01 atlas-01", self.frame(m, repaint=False))
+            selected = self.frame(m, report[5:])
+            self.assertIn("+> 02 birch-02", selected)
+            footer = self.locate(selected, "Enter")
+            details = self.frame(m, click(*footer))
+            self.assertIn("birch-02", details)
+            self.assertIn("PROCESSES", details)
+
+    def test_mouse_modes_restore_on_quit(self):
+        with self.tty("--demo"):
+            started = re.findall(rb"\033\[\?\d+h", self.frame_output)
+        for mode in (1000, 1006):
+            with self.subTest(mode=mode):
+                self.assertIn(f"\033[?{mode}h".encode(), started)
+                self.assertIn(f"\033[?{mode}l".encode(), self.exit_output)
+
+    def test_mouse_suspend_resume_and_click_quit(self):
+        with self.tty("--demo") as (m, _, proc):
+            proc.send_signal(signal.SIGTSTP)
+            data = bytearray()
+            deadline = time.monotonic() + 2
+            try:
+                while b"\033[?1049l" not in data:
+                    self.assertLess(time.monotonic(), deadline)
+                    if select.select([m], [], [], 0.1)[0]:
+                        data.extend(os.read(m, 65536))
+                self.assertIn(b"\033[?1000l", data)
+                self.assertIn(b"\033[?1006l", data)
+                # Wait until SIGSTOP actually takes effect before resuming.
+                while os.waitpid(proc.pid, os.WUNTRACED | os.WNOHANG)[0] == 0:
+                    self.assertLess(time.monotonic(), deadline)
+                    time.sleep(0.01)
+            finally:
+                proc.send_signal(signal.SIGCONT)
+            grid = self.frame(m, repaint=False)
+            self.assertIn(b"\033[?1000h", self.frame_output)
+            self.assertIn(b"\033[?1006h", self.frame_output)
+            os.write(m, click(*self.locate(grid, "quit")))
+            proc.wait(timeout=2)
+
     def test_change_refresh(self):
         with self.tty("--demo", "-i", "2") as (m, _, _proc):
             self.assertIn(" 3s ", self.frame(m, b"+").splitlines()[0])

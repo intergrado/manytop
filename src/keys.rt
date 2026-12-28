@@ -1,57 +1,12 @@
-//! Decode cursor keys even when an escape sequence spans reads.
+//! Keyboard shortcuts and mouse actions share the same state transitions.
+use crate::canvas::Canvas;
+use crate::input::Event;
 use crate::layout::Grid;
 use crate::ui::View;
 
 #[derive(Drop, Copy, Clone, PartialEq, Eq)]
 pub enum Action {
     None, Quit, Retry, Redraw, Freeze, Interval(bool),
-}
-
-#[derive(Drop)]
-pub struct Keys {
-    prefix: u8,
-    param: u8,
-    since: u64,
-}
-
-impl Keys {
-    pub fn new() -> Self { Self { prefix: 0, param: 0, since: 0 } }
-
-    pub fn expire(&mut self, now: u64) -> bool {
-        if self.prefix == 0 || now < self.since + 100 { return false; }
-        let escape = self.prefix == 1;
-        self.prefix = 0;
-        escape
-    }
-
-    pub fn byte(&mut self, code: u8, now: u64) -> u8 {
-        if code == 27 {
-            self.prefix = 1;
-            self.since = now;
-            self.param = 0;
-            return 0;
-        }
-        if self.prefix == 1 && (code == b'[' || code == b'O') {
-            self.prefix = 2;
-            return 0;
-        }
-        if self.prefix == 2 {
-            if (0x20..=0x3f).contains(&code) {
-                if self.param == 0 { self.param = code; }
-                return 0;
-            }
-            self.prefix = 0;
-            return match code {
-                b'A' => b'k', b'B' => b'j', b'C' => b'l', b'D' | b'Z' => b'h',
-                b'H' => b'g', b'F' => b'G',
-                b'~' if self.param == b'5' => b'[',
-                b'~' if self.param == b'6' => b']',
-                _ => 0,
-            };
-        }
-        self.prefix = 0;
-        code
-    }
 }
 
 pub fn act(view: &mut View, key: u8, grid: Grid, count: usize) -> Action {
@@ -75,12 +30,61 @@ pub fn act(view: &mut View, key: u8, grid: Grid, count: usize) -> Action {
         b'1'..=b'9' if (key - b'0') as usize <= count => view.selected = (key - b'1') as usize,
         b'g' => view.selected = 0,
         b'G' => view.selected = count - 1,
-        b'[' => view.selected = grid.first.saturating_sub(grid.capacity),
-        b']' => view.selected = (grid.first + grid.capacity).min(count - 1),
+        b'[' if grid.first > 0 => view.selected = grid.first - grid.capacity,
+        b']' if grid.first + grid.capacity < count => view.selected = grid.first + grid.capacity,
         b'r' | b'R' => return Action::Retry,
         b' ' | b'p' => return Action::Freeze,
         _ => {}
     }
     if before != (view.selected, view.zoom) { view.process_page = 0; }
     Action::None
+}
+
+#[derive(Drop, Copy, Clone)]
+struct Click {
+    index: usize,
+    x: usize,
+    y: usize,
+    at: u64,
+}
+
+#[derive(Drop)]
+pub struct Pointer {
+    last: Option<Click>,
+}
+
+impl Pointer {
+    pub fn new() -> Self { Self { last: None } }
+
+    pub fn handle(&mut self, event: Event, now: u64, view: &mut View, grid: Grid,
+                  count: usize, scene: Option<&Canvas>) -> Action {
+        let (button, x, y) = match event {
+            Event::Key(key) => {
+                if key != 12 { self.last = None; }
+                return act(view, key, grid, count);
+            }
+            Event::Mouse(button, x, y) => (button, x, y),
+        };
+        let previous = self.last.take();
+        if x >= grid.width || y >= grid.height { return Action::None; }
+        if button == 64 || button == 65 {
+            return act(view, if button == 64 { b'[' } else { b']' }, grid, count);
+        }
+        // Ignore motion, modified clicks and non-primary buttons.
+        if button != 0 { return Action::None; }
+        if let Some(key) = scene.and_then(|frame| frame.key_at(x, y)) {
+            return act(view, key, grid, count);
+        }
+        if view.help { return Action::None; }
+        let Some(index) = grid.host_at(x, y) else { return Action::None; };
+        view.selected = index;
+        if let Some(last) = previous {
+            if last.index == index && now.saturating_sub(last.at) <= 400
+                && x.abs_diff(last.x) <= 1 && y.abs_diff(last.y) <= 1 {
+                return act(view, b'\r', grid, count);
+            }
+        }
+        self.last = Some(Click { index, x, y, at: now });
+        Action::None
+    }
 }

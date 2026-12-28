@@ -1,6 +1,6 @@
 # Tiletop
 
-Watch CPU and memory on several Linux machines in one terminal. Four machines get a 2×2 grid. Each tile has live readings, two history plots and a connection indicator. Press `Enter` to see individual CPUs and the processes using the most CPU right now.
+Watch CPU and memory on several Linux machines in one terminal. Four machines get a 2×2 grid. Each tile has live readings, two history plots and a connection indicator. Double-click a tile or press `Enter` to see individual CPUs and the processes using the most CPU right now.
 
 ![Tiletop showing four simulated machines in a two-by-two terminal grid](docs/preview.png)
 
@@ -30,6 +30,18 @@ Each remote destination gets its own persistent `ssh` process. The client reques
 
 Each remote machine needs a Linux `/proc` filesystem, a shell that can run a quoted command, `sh` and `awk`. The process view also uses `getconf` for the clock frequency and memory page size. The client sends an embedded shell loop in the remote command. It reads the counters with normal user permissions. It installs no remote software, creates no remote files and needs no root access. The remote CPU architecture can differ from the client's.
 
+### Mouse
+
+| Gesture | Action |
+| --- | --- |
+| Click a tile | Select that machine, including when you click its title or border |
+| Double-click a tile | Open the machine's details. Double-click again to return to the grid. |
+| Click `[+]` / `[-]` | Add or subtract one second from the sampling interval for all hosts |
+| Scroll up or down | Page through processes in details or machines in the grid |
+| Click a footer shortcut | Use the displayed action, including freeze, retry, help and quit |
+
+Mouse input works in terminals that forward [xterm mouse reports](https://invisible-island.net/xterm/ctlseqs/ctlseqs.html#h2-Mouse-Tracking). In many terminals you can hold Shift while dragging to select text. Tiletop releases mouse tracking when suspended or closed. Snapshots and one-line reports leave the mouse alone.
+
 ### Keys
 
 | Key | Action |
@@ -49,7 +61,7 @@ Each remote machine needs a Linux `/proc` filesystem, a shell that can run a quo
 
 ![Tiletop showing CPU and memory history alongside simulated processes ranked by current CPU use](docs/details.png)
 
-Start with `tiletop -i 3 atlas birch` to poll every three seconds. The upper right shows the current interval. Press `+` to change it to four seconds, or `-` to change it to two. The setting affects all hosts for the current session, keeps the SSH connections open and preserves chart history. The clock and keyboard remain responsive between samples.
+Start with `tiletop -i 3 atlas birch` to poll every three seconds. Click `[+]` at the upper right to change the interval to four seconds, or `[-]` to change it to two. The `+` and `-` keys do the same thing. The setting affects all hosts for the current session, keeps the SSH connections open and preserves chart history. The clock and controls remain responsive between samples.
 
 Select a machine and press **Enter**. In wide terminals the process list appears beside the charts. It moves below them in narrower windows. Use at least 12 lines of terminal height. Press `Tab` to inspect another machine or `Enter` again to return. To read a busy list without rows moving, press `Space` to freeze and page through it with `[` and `]`.
 

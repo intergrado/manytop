@@ -3,6 +3,7 @@ mod canvas;
 mod cli;
 mod demo;
 mod feed;
+mod input;
 mod keys;
 mod layout;
 mod metrics;
@@ -17,7 +18,8 @@ mod ui;
 use canvas::Canvas;
 use cli::Options;
 use feed::Feed;
-use keys::{Action, Keys};
+use input::Decoder;
+use keys::{Action, Pointer};
 use layout::Grid;
 use metrics::{Panel, State, memory, percent};
 use ui::View;
@@ -95,7 +97,8 @@ fn snapshot(options: &Options, feeds: &mut [Feed], panels: &mut [Panel]) -> u8 {
 
 #[unconfined]
 fn watch(options: &mut Options, feeds: &mut [Feed], panels: &mut [Panel]) -> u8 {
-    let mut keys = Keys::new();
+    let mut keys = Decoder::new();
+    let mut pointer = Pointer::new();
     let mut view = View::new();
     let mut previous: Option<Canvas> = None;
     let mut frozen = Vec::new();
@@ -124,10 +127,15 @@ fn watch(options: &mut Options, feeds: &mut [Feed], panels: &mut [Panel]) -> u8 
             next = next.min(feed.next_due(panel));
         }
         if keys.expire(now) {
-            if view.help { view.help = false; } else { view.zoom = false; }
+            pointer = Pointer::new();
+            if view.help { view.help = false; } else {
+                view.zoom = false;
+                view.process_page = 0;
+            }
             dirty = true;
         }
         let (w, h) = size(false);
+        if screen != (w, h) { pointer = Pointer::new(); }
         if view.zoom && w >= 20 && h >= 7 {
             let grid = Grid::new(w, h, panels.len(), view.selected, true);
             if let Some(area) = table::split(grid.tile(0)).1 {
@@ -161,18 +169,20 @@ fn watch(options: &mut Options, feeds: &mut [Feed], panels: &mut [Panel]) -> u8 
         if count == -1 { break; }
         if count == -2 {
             previous = None;
+            pointer = Pointer::new();
+            keys = Decoder::new();
             dirty = true;
             continue;
         }
         let time = os::tt_now();
+        let mut repaint = false;
         for &byte in input.iter().take(count as usize) {
-            let key = keys.byte(byte, time);
-            if key == 0 { continue; }
+            let Some(event) = keys.byte(byte, time) else { continue; };
             dirty = true;
             let grid = Grid::new(w, h, panels.len(), view.selected, view.zoom);
-            match keys::act(&mut view, key, grid, panels.len()) {
+            match pointer.handle(event, time, &mut view, grid, panels.len(), previous.as_ref()) {
                 Action::Quit => return 0,
-                Action::Redraw => previous = None,
+                Action::Redraw => repaint = true,
                 Action::Interval(increase) => {
                     let old = options.interval;
                     options.interval = if increase { (old + 1).min(60) } else { (old - 1).max(1) };
@@ -196,6 +206,8 @@ fn watch(options: &mut Options, feeds: &mut [Feed], panels: &mut [Panel]) -> u8 
                 Action::None => {}
             }
         }
+        // All clicks in this read refer to the screen that is still visible.
+        if repaint { previous = None; }
     }
     0
 }

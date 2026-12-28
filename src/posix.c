@@ -41,15 +41,16 @@ static int enter(void) {
     t.c_cc[VTIME] = 0;
     if (tcsetattr(STDIN_FILENO, TCSANOW, &t) != 0) return -1;
     in_tui = 1;
-    return fputs("\033[?1049h\033[?25l\033[?7l\033[2J", stdout) < 0 || fflush(stdout) ? -1 : 0;
+    // Button events only, with decimal cell coordinates for wide screens.
+    return fputs("\033[?1049h\033[?25l\033[?7l\033[?1006h\033[?1000h\033[2J", stdout) < 0 || fflush(stdout) ? -1 : 0;
 }
 
 static void leave(void) {
     if (!in_tui) return;
     in_tui = 0;
-    while (tcsetattr(STDIN_FILENO, TCSANOW, &saved) < 0 && errno == EINTR) {}
-    fputs("\033[0m\033[?7h\033[?25h\033[?1049l", stdout);
+    fputs("\033[?1000l\033[?1006l\033[0m\033[?7h\033[?25h\033[?1049l", stdout);
     fflush(stdout);
+    while (tcsetattr(STDIN_FILENO, TCSANOW, &saved) < 0 && errno == EINTR) {}
 }
 
 void tt_stop(size_t slot) {

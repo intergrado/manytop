@@ -1,0 +1,111 @@
+//! Terminal input is a stream. A read may contain half a report or several
+//! complete clicks. Never interpret a mouse coordinate as a keyboard shortcut.
+
+#[derive(Drop, Copy, Clone)]
+pub enum Event {
+    Key(u8),
+    // Button code and zero-based column and row.
+    Mouse(u8, usize, usize),
+}
+
+#[derive(Drop, Copy, Clone, PartialEq, Eq)]
+enum State { Plain, Escape, Csi, Legacy }
+
+#[derive(Drop)]
+pub struct Decoder {
+    state: State,
+    bytes: [u8; 32],
+    len: usize,
+    since: u64,
+}
+
+fn number(bytes: &[u8]) -> Option<usize> {
+    if bytes.is_empty() || bytes.len() > 5 { return None; }
+    let mut value = 0;
+    for &b in bytes {
+        if !b.is_ascii_digit() { return None; }
+        value = value * 10 + (b - b'0') as usize;
+    }
+    Some(value)
+}
+
+fn sgr(payload: &[u8]) -> Option<Event> {
+    let mut words = payload.split(|b| *b == b';');
+    let button = number(words.next()?)?;
+    let x = number(words.next()?)?.checked_sub(1)?;
+    let y = number(words.next()?)?.checked_sub(1)?;
+    if button > 255 || words.next().is_some() { return None; }
+    Some(Event::Mouse(button as u8, x, y))
+}
+
+impl Decoder {
+    pub fn new() -> Self {
+        Self { state: State::Plain, bytes: [0; 32], len: 0, since: 0 }
+    }
+
+    pub fn expire(&mut self, now: u64) -> bool {
+        let delay = if self.state == State::Escape { 100 } else { 1000 };
+        if self.state == State::Plain || now.saturating_sub(self.since) < delay { return false; }
+        let escape = self.state == State::Escape;
+        self.state = State::Plain;
+        escape
+    }
+
+    pub fn byte(&mut self, code: u8, now: u64) -> Option<Event> {
+        self.since = now;
+        if code == 27 {
+            self.state = State::Escape;
+            self.len = 0;
+            return None;
+        }
+        if self.state == State::Escape && (code == b'[' || code == b'O') {
+            self.state = State::Csi;
+            return None;
+        }
+        if self.state == State::Legacy {
+            // Old terminals can ignore 1006 and still send CSI M Cb Cx Cy.
+            self.bytes[self.len] = code;
+            self.len += 1;
+            if self.len < 3 { return None; }
+            self.state = State::Plain;
+            let button = self.bytes[0].checked_sub(32)?;
+            let x = self.bytes[1].checked_sub(33)?;
+            let y = self.bytes[2].checked_sub(33)?;
+            if button == 3 { return None; }
+            return Some(Event::Mouse(button, x as usize, y as usize));
+        }
+        if self.state != State::Csi || code < 0x20 {
+            self.state = State::Plain;
+            return Some(Event::Key(code));
+        }
+        // Once '<' starts an SGR report, consume the whole report even
+        // when a coordinate is malformed. Its tail may contain hotkeys.
+        let mouse = self.len > 0 && self.bytes[0] == b'<';
+        if code < 0x40 || (mouse && code != b'M' && code != b'm') {
+            // Saturate and keep consuming through the final byte on overflow.
+            if self.len < self.bytes.len() {
+                self.bytes[self.len] = code;
+                self.len += 1;
+            }
+            return None;
+        }
+        self.state = State::Plain;
+        if self.len == self.bytes.len() { return None; }
+        if self.len == 0 && code == b'M' {
+            self.state = State::Legacy;
+            return None;
+        }
+        if mouse {
+            // In SGR mode 'm' is the release. Only act once, on press.
+            return if code == b'M' { sgr(&self.bytes[1..self.len]) } else { None };
+        }
+        let key = match code {
+            b'A' => b'k', b'B' => b'j', b'C' => b'l', b'D' | b'Z' => b'h',
+            b'H' => b'g', b'F' => b'G',
+            b'~' if self.len == 1 && self.bytes[0] == b'5' => b'[',
+            b'~' if self.len == 1 && self.bytes[0] == b'6' => b']',
+            _ => return None,
+        };
+        Some(Event::Key(key))
+    }
+}

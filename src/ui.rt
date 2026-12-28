@@ -45,7 +45,9 @@ fn header(c: &mut Canvas, panels: &[Panel], options: &Options, view: &View, now:
         c.put(2, 0, '▚', RAM | BOLD);
     }
     let start = if c.w >= 28 { 4 } else { 1 };
-    c.text(start, 0, "TILETOP", TEXT | BOLD);
+    let compact_freeze = view.frozen && c.w < 33;
+    if compact_freeze { c.text(start, 0, "FROZEN", WARN | BOLD); }
+    else { c.text(start, 0, "TILETOP", TEXT | BOLD); }
     let (online, cpu, mem) = totals(panels, now, options);
     let mut right = c.w - 1;
     if c.w >= 60 {
@@ -53,12 +55,24 @@ fn header(c: &mut Canvas, panels: &[Panel], options: &Options, view: &View, now:
         c.right(right, 0, &local, SOFT);
         right -= 10;
     }
-    if c.w >= 22 {
-        let step = format!("{}s", options.interval);
+    let step = format!("{}s", options.interval);
+    if !options.snapshot {
+        // Keep both buttons stationary when switching between 9s and 10s.
+        let plus = right - 11;
+        let minus = right - 3;
+        c.text(plus, 0, "[+]", if options.interval == 60 { DIM } else { CPU | BOLD });
+        c.right(minus - 1, 0, &step, TEXT | BOLD);
+        c.text(minus, 0, "[-]", if options.interval == 1 { DIM } else { CPU | BOLD });
+        if !view.help {
+            c.bind(plus, 0, 3, b'+');
+            c.bind(minus, 0, 3, b'-');
+        }
+        right = plus.saturating_sub(2);
+    } else if c.w >= 22 {
         c.right(right, 0, &step, SKY | BOLD);
         right -= step.len() + 2;
     }
-    if view.frozen {
+    if view.frozen && !compact_freeze {
         c.right(right, 0, "FROZEN", WARN | BOLD);
         right -= 8;
     }
@@ -98,23 +112,26 @@ fn footer(c: &mut Canvas, grid: Grid, options: &Options, view: &View) {
     }
     let mut x = 1;
     let gap = if c.w >= 104 { 3 } else { 2 };
+    let paging = grid.zoom || grid.pages > 1;
     let actions = [
-        ("Tab", "select"),
-        ("Enter", if view.zoom { "grid" } else { "details" }),
-        ("Space", if view.frozen { "resume" } else { "freeze" }),
-        ("+/-", "interval"),
-        ("[ ]", if grid.zoom || grid.pages > 1 { "page" } else { "" }),
-        ("r", if options.demo == 0 { "retry" } else { "" }),
-        ("?", if view.help { "close" } else { "help" }),
-        ("q", "quit"),
+        ("Tab", "select", b'\t'),
+        ("Enter", if view.zoom { "grid" } else { "details" }, b'\r'),
+        ("Space", if view.frozen { "resume" } else { "freeze" }, b' '),
+        ("[", if paging { "prev" } else { "" }, b'['),
+        ("]", if paging { "next" } else { "" }, b']'),
+        ("r", if options.demo == 0 { "retry" } else { "" }, b'r'),
+        ("?", if view.help { "close" } else { "help" }, b'?'),
+        ("q", "quit", b'q'),
     ];
-    for (key, action) in actions {
+    for (key, action, shortcut) in actions {
         if action.is_empty() { continue; }
+        if view.help && shortcut != b'?' && shortcut != b'q' { continue; }
         let len = key.len() + 1 + action.len();
         if key != "q" && x + len + gap + 6 > right { continue; }
         if x + len > right { break; }
         c.text(x, y, key, SKY | BOLD);
         c.text(x + key.len() + 1, y, action, SOFT);
+        c.bind(x, y, len, shortcut);
         x += len + gap;
     }
     if !view.zoom && !view.help && right > x + 17 {
@@ -124,17 +141,24 @@ fn footer(c: &mut Canvas, grid: Grid, options: &Options, view: &View) {
 
 fn help(c: &mut Canvas) {
     let w = c.w.saturating_sub(2).min(60);
-    let h = c.h.saturating_sub(2).min(18);
+    let h = c.h.saturating_sub(2).min(21);
     let x = (c.w - w) / 2;
     let y = (c.h - h) / 2;
     c.frame(Rect { x, y, w, h }, ACTIVE, SKY);
     c.text(x + 2, y, " Tiletop keys ", TEXT | BOLD);
+    if w >= 22 {
+        c.text(x + w - 5, y, "[x]", SKY | BOLD);
+        c.bind(x + w - 5, y, 3, b'?');
+    }
     let lines = [
         ("? / Esc", "Close help"),
         ("q", "Quit"),
         ("Tab / arrows", "Select a machine"),
         ("Enter", "Show processes or return to grid"),
         ("+ / -", "Interval +1s / -1s (1 to 60 seconds)"),
+        ("Click", "Select a tile or use a control"),
+        ("Double-click", "Open details or return to grid"),
+        ("Wheel", "Page through hosts or processes"),
         ("Space", "Freeze display while sampling continues"),
         ("r", "Reconnect the selected machine"),
         ("[ / ]", "Page through hosts or processes"),
@@ -148,10 +172,10 @@ fn help(c: &mut Canvas) {
         c.clipped(x + 2, y + 1 + i, col - 3, key, SKY | BOLD);
         c.clipped(x + col, y + 1 + i, w - col - 1, text, TEXT);
     }
-    if h >= 17 {
-        c.clipped(x + 2, y + 13, w - 4, "CPU   Host utilization across all logical processors", CPU);
-        c.clipped(x + 2, y + 14, w - 4, "MEM   Total minus available memory", RAM);
-        c.clipped(x + 2, y + 15, w - 4, "Processes   100% = one CPU. RSS = resident memory.", SOFT);
+    if h >= 20 {
+        c.clipped(x + 2, y + 16, w - 4, "CPU   Host utilization across all logical processors", CPU);
+        c.clipped(x + 2, y + 17, w - 4, "MEM   Total minus available memory", RAM);
+        c.clipped(x + 2, y + 18, w - 4, "Processes   100% = one CPU. RSS = resident memory.", SOFT);
     }
 }
 
@@ -160,7 +184,10 @@ pub fn render(grid: Grid, panels: &[Panel], options: &Options, view: &View, now:
     if c.w < 20 || c.h < 7 {
         let width = c.w;
         c.clipped(0, 0, width, "Resize to 20x7 or more", WARN);
-        if c.h > 1 { c.clipped(0, 1, width, "q quit", SOFT); }
+        if c.h > 1 {
+            c.clipped(0, 1, width, "q quit", SOFT);
+            c.bind(0, 1, width.min(6), b'q');
+        }
         return c;
     }
     header(&mut c, panels, options, view, now, clock);

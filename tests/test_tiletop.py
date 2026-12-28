@@ -226,6 +226,39 @@ class Cli(MockSSH):
         self.assertEqual(self.cli("--demo", "64", "--once").count("CPU "), 64)
         self.assertFalse((self.directory / "hosts").exists())
 
+    def test_chart_fill_has_only_the_row_gradient(self):
+        # Both demo plots have rows containing their upper edge and interior at this size.
+        snapshot = self.cli("--demo", "1", "--snapshot", "--color",
+                            COLUMNS="90", LINES="38")
+        plots = {"CPU": [], "MEM": []}
+        metric = None
+        foreground_or_braille = re.compile(r"\033\[(?:\d+;)*38;2;(\d+;\d+;\d+)m|[\u2801-\u28ff]")
+        for line in snapshot.splitlines():
+            plain = re.sub(r"\033\[[\d;]*m", "", line)
+            heading = re.match(r"^\W+(CPU|MEM|LOGICAL CPUs)\s", plain)
+            if heading:
+                metric = heading[1]
+            if metric not in plots:
+                continue
+            colors = set()
+            foreground = None
+            for match in foreground_or_braille.finditer(line):
+                if match[1]:
+                    foreground = match[1]
+                else:
+                    colors.add(foreground)
+            if colors:
+                plots[metric].append(colors)
+        for metric, rows in plots.items():
+            with self.subTest(metric=metric):
+                self.assertGreater(len(rows), 1)
+                for colors in rows:
+                    self.assertEqual(len(colors), 1, colors)
+                    self.assertNotIn(None, colors)
+                brightness = [sum(map(int, next(iter(colors)).split(";"))) for colors in rows]
+                self.assertEqual(brightness, sorted(brightness, reverse=True))
+                self.assertGreater(brightness[0], brightness[-1])
+
     def test_multi_page_snapshot(self):
         text = self.cli("--demo", "13", "--snapshot", COLUMNS="56", LINES="15")
         for i in range(1, 14):

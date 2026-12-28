@@ -50,7 +50,6 @@ pub fn chart(c: &mut Canvas, r: Rect, points: &[Point], cpu: bool) {
     let start = points[0].at;
     let span = points[points.len() - 1].at.saturating_sub(start);
     let mut next = 1;
-    let ink = if cpu { CPU } else { RAM };
     let floor = r.y + r.h - 1;
     let scale = r.h * 4 - 1;
     let mut previous = None;
@@ -76,7 +75,9 @@ pub fn chart(c: &mut Canvas, r: Rect, points: &[Point], cpu: bool) {
         };
         if r.h == 1 || c.ascii {
             let at = ((r.h - 1) * v as usize + 500) / 1000;
-            c.put(col, floor - at, bar(v, c.ascii), ink);
+            // A single-row sparkline encodes height within each glyph.
+            let color = if r.h == 1 { shade(cpu, 1000, v as usize) } else { shade(cpu, r.h, at) };
+            c.put(col, floor - at, bar(v, c.ascii), color);
             continue;
         }
         let b = (v as usize * scale + 500) / 1000;
@@ -86,18 +87,15 @@ pub fn chart(c: &mut Canvas, r: Rect, points: &[Point], cpu: bool) {
         let top = a.max(b).max(old);
         for row in 0..=top / 4 {
             let mut mask = 0u32;
-            let mut edge = false;
             for dy in 0..4 {
                 let h = row * 4 + dy;
                 let join_a = h == a || (h > a.min(old) && h < a.max(old));
                 let join_b = h == b || (h > a.min(b) && h < a.max(b));
-                if join_a || join_b { edge = true; }
                 if join_a || (c.color && h < a) { mask |= dots(dy, false); }
                 if join_b || (c.color && h < b) { mask |= dots(dy, true); }
             }
             if mask == 0 { continue; }
-            let color = if edge { ink } else { shade(cpu, r.h, row) };
-            c.put(col, floor - row, char::from_u32(0x2800 + mask).unwrap_or(' '), color);
+            c.put(col, floor - row, char::from_u32(0x2800 + mask).unwrap_or(' '), shade(cpu, r.h, row));
         }
     }
 }

@@ -135,7 +135,7 @@ pub fn parse(tty: bool) -> Result<Option<Options>, String> {
                 return Ok(None);
             }
             "-V" | "--version" => {
-                println!("tiletop 0.3.0");
+                println!("tiletop 0.3.1");
                 return Ok(None);
             }
             "--once" => opts.once = true,

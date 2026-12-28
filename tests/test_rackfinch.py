@@ -9,6 +9,7 @@ import select
 import signal
 import struct
 import subprocess
+import sys
 import tempfile
 import termios
 import time
@@ -316,10 +317,19 @@ os.write(1, batch.encode())
 class Terminal:
     command = (APP,)
 
+    @staticmethod
+    def modes(fd):
+        state = termios.tcgetattr(fd)
+        if sys.platform == "darwin":
+            # Darwin marks pending input for retyping on a transition back
+            # to canonical mode. PENDIN is kernel state, not a saved setting.
+            state[3] &= ~getattr(termios, "PENDIN", 0x20000000)
+        return state
+
     @contextlib.contextmanager
     def tty(self, *args, w=100, h=30):
         master, slave = pty.openpty()
-        saved = termios.tcgetattr(slave)
+        saved = self.modes(slave)
         self.addCleanup(os.close, master)
         self.addCleanup(os.close, slave)
         self.resize(slave, w, h)
@@ -331,16 +341,21 @@ class Terminal:
                 self.frame(master, repaint=False)
                 yield master, slave, proc
             finally:
+                self.exit_output = bytearray()
                 if proc.poll() is None:
                     os.write(master, b"q")
-                    try:
-                        proc.wait(timeout=2)
-                    except subprocess.TimeoutExpired:
+                    # Keep consuming the last frame and terminal restoration
+                    # sequences while the program exits. A full PTY can
+                    # otherwise block the writer before it reads the quit key.
+                    deadline = time.monotonic() + 3
+                    while proc.poll() is None and time.monotonic() < deadline:
+                        if select.select([master], [], [], 0.02)[0]:
+                            self.exit_output.extend(os.read(master, 65536))
+                    if proc.poll() is None:
                         proc.kill()
-                        self.fail("Rackfinch did not quit on q")
+                        self.fail(f"Rackfinch did not quit on q, tail {self.exit_output[-100:]!r}")
             self.assertEqual(proc.returncode, 0)
-            self.assertEqual(termios.tcgetattr(slave), saved)
-            self.exit_output = bytearray()
+            self.assertEqual(self.modes(slave), saved)
             while select.select([master], [], [], 0)[0]:
                 self.exit_output.extend(os.read(master, 65536))
             self.assertIn(b"\033[?1049l", self.exit_output)

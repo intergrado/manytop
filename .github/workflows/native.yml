@@ -3,6 +3,16 @@ name: Native platform tests and builds
 # Manual only. This workflow produces test artifacts and cannot publish releases.
 on:
   workflow_dispatch:
+    inputs:
+      mac_builder:
+        description: Build the universal Mac executable on this architecture, then test on both
+        type: choice
+        options: [apple, intel]
+        default: apple
+      mac_only:
+        description: Only build and test macOS
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -13,6 +23,7 @@ env:
 
 jobs:
   windows:
+    if: ${{ !inputs.mac_only }}
     name: Windows ${{ matrix.cpu }}
     strategy:
       fail-fast: false
@@ -42,8 +53,8 @@ jobs:
           retention-days: 7
 
   mac:
-    name: Build universal macOS and test on Apple Silicon
-    runs-on: macos-26
+    name: Build universal macOS and test on ${{ inputs.mac_builder }}
+    runs-on: ${{ inputs.mac_builder == 'intel' && 'macos-26-intel' || 'macos-26' }}
     timeout-minutes: 18
     env:
       MACOSX_DEPLOYMENT_TARGET: "11.0"
@@ -52,7 +63,7 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target aarch64-apple-darwin,x86_64-apple-darwin
-      - run: cargo test --locked --target aarch64-apple-darwin
+      - run: cargo test --locked
       - name: Combine both native architectures
         run: |
           cargo build --release --locked --target aarch64-apple-darwin --target x86_64-apple-darwin
@@ -68,10 +79,10 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  mac-intel:
-    name: Test the same universal macOS executable on Intel
+  mac-other:
+    name: Test the universal executable on the other Mac architecture
     needs: mac
-    runs-on: macos-26-intel
+    runs-on: ${{ inputs.mac_builder == 'intel' && 'macos-26' || 'macos-26-intel' }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -81,13 +92,14 @@ jobs:
         with:
           name: macos-universal
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
-      - run: cargo test --locked --target x86_64-apple-darwin
+      - run: cargo test --locked
       - run: |
           chmod +x rackfinch
           codesign --verify --all-architectures --strict rackfinch
           python3 -B tests/native.py ./rackfinch
 
   linux-arm:
+    if: ${{ !inputs.mac_only }}
     name: Linux ARM64 native execution
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15

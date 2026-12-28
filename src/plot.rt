@@ -1,0 +1,103 @@
+//! Fixed 0–100% axes, newest observation on the right. Both plots cover the
+//! same observed time window. Connect measured points, never extrapolate.
+use crate::canvas::*;
+use crate::layout::Rect;
+use crate::metrics::Point;
+
+pub fn load_color(value: u16, normal: u32) -> u32 {
+    if value >= 900 { BAD } else if value >= 750 { WARN } else { normal }
+}
+
+pub fn gauge(c: &mut Canvas, x: usize, y: usize, w: usize, value: u16, color: u32) {
+    let ticks = (w * 2 * value as usize + 500) / 1000;
+    for col in 0..w {
+        let amount = ticks.saturating_sub(col * 2);
+        let glyph = if c.ascii {
+            if amount >= 2 { '#' } else if amount == 1 { '>' } else { '-' }
+        } else if amount >= 2 { '━' } else if amount == 1 { '╸' } else { '─' };
+        let ink = if amount == 0 { EDGE } else if col * 100 >= 90 * w { BAD }
+            else if col * 100 >= 75 * w { WARN } else { color };
+        c.put(x + col, y, glyph, ink);
+    }
+}
+
+pub fn bar(value: u16, ascii: bool) -> char {
+    if value == 0 { return if ascii { '.' } else { '·' }; }
+    let index = (value as usize * 8 / 1000).min(7);
+    if ascii { b".:-=+*#@"[index] as char }
+    else { ['▁','▂','▃','▄','▅','▆','▇','█'][index] }
+}
+
+fn dots(distance: usize, right: bool) -> u32 {
+    // Braille dot numbers aren't contiguous down the columns.
+    if right { [128, 32, 16, 8][distance] }
+    else { [64, 4, 2, 1][distance] }
+}
+
+fn shade(cpu: bool, height: usize, row: usize) -> u32 {
+    let level = (row * 4 / height).min(3);
+    if cpu { [0x19404a, 0x19555e, 0x20747c, 0x299e9e][level] }
+    else { [0x30294b, 0x473b66, 0x624d8c, 0x856aba][level] }
+}
+
+fn value(p: &Point, cpu: bool) -> u16 {
+    if cpu { p.cpu } else { p.mem }
+}
+
+pub fn chart(c: &mut Canvas, r: Rect, points: &[Point], cpu: bool) {
+    if r.w < 2 || r.h == 0 || points.len() < 2 { return; }
+    let points = &points[points.len().saturating_sub(r.w)..];
+    let start = points[0].at;
+    let span = points[points.len() - 1].at.saturating_sub(start);
+    let mut next = 1;
+    let ink = if cpu { CPU } else { RAM };
+    let floor = r.y + r.h - 1;
+    let scale = r.h * 4 - 1;
+    let mut previous = None;
+    for x in 0..r.w {
+        let age = r.w - x - 1;
+        let col = r.x + x;
+        if age % 10 == 0 {
+            for y in 0..r.h {
+                if c.color || (y + 1 == r.h && r.h > 2) {
+                    c.put(col, r.y + y, '·', GUIDE);
+                }
+            }
+        }
+        let time = start + span * x as u64 / (r.w - 1) as u64;
+        while next + 1 < points.len() && points[next].at <= time { next += 1; }
+        let left = points[next - 1];
+        let right = points[next];
+        let duration = right.at.saturating_sub(left.at);
+        let v = if duration == 0 { value(&right, cpu) } else {
+            let elapsed = time.saturating_sub(left.at).min(duration);
+            let n = value(&left, cpu) as u64 * (duration - elapsed) + value(&right, cpu) as u64 * elapsed;
+            ((n + duration / 2) / duration) as u16
+        };
+        if r.h == 1 || c.ascii {
+            let at = ((r.h - 1) * v as usize + 500) / 1000;
+            c.put(col, floor - at, bar(v, c.ascii), ink);
+            continue;
+        }
+        let b = (v as usize * scale + 500) / 1000;
+        let old = previous.unwrap_or(b);
+        let a = (old + b + 1) / 2;
+        previous = Some(b);
+        let top = a.max(b).max(old);
+        for row in 0..=top / 4 {
+            let mut mask = 0u32;
+            let mut edge = false;
+            for dy in 0..4 {
+                let h = row * 4 + dy;
+                let join_a = h == a || (h > a.min(old) && h < a.max(old));
+                let join_b = h == b || (h > a.min(b) && h < a.max(b));
+                if join_a || join_b { edge = true; }
+                if join_a || (c.color && h < a) { mask |= dots(dy, false); }
+                if join_b || (c.color && h < b) { mask |= dots(dy, true); }
+            }
+            if mask == 0 { continue; }
+            let color = if edge { ink } else { shade(cpu, r.h, row) };
+            c.put(col, floor - row, char::from_u32(0x2800 + mask).unwrap_or(' '), color);
+        }
+    }
+}

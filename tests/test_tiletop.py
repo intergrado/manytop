@@ -1,0 +1,324 @@
+"""Black-box checks. SSH is replaced only in the test process's private PATH."""
+import contextlib
+import fcntl
+import os
+from pathlib import Path
+import pty
+import re
+import select
+import signal
+import struct
+import subprocess
+import tempfile
+import termios
+import time
+import unittest
+
+APP = Path(__file__).resolve().parents[1] / "tiletop"
+
+SSH = r'''#!/bin/sh
+set -eu
+printf '%s\n' "$@" >> "$TT_TEST_DIR/args"
+while [ "$#" -gt 0 ] && [ "$1" != -- ]; do shift; done
+[ "$#" -eq 3 ] || exit 99
+host=$2
+printf '%s\n' "$host" >> "$TT_TEST_DIR/hosts"
+printf '%s\n' "$$" >> "$TT_TEST_DIR/children"
+first="TT1 1000 500 8388608 6291456 2 500 250 500 250"
+second="TT1 1200 650 8388608 5242880 2 600 300 600 350"
+case "$host" in
+    denied) printf '\033[2JPermission denied (publickey).\033[H\n' >&2; exit 255 ;;
+    bogus) echo 'TT1 150 420 43 12 0'; exit ;;
+    huge) printf 'TT1 %010000d\n' 1; exit ;;
+    overflow) echo 'TT1 18446744073709551616 10 5 5 1 4 2'; exit ;;
+    reset) echo "$first"; echo 'TT1 12 4 1000 10 1 12 4'; exit ;;
+    banner) printf '\033[Hwelcome\n' ;;
+    slow) sleep 0.3 ;;
+    retry)
+        if [ ! -e "$TT_TEST_DIR/retried" ]; then
+            touch "$TT_TEST_DIR/retried"
+            echo 'Connection refused' >&2
+            exit 255
+        fi ;;
+    hundred) echo "$first"; echo "TT1 1200 500 8388608 0 2 600 250 600 250"; exec sleep 60 ;;
+    zero) echo "$first"; echo "TT1 1200 700 8388608 8388608 2 600 350 600 350"; exec sleep 60 ;;
+    flood) exec yes 'arbitrary text from an unexpected login command' ;;
+    odd) echo 'TT1 1000 300 1024 500 3 2 2'; exit ;;
+    stuck) exec sleep 60 ;;
+    local-script) exec sh -c "$3" ;;
+esac
+echo "$first"
+printf '%s' 'TT1 12'
+sleep 0.03
+printf '%s\n' "${second#TT1 12}"
+exec sleep 60
+'''
+
+
+class MockSSH(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.directory = Path(scratch.name)
+        ssh = self.directory / "ssh"
+        ssh.write_text(SSH)
+        ssh.chmod(0o700)
+        self.env = dict(os.environ, PATH=f"{self.directory}:{os.environ['PATH']}",
+                        TT_TEST_DIR=scratch.name, LC_ALL="C.UTF-8")
+        self.env.pop("NO_COLOR", None)
+
+
+class Cli(MockSSH):
+    def cli(self, *args, status=0, **env):
+        run = subprocess.run([APP, *args], env={**self.env, **env},
+                             text=True, capture_output=True, timeout=15)
+        self.assertEqual(run.returncode, status, run.stderr + run.stdout)
+        return run.stdout + run.stderr
+
+    def test_usage(self):
+        self.assertIn("tiletop", self.cli("--help"))
+        self.assertIn("--demo", self.cli("-h"))
+        self.assertIn("tiletop", self.cli("--version"))
+        for bad in [["--interval", "0"], ["-i", "61"], ["-i"], ["-i", "x"],
+                    ["--demo", "65"], ["--file"], ["--demo", "server"],
+                    ["--file", "does-not-exist"], ["--demo", "0"], ["--nope"]]:
+            with self.subTest(bad=bad):
+                self.cli(*bad, status=2)
+
+    def test_no_option_or_shell_injection(self):
+        for bad in ["-oProxyCommand=anything", "", "alpha\nwhoami", "node$(id)",
+                    "node;hostname", "node other", "x\x1by", "a@b@c", "a@-v", "x" * 300]:
+            with self.subTest(bad=bad):
+                self.cli("--once", "--", bad, status=2)
+        self.assertFalse((self.directory / "hosts").exists())
+
+    def test_counter_deltas_and_memory(self):
+        text = self.cli("--once", "me@node-1")
+        self.assertIn("me@node-1", text)
+        self.assertIn("25.0%", text)
+        self.assertIn("37.5%", text)
+        self.assertIn("3.0", text)
+        self.assertIn("8.0", text)
+        self.assertNotIn("\033", text)
+        args = (self.directory / "args").read_text().splitlines()
+        for option in ("BatchMode=yes", "StrictHostKeyChecking=yes", "ClearAllForwardings=yes"):
+            self.assertIn(option, args)
+        self.assertEqual(args[args.index("--") + 1], "me@node-1")
+
+    def test_mixed_and_banner(self):
+        text = self.cli("--once", "denied", "banner", "slow", status=1)
+        self.assertIn("denied", text.lower())
+        self.assertNotIn("\033", text)
+        self.assertNotIn("welcome", text)
+        self.assertEqual(text.count("25.0%"), 2)
+        self.assertEqual(sorted((self.directory / "hosts").read_text().splitlines()),
+                         ["banner", "denied", "slow"])
+
+    def test_bad_values_and_discontinuity(self):
+        text = self.cli("--once", "bogus", "reset", "huge", "overflow", status=1)
+        self.assertNotIn("%", text)
+        self.assertLess(len(text), 1024)
+
+    def test_host_file(self):
+        path = self.directory / "hosts.txt"
+        path.write_text("# comment\n\n  alpha  \nexample@beta # alias\ngamma\n")
+        text = self.cli("--once", "-f", path, "zeta")
+        self.assertEqual(text.count("25.0%"), 4)
+        self.assertTrue(text.index("alpha") < text.index("example@beta") < text.index("gamma") < text.index("zeta"))
+        path.write_text("a" * 65537)
+        self.cli("--once", "-f", path, status=2)
+
+    def test_embedded_script(self):
+        text = self.cli("--once", "local-script", "--local")
+        self.assertEqual(text.count("%"), 4)
+        self.assertEqual((self.directory / "hosts").read_text().strip(), "local-script")
+
+    def test_exact_extremes(self):
+        text = self.cli("--once", "hundred", "zero")
+        full, idle = text.splitlines()
+        self.assertEqual(full.count("100.0%"), 2)
+        self.assertEqual(idle.count(" 0.0%"), 2)
+
+    def test_excessive_or_partial_output(self):
+        text = self.cli("--once", "flood", "odd", "healthy", status=1)
+        self.assertEqual(text.count("OFFLINE"), 2)
+        self.assertIn("25.0%", text)
+        self.assertLess(len(text), 500)
+
+    def test_grid_at_common_sizes(self):
+        for w, h in [(120, 36), (80, 24), (60, 16), (44, 12), (168, 45)]:
+            with self.subTest(w=w, h=h):
+                text = self.cli("--demo", "--snapshot", COLUMNS=str(w), LINES=str(h))
+                lines = text.splitlines()
+                self.assertEqual(len(lines), h)
+                self.assertTrue(all(len(line) == w for line in lines))
+                self.assertNotIn("\033", text)
+                self.assertIn("DEMO", lines[0])
+                self.assertIn("atlas-01", lines[1])
+                self.assertIn("birch-02", lines[1])
+                self.assertGreater(lines[1].index("birch-02"), w // 2)
+                lower = next(i for i, line in enumerate(lines) if "cinder-03" in line)
+                self.assertIn("delta-04", lines[lower])
+                self.assertLessEqual(abs(lower - h // 2), 1)
+                self.assertEqual(sum("MEM " in row for row in lines[1:]), 2)
+
+    def test_plain_and_color_modes(self):
+        plain = self.cli("--demo", "--snapshot", "--ascii")
+        self.assertTrue(plain.isascii())
+        self.assertNotIn("\033", plain)
+        color = self.cli("--demo", "--snapshot", "--color")
+        self.assertIn("\033[48;2;", color)
+        self.assertIn("\033[1;38;2;", color)
+        self.assertNotIn("?1049", color)
+        self.assertEqual(self.cli("--demo", "64", "--once").count("CPU "), 64)
+        self.assertFalse((self.directory / "hosts").exists())
+
+    def test_multi_page_snapshot(self):
+        text = self.cli("--demo", "13", "--snapshot", COLUMNS="56", LINES="15")
+        for i in range(1, 14):
+            self.assertEqual(text.count(f"-{i:02} "), 1)
+        self.assertIn("page 4/4", text)
+
+    def test_slow_peer_does_not_invalidate_a_finished_snapshot(self):
+        text = self.cli("--snapshot", "healthy", "stuck", status=1,
+                        COLUMNS="90", LINES="24")
+        self.assertIn("1/2 live", text)
+        self.assertIn("25.0%", text)
+        self.assertIn("Sampler timed out", text)
+        self.assertNotIn("late", text)
+        self.assertNotIn("Retry in", text)
+
+    def test_compact_names_keep_unique_suffixes(self):
+        text = self.cli("--once", "host01", "host02")
+        self.assertIn("host01", text)
+        text = self.cli("--snapshot", "very-long-hostname-worker-01",
+                        "very-long-hostname-worker-02", COLUMNS="60", LINES="16")
+        self.assertIn("-01", text)
+        self.assertIn("-02", text)
+        self.assertIn("…", text)
+
+
+class Terminal:
+    @contextlib.contextmanager
+    def tty(self, *args, w=100, h=30):
+        master, slave = pty.openpty()
+        saved = termios.tcgetattr(slave)
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        self.resize(slave, w, h)
+        with subprocess.Popen([APP, "--no-color", *args], env=self.env, stdin=slave,
+                              stdout=slave, stderr=slave) as proc:
+            try:
+                # Wait until the terminal is in noncanonical mode and its
+                # initial paint is consumed before sending the first key.
+                self.frame(master, repaint=False)
+                yield master, slave, proc
+            finally:
+                if proc.poll() is None:
+                    os.write(master, b"q")
+                    try:
+                        proc.wait(timeout=2)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        self.fail("Tiletop did not quit on q")
+            self.assertEqual(proc.returncode, 0)
+            self.assertEqual(termios.tcgetattr(slave), saved)
+            tail = bytearray()
+            while select.select([master], [], [], 0)[0]:
+                tail.extend(os.read(master, 65536))
+            self.assertIn(b"\033[?1049l", tail)
+            self.assertIn(b"\033[?25h", tail)
+        if hasattr(self, "directory") and (self.directory / "children").exists():
+            children = self.directory / "children"
+            for pid in children.read_text().splitlines():
+                self.assertFalse(Path("/proc", pid).exists(), f"sampler {pid} is still running")
+
+    def resize(self, fd, w, h):
+        self.w, self.h = w, h
+        fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", h, w, 0, 0))
+
+    def frame(self, master, keys=b"", timeout=2, repaint=True):
+        # A forced repaint gives a complete, unambiguous frame even when
+        # normal output consists of sparse changed cells.
+        if repaint:
+            os.write(master, keys + b"\x0c")
+        until = time.monotonic() + timeout
+        final = f"\033[{self.h};1H".encode()
+        data = bytearray()
+        while time.monotonic() < until:
+            ready = select.select([master], [], [], max(0, until - time.monotonic()))[0]
+            if not ready:
+                break
+            data.extend(os.read(master, 65536))
+            frame = data.split(b"\033[2J")[-1]
+            if final in frame:
+                text = frame.decode("utf-8", errors="ignore")
+                rows = re.split(r"\x1b\[\d+;1H", text)[1:]
+                if len(rows) >= self.h and len(rows[self.h - 1]) >= self.w:
+                    return "\n".join(row[:self.w] for row in rows[:self.h])
+        self.fail(f"missing repaint, tail {data[-160:]!r}")
+
+
+class Interactive(Terminal, MockSSH):
+    def test_interactive_controls_and_resize(self):
+        with self.tty("--demo") as (master, slave, proc):
+            self.assertIn("atlas-01", self.frame(master))
+            zoom = self.frame(master, b"\x1b[C\r")
+            self.assertIn("birch-02", zoom)
+            self.assertNotIn("atlas-01", zoom)
+            self.assertIn("LOGICAL CPUs", zoom)
+            self.assertIn("FROZEN", self.frame(master, b" "))
+            self.assertIn("Close help", self.frame(master, b"?"))
+            self.assertIn("cinder-03", self.frame(master, b"? \r3"))
+            self.resize(slave, 80, 24)
+            small = self.frame(master)
+            self.assertIn("MEM ", small)
+            self.assertNotIn("FROZEN", small)
+            self.resize(slave, 16, 5)
+            self.assertIn("Resize", self.frame(master))
+            self.resize(slave, 120, 32)
+            self.assertIn("delta-04", self.frame(master))
+            self.assertIsNone(proc.poll())
+
+    def test_recovery_and_quit_with_stalled_collector(self):
+        with self.tty("fast", "retry", "stuck", "denied") as (master, _, proc):
+            self.frame(master)
+            time.sleep(0.25)
+            text = self.frame(master)
+            self.assertIn("25.0%", text)
+            self.assertIn("Permission denied", text)
+            self.assertIn("SSH connection refused", text)
+            self.assertIn("Connecting via SSH", text)
+            self.assertEqual(text.split("\n", 1)[1].count("25.0%"), 1)
+            time.sleep(2.2)
+            self.assertEqual(self.frame(master).split("\n", 1)[1].count("25.0%"), 2)
+            self.frame(master, b"1r")
+            time.sleep(0.2)
+            self.assertEqual(self.frame(master).split("\n", 1)[1].count("25.0%"), 2)
+            hosts = (self.directory / "hosts").read_text().splitlines()
+            self.assertEqual(hosts.count("fast"), 2)
+            self.assertEqual(hosts.count("stuck"), 1)
+            proc.send_signal(signal.SIGTERM)
+            proc.wait(timeout=2)
+
+    def test_freeze_holds_data_but_not_sampling(self):
+        with self.tty("--demo", "-i", "1") as (master, _, _proc):
+            frozen = self.frame(master, b" ")
+            time.sleep(1.15)
+            compare = self.frame(master)
+            self.assertEqual(frozen.splitlines()[1:-1], compare.splitlines()[1:-1])
+            live = self.frame(master, b" ")
+            self.assertNotEqual(frozen.splitlines()[1:-1], live.splitlines()[1:-1])
+
+    def test_page_and_number_navigation(self):
+        with self.tty("--demo", "13", w=56, h=15) as (master, _, _proc):
+            self.assertIn("page 1/4", self.frame(master))
+            self.assertIn("page 2/4", self.frame(master, b"]"))
+            self.assertIn("page 4/4", self.frame(master, b"\x1b[F"))
+            self.assertIn("page 3/4", self.frame(master, b"\x1b[5~"))
+            self.assertIn("host 3/13", self.frame(master, b"3\r"))
+            self.assertIn("page 1/4", self.frame(master, b"\r"))
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

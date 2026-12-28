@@ -1,0 +1,190 @@
+//! One long-lived child per host. A busy or unreachable host never blocks the
+//! terminal loop or the other hosts. All streams are bounded before decoding.
+use crate::cli::Target;
+use crate::metrics::{decode, Panel, Sample, State};
+use crate::os::{tt_read, tt_start, tt_stop};
+
+const PROBE: &str = env!("PROBE");
+const LINE_LIMIT: usize = 8192;
+const CONNECT_MS: u64 = 8000;
+
+fn arg(argv: &mut String, word: &str) {
+    argv.push_str(word);
+    argv.push('\0');
+}
+
+fn command(target: &Target, seconds: u64) -> String {
+    let mut argv = String::new();
+    if target.local {
+        for word in ["sh", "-c", PROBE, "tiletop", &seconds.to_string()] {
+            arg(&mut argv, word);
+        }
+    } else {
+        for word in [
+            "ssh", "-n", "-T", "-a", "-x", "-S", "none",
+            "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
+            "-o", "UpdateHostKeys=no", "-o", "ClearAllForwardings=yes",
+            "-o", "PermitLocalCommand=no", "-o", "ConnectionAttempts=1",
+            "-o", "ConnectTimeout=5", "-o", "ServerAliveInterval=5",
+            "-o", "ServerAliveCountMax=2", "--", &target.name,
+        ] {
+            arg(&mut argv, word);
+        }
+        // Only the embedded script and a validated number reach the remote
+        // shell. The destination remains its own argument to the local ssh.
+        let escaped = PROBE.replace('\'', "'\\''");
+        arg(&mut argv, &format!("sh -c '{escaped}' tiletop {seconds}"));
+    }
+    argv
+}
+
+#[derive(Drop)]
+pub struct Feed {
+    slot: usize,
+    argv: String,
+    running: bool,
+    previous: Option<Sample>,
+    line: Vec<u8>,
+    diagnostic: Vec<u8>,
+    timeout: u64,
+    backoff: u64,
+    interval: u64,
+    window: u64,
+    traffic: usize,
+}
+
+impl Feed {
+    pub fn new(slot: usize, target: &Target, seconds: u64) -> Self {
+        Self {
+            slot, argv: command(target, seconds), running: false,
+            previous: None, line: Vec::new(), diagnostic: Vec::new(),
+            timeout: 0, backoff: 2, interval: seconds * 1000,
+            window: 0, traffic: 0,
+        }
+    }
+
+    pub fn reconnect(&mut self, panel: &mut Panel) {
+        tt_stop(self.slot);
+        self.running = false;
+        self.previous = None;
+        self.backoff = 2;
+        panel.state = State::Connecting;
+        panel.retry_at = 0;
+        panel.error.clear();
+    }
+
+    fn fail(&mut self, panel: &mut Panel, now: u64, message: &str) {
+        tt_stop(self.slot);
+        self.running = false;
+        self.previous = None;
+        panel.state = State::Offline;
+        panel.error = message.to_string();
+        panel.retry_at = now + self.backoff * 1000;
+        self.backoff = (self.backoff * 2).min(30);
+    }
+
+    fn start(&mut self, panel: &mut Panel, now: u64) {
+        self.line.clear();
+        self.diagnostic.clear();
+        self.window = now;
+        self.traffic = 0;
+        let err = tt_start(self.slot, self.argv.as_bytes());
+        if err == 0 {
+            self.running = true;
+            self.timeout = now + CONNECT_MS;
+            panel.state = State::Connecting;
+        } else {
+            let cmd = if panel.target.local { "sh" } else { "ssh" };
+            let message = if err == 2 { format!("{cmd} not found in PATH") }
+                else { format!("Cannot start {cmd} (error {err})") };
+            self.fail(panel, now, &message);
+        }
+    }
+
+    fn read_error(&mut self) {
+        let mut bytes = [0u8; 1024];
+        let n = tt_read(self.slot, 1, &mut bytes);
+        if n <= 0 { return; }
+        self.traffic += n as usize;
+        // Never put remote escape sequences, controls or invalid UTF-8 on the terminal.
+        for &c in bytes.iter().take(n as usize) {
+            if c == b'\n' || (32..=126).contains(&c) {
+                self.diagnostic.push(c);
+            }
+        }
+        if self.diagnostic.len() > 1024 {
+            self.diagnostic = self.diagnostic.split_off(self.diagnostic.len() - 1024);
+        }
+    }
+
+    fn reason(&self) -> String {
+        let text = std::str::from_utf8(&self.diagnostic).unwrap_or("");
+        if text.contains("Permission denied") { return "Permission denied. Check SSH keys.".to_string(); }
+        if text.contains("Host key verification failed") || text.contains("HOST IDENTIFICATION HAS CHANGED") {
+            return "Host key not trusted. Verify with ssh.".to_string();
+        }
+        if text.contains("Could not resolve hostname") { return "Hostname not found".to_string(); }
+        if text.contains("Connection refused") { return "SSH connection refused".to_string(); }
+        if text.contains("/proc/") { return "Linux /proc counters unavailable".to_string(); }
+        let line = text.trim().lines().last().unwrap_or("").trim();
+        if !line.is_empty() { return line.chars().take(180).collect(); }
+        if self.previous.is_none() {
+            "No samples. Check Linux /proc and awk.".to_string()
+        } else {
+            "Sampler disconnected".to_string()
+        }
+    }
+
+    fn ingest(&mut self, panel: &mut Panel, now: u64, bytes: &[u8]) -> bool {
+        for &byte in bytes {
+            if byte == b'\n' {
+                // Login banners may precede the first sample.
+                if self.line.starts_with(b"TT1 ") {
+                    let Some(raw) = decode(&self.line) else { return false; };
+                    panel.update(raw.measure(self.previous.as_ref()), now);
+                    self.previous = Some(raw);
+                    if panel.state == State::Live { self.backoff = 2; }
+                    self.timeout = now + 2500 + self.interval * 2;
+                }
+                self.line.clear();
+            } else if self.line.len() >= LINE_LIMIT {
+                return false;
+            } else {
+                self.line.push(byte);
+            }
+        }
+        true
+    }
+
+    pub fn tick(&mut self, panel: &mut Panel, now: u64, single: bool) {
+        if single && (panel.state == State::Live || panel.state == State::Offline) { return; }
+        if !self.running {
+            if now >= panel.retry_at { self.start(panel, now); }
+            return;
+        }
+        if now >= self.window + 1000 {
+            self.window = now;
+            self.traffic = 0;
+        }
+        self.read_error();
+        let mut buf = [0u8; LINE_LIMIT];
+        let got = tt_read(self.slot, 0, &mut buf);
+        if got < 0 {
+            self.read_error();
+            let reason = self.reason();
+            self.fail(panel, now, &reason);
+            return;
+        }
+        self.traffic += got as usize;
+        if self.traffic > 65536 {
+            self.fail(panel, now, "Too much output from sampler");
+        } else if got > 0 && !self.ingest(panel, now, &buf[..got as usize]) {
+            self.fail(panel, now, "Invalid sampler record");
+        } else if now >= self.timeout {
+            self.fail(panel, now, "Sampler timed out");
+        } else if single && panel.state == State::Live {
+            tt_stop(self.slot);
+            self.running = false;
+        }
+    }
+}

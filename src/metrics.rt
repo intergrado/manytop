@@ -1,0 +1,171 @@
+//! Wire data is untrusted. Bound every counter before doing arithmetic.
+//! All percentages are in tenths of a percent. A missing CPU reading is
+//! different from an idle CPU, especially on startup and after a reboot.
+use crate::cli::Target;
+use crate::rates;
+
+pub const HISTORY: usize = 480;
+pub const CORE_LIMIT: usize = 128;
+
+#[derive(Drop, Copy, Clone)]
+pub struct Ticks {
+    total: u64,
+    idle: u64,
+}
+
+#[derive(Drop)]
+pub struct Sample {
+    aggregate: Ticks,
+    total_kib: u64,
+    available_kib: u64,
+    mem: u16,
+    cpus: usize,
+    cores: Vec<Ticks>,
+}
+
+#[derive(Drop, Copy, Clone)]
+pub struct Point {
+    pub cpu: u16,
+    pub mem: u16,
+    pub at: u64,
+}
+
+#[derive(Drop, Clone)]
+pub struct Stats {
+    pub cpu: Option<u16>,
+    pub mem: u16,
+    pub total_kib: u64,
+    pub used_kib: u64,
+    pub cpus: usize,
+    pub cores: Vec<Option<u16>>,
+}
+
+#[derive(Drop, Copy, Clone, PartialEq, Eq)]
+pub enum State {
+    Connecting,
+    Warming,
+    Live,
+    Offline,
+}
+
+#[derive(Drop, Clone)]
+pub struct Panel {
+    pub target: Target,
+    pub state: State,
+    pub stats: Option<Stats>,
+    pub history: Vec<Point>,
+    pub sampled_at: u64,
+    pub retry_at: u64,
+    pub error: String,
+}
+
+impl Panel {
+    pub fn new(target: Target) -> Self {
+        Self {
+            target, state: State::Connecting, stats: None, history: Vec::new(),
+            sampled_at: 0, retry_at: 0, error: String::new(),
+        }
+    }
+
+    pub fn update(&mut self, stats: Stats, now: u64) {
+        self.sampled_at = now;
+        self.error.clear();
+        if let Some(cpu) = stats.cpu {
+            self.state = State::Live;
+            if self.history.len() >= HISTORY {
+                self.history.remove(0);
+            }
+            self.history.push(Point { cpu, mem: stats.mem, at: now });
+        } else {
+            // Don't join two series across a disconnection or a counter reset.
+            self.state = State::Warming;
+            self.history.clear();
+        }
+        self.stats = Some(stats);
+    }
+
+    pub fn late(&self, now: u64, interval: u64) -> bool {
+        self.state == State::Live && now.saturating_sub(self.sampled_at) > interval * 1500 + 500
+    }
+}
+
+fn counter(field: &str) -> Option<u64> {
+    if field.is_empty() || field.len() > 16 || !field.bytes().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let n: u64 = field.parse().ok()?;
+    if n > rates::MAX_COUNTER { None } else { Some(n) }
+}
+
+fn ticks(total: &str, idle: &str) -> Option<Ticks> {
+    let (total, idle) = (counter(total)?, counter(idle)?);
+    if idle > total { None } else { Some(Ticks { total, idle }) }
+}
+
+pub fn decode(line: &[u8]) -> Option<Sample> {
+    let text = std::str::from_utf8(line).ok()?;
+    let mut fields = text.split_ascii_whitespace();
+    if fields.next()? != "TT1" { return None; }
+    let aggregate = ticks(fields.next()?, fields.next()?)?;
+    let total_kib = counter(fields.next()?)?;
+    let available_kib = counter(fields.next()?)?;
+    let mem = rates::used(total_kib, available_kib)?;
+    let cpus = counter(fields.next()?)? as usize;
+    if cpus == 0 || cpus > 1_048_576 {
+        return None;
+    }
+    let mut cores = Vec::new();
+    for _ in 0..cpus.min(CORE_LIMIT) {
+        cores.push(ticks(fields.next()?, fields.next()?)?);
+    }
+    if fields.next().is_some() { return None; }
+    Some(Sample { aggregate, total_kib, available_kib, mem, cpus, cores })
+}
+
+fn busy(old: Ticks, new: Ticks) -> Option<u16> {
+    rates::cpu(old.total, old.idle, new.total, new.idle)
+}
+
+impl Sample {
+    pub fn measure(&self, previous: Option<&Sample>) -> Stats {
+        let used_kib = self.total_kib - self.available_kib;
+        let mut stats = Stats {
+            cpu: None, mem: self.mem, total_kib: self.total_kib,
+            used_kib, cpus: self.cpus, cores: Vec::new(),
+        };
+        if let Some(old) = previous {
+            if old.cpus == self.cpus {
+                stats.cpu = busy(old.aggregate, self.aggregate);
+                for (a, b) in old.cores.iter().zip(self.cores.iter()) {
+                    stats.cores.push(busy(*a, *b));
+                }
+            }
+        }
+        stats
+    }
+}
+
+pub fn percent(tenths: u16) -> String {
+    format!("{}.{}%", tenths / 10, tenths % 10)
+}
+
+fn amount(kib: u64, unit: u64) -> String {
+    let scaled = (kib * 10 + unit / 2) / unit;
+    format!("{}.{}", scaled / 10, scaled % 10)
+}
+
+pub fn memory(stats: &Stats) -> String {
+    let (unit, label) = if stats.total_kib >= 1_073_741_824 {
+        (1_073_741_824, "TiB")
+    } else if stats.total_kib >= 1_048_576 {
+        (1_048_576, "GiB")
+    } else {
+        (1024, "MiB")
+    };
+    format!("{} / {} {label}", amount(stats.used_kib, unit), amount(stats.total_kib, unit))
+}
+
+pub fn available(stats: &Stats) -> String {
+    let (unit, label) = if stats.total_kib >= 1_048_576 { (1_048_576, "GiB") } else { (1024, "MiB") };
+    format!("{} {label} available", amount(stats.total_kib - stats.used_kib, unit))
+}

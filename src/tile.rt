@@ -1,0 +1,223 @@
+use crate::canvas::*;
+use crate::layout::Rect;
+use crate::metrics::{available, memory, percent, Panel, Point, State, Stats};
+use crate::plot::{bar, chart, gauge, load_color};
+
+fn title(c: &mut Canvas, r: Rect, index: usize, p: &Panel, selected: bool, stale: bool) {
+    let edge = if p.state == State::Offline { 0x985456 }
+        else if selected { SELECT } else { EDGE };
+    c.frame(r, if selected { ACTIVE } else { SURFACE }, edge);
+    let mut left = r.x + 2;
+    let end = r.x + r.w - 2;
+    if selected { c.put(r.x + 1, r.y, '▸', SKY | BOLD); }
+    if r.w >= 30 {
+        c.text(left, r.y, &format!(" {:02} ", index + 1), if selected { SKY | BOLD } else { DIM });
+        left += 4;
+    } else {
+        c.put(left, r.y, ' ', edge);
+        left += 1;
+    }
+    let (state, ink) = match p.state {
+        State::Connecting => ("link", WARN),
+        State::Warming => ("wait", WARN),
+        State::Live if stale => ("late", WARN),
+        State::Live => ("live", GOOD),
+        State::Offline => ("down", BAD),
+    };
+    let dot = if r.w < 30 { "" } else if ink == GOOD { "● " } else { "○ " };
+    let status = format!(" {dot}{state} ");
+    let mut right = end - status.chars().count();
+    c.text(right, r.y, &status, ink);
+    if let Some(s) = &p.stats {
+        let count = format!(" {} CPUs ", s.cpus);
+        if right >= left + p.target.name.len().min(24) + count.len() + 4 {
+            right -= count.len();
+            c.text(right, r.y, &count, SOFT);
+        }
+    }
+    let name = p.target.name.as_str();
+    let n = (right - left - 1).min(name.len());
+    // Keep distinguishing suffixes on names such as production-render-07.
+    // The destination validator restricts every name to ASCII.
+    if name.len() > n && n >= 7 {
+        let suffix = (n - 1) / 2;
+        let compact = format!("{}…{}", &name[..n - 1 - suffix], &name[name.len() - suffix..]);
+        c.text(left, r.y, &compact, TEXT | BOLD);
+    } else {
+        c.clipped(left, r.y, n, name, TEXT | BOLD);
+    }
+    c.put(left + n, r.y, ' ', edge);
+}
+
+fn metric(c: &mut Canvas, r: Rect, cpu: bool, value: Option<u16>, detail: &str) {
+    let ink = if cpu { CPU } else { RAM };
+    c.text(r.x, r.y, if cpu { "CPU" } else { "MEM" }, ink | BOLD);
+    let text = if let Some(v) = value { percent(v) } else { "--.-%".to_string() };
+    c.right(r.x + 10, r.y, &text, load_color(value.unwrap_or(0), TEXT) | BOLD);
+    let mut end = r.x + r.w;
+    if !detail.is_empty() && r.w >= 12 + detail.len() {
+        c.right(end, r.y, detail, SOFT);
+        end -= detail.len() + 2;
+    }
+    let start = r.x + 12;
+    if end >= start + 5 {
+        gauge(c, start, r.y, end - start, value.unwrap_or(0), ink);
+    }
+}
+
+fn cpu_detail(points: &[Point], width: usize) -> String {
+    if width < 29 { return String::new(); }
+    let peak = points.iter().map(|p| p.cpu).max().unwrap_or(0);
+    format!("peak {}", percent(peak))
+}
+
+fn timeline(c: &mut Canvas, r: Rect, points: &[Point], delay: u64) {
+    if r.w < 29 || points.len() < 2 { return; }
+    let seconds = (points[points.len() - 1].at.saturating_sub(points[0].at) + 500) / 1000 + delay;
+    if seconds == 0 { return; }
+    let start = if seconds < 60 { format!(" -{seconds}s ") }
+        else { format!(" -{}m{:02}s ", seconds / 60, seconds % 60) };
+    c.text(r.x + 2, r.y + r.h - 1, &start, DIM);
+    if delay > 0 {
+        c.right(r.x + r.w - 2, r.y + r.h - 1, &format!(" -{delay}s "), WARN);
+    } else {
+        c.right(r.x + r.w - 2, r.y + r.h - 1, " now ", DIM);
+    }
+}
+
+fn core_strip(c: &mut Canvas, r: Rect, points: &[Point], stats: &Stats) {
+    let available = r.w.saturating_sub(21);
+    if stats.cores.is_empty() || available == 0 { return; }
+    let count = stats.cores.len().min(available);
+    let group = count < stats.cores.len();
+    let prefix = if group { "groups" } else { "CPUs" };
+    c.text(r.x, r.y, prefix, DIM);
+    let spacing = if count * 2 <= available { 2 } else { 1 };
+    for i in 0..count {
+        let a = i * stats.cores.len() / count;
+        let b = (i + 1) * stats.cores.len() / count;
+        let peak = stats.cores[a..b].iter().filter_map(|v| *v).max();
+        let x = r.x + 7 + i * spacing;
+        if let Some(busy) = peak {
+            c.put(x, r.y, bar(busy, c.ascii), load_color(busy, CPU));
+        } else {
+            c.put(x, r.y, '·', DIM);
+        }
+    }
+    let samples = points.len();
+    if samples != 0 {
+        let sum: usize = points.iter().map(|v| v.cpu as usize).sum();
+        let avg = (sum + samples / 2) / samples;
+        c.right(r.x + r.w, r.y, &format!("avg {}", percent(avg as u16)), DIM);
+    }
+}
+
+fn core_table(c: &mut Canvas, r: Rect, stats: &Stats, columns: usize) {
+    let shown = (r.h - 1) * columns;
+    let count = stats.cores.len().min(shown);
+    c.text(r.x, r.y, "LOGICAL CPUs", DIM | BOLD);
+    let label = if count < stats.cpus { format!("first {count} of {}", stats.cpus) } else { format!("{}", stats.cpus) };
+    c.right(r.x + r.w, r.y, &label, DIM);
+    for (i, cpu) in stats.cores.iter().take(count).enumerate() {
+        let col = i % columns;
+        let x = r.x + col * (r.w + 2) / columns;
+        let end = r.x + (col + 1) * (r.w + 2) / columns - 2;
+        let y = r.y + 1 + i / columns;
+        c.text(x, y, &format!("{:02}", i + 1), DIM);
+        if let Some(v) = cpu {
+            let percent = format!("{}%", (*v as usize + 5) / 10);
+            gauge(c, x + 4, y, end - x - 9, *v, CPU);
+            c.right(end, y, &percent, load_color(*v, SOFT));
+        } else {
+            c.right(end, y, "--", DIM);
+        }
+    }
+}
+
+// Until two CPU observations are available the chart has no time span.
+// Show the current values instead. This is also the single-frame layout.
+fn current(c: &mut Canvas, area: Rect, stats: &Stats) {
+    let Rect { x, y, w, h } = area;
+    let mem_y = y + h - 2;
+    let label = if stats.cpu.is_none() { "sampling" } else { "" };
+    metric(c, Rect { x, y, w, h: 1 }, true, stats.cpu, label);
+    if stats.cores.is_empty() {
+        if h >= 6 {
+            c.clipped(x, y + 2, w, "Measuring CPU activity…", DIM);
+        }
+    } else if h >= 6 && w >= 30 {
+        let columns = (w / 17).max(1).min(stats.cores.len());
+        let rows = 1 + (stats.cores.len() + columns - 1) / columns;
+        let height = rows.min(h - 3);
+        let top = y + 1 + (h - 3 - height) / 2;
+        core_table(c, Rect { x, y: top, w, h: height }, stats, columns);
+    }
+    metric(c, Rect { x, y: mem_y, w, h: 1 }, false, Some(stats.mem), &memory(stats));
+    c.clipped(x, mem_y + 1, w, &available(stats), SOFT);
+}
+
+fn message(c: &mut Canvas, r: Rect, p: &Panel, now: u64) {
+    let x = r.x + 2;
+    let y = r.y + (r.h - 1) / 2;
+    let width = r.w - 4;
+    if p.state == State::Offline {
+        let retry = (p.retry_at.saturating_sub(now) + 999) / 1000;
+        let label = if retry != 0 { format!("Retry in {retry}s") } else { "Offline".to_string() };
+        c.clipped(x, y, width, &p.error, BAD | BOLD);
+        let hint = if width >= 32 && retry != 0 { format!("{label}  ·  r reconnect") } else { label };
+        c.clipped(x, y + 1, width, &hint, DIM);
+        if r.h >= 8 && p.stats.is_some() {
+            let age = now.saturating_sub(p.sampled_at) / 1000;
+            c.clipped(x, y - 1, width, &format!("Last sample {age}s ago"), DIM);
+        }
+    } else {
+        let text = if p.target.local { "Reading /proc" } else { "Connecting via SSH" };
+        let dots = ".".repeat((now / 400 % 3 + 1) as usize);
+        c.clipped(x, y, width, &format!("{text}{dots}"), SOFT);
+    }
+}
+
+pub fn plot_width(r: Rect) -> usize {
+    r.w - if r.w >= 47 { 6 } else { 4 }
+}
+
+pub fn draw(c: &mut Canvas, r: Rect, index: usize, p: &Panel, selected: bool, detail: bool,
+            now: u64, late: bool, window: usize) {
+    title(c, r, index, p, selected, late);
+    if p.state == State::Connecting || p.state == State::Offline {
+        message(c, r, p, now);
+        return;
+    }
+    let Some(s) = &p.stats else { return; };
+    let w = plot_width(r);
+    let x = r.x + (r.w - w) / 2;
+    let inset = if r.h >= 15 { 1 } else { 0 };
+    let inside = r.h - 2 - 2 * inset;
+    let y = r.y + 1 + inset;
+    if p.history.len() < 2 {
+        current(c, Rect { x, y, w, h: inside }, s);
+        return;
+    }
+    let points = &p.history[p.history.len().saturating_sub(window)..];
+    let columns = (w / 17).max(1).min(s.cores.len().max(1));
+    let table = if detail && inside >= 13 && w >= 34 && !s.cores.is_empty() {
+        (1 + (s.cores.len() + columns - 1) / columns).min(inside / 3)
+    } else { 0 };
+    let strip = table == 0 && inside >= 9 && w >= 32;
+    let gap = if inside >= 11 { 1 } else { 0 };
+    let spaces = inside - 2 - table - strip as usize - gap;
+    let mem_h = (spaces + 1) / 3;
+    let cpu_h = spaces - mem_h;
+    let cpu_y = y + 1;
+    let mem_y = cpu_y + cpu_h + strip as usize + gap;
+    metric(c, Rect { x, y, w, h: 1 }, true, s.cpu, &cpu_detail(points, w));
+    chart(c, Rect { x, y: cpu_y, w, h: cpu_h }, points, true);
+    if strip { core_strip(c, Rect { x, y: cpu_y + cpu_h, w, h: 1 }, points, s); }
+    metric(c, Rect { x, y: mem_y, w, h: 1 }, false, Some(s.mem), &memory(s));
+    chart(c, Rect { x, y: mem_y + 1, w, h: mem_h }, points, false);
+    if table > 0 {
+        core_table(c, Rect { x, y: mem_y + 1 + mem_h, w, h: table }, s, columns);
+    }
+    let delay = if late { now.saturating_sub(p.sampled_at) / 1000 } else { 0 };
+    timeline(c, r, points, delay);
+}

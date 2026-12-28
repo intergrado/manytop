@@ -1,0 +1,80 @@
+//! Decode cursor keys even when an escape sequence spans reads.
+use crate::layout::Grid;
+use crate::ui::View;
+
+#[derive(Drop, Copy, Clone, PartialEq, Eq)]
+pub enum Action {
+    None, Quit, Retry, Redraw, Freeze,
+}
+
+#[derive(Drop)]
+pub struct Keys {
+    prefix: u8,
+    param: u8,
+    since: u64,
+}
+
+impl Keys {
+    pub fn new() -> Self { Self { prefix: 0, param: 0, since: 0 } }
+
+    pub fn expire(&mut self, now: u64) -> bool {
+        if self.prefix == 0 || now < self.since + 100 { return false; }
+        let escape = self.prefix == 1;
+        self.prefix = 0;
+        escape
+    }
+
+    pub fn byte(&mut self, code: u8, now: u64) -> u8 {
+        if code == 27 {
+            self.prefix = 1;
+            self.since = now;
+            self.param = 0;
+            return 0;
+        }
+        if self.prefix == 1 && (code == b'[' || code == b'O') {
+            self.prefix = 2;
+            return 0;
+        }
+        if self.prefix == 2 {
+            if (0x20..=0x3f).contains(&code) {
+                if self.param == 0 { self.param = code; }
+                return 0;
+            }
+            self.prefix = 0;
+            return match code {
+                b'A' => b'k', b'B' => b'j', b'C' => b'l', b'D' | b'Z' => b'h',
+                b'H' => b'g', b'F' => b'G',
+                b'~' if self.param == b'5' => b'[',
+                b'~' if self.param == b'6' => b']',
+                _ => 0,
+            };
+        }
+        self.prefix = 0;
+        code
+    }
+}
+
+pub fn act(view: &mut View, key: u8, grid: Grid, count: usize) -> Action {
+    match key {
+        b'q' | b'Q' | 3 | 4 => return Action::Quit,
+        b'?' => view.help = !view.help,
+        27 if view.help => view.help = false,
+        27 => view.zoom = false,
+        12 => return Action::Redraw,
+        _ if view.help => {}
+        b'\r' | b'\n' | b'z' => view.zoom = !view.zoom,
+        b'\t' | b'l' => view.selected = (view.selected + 1) % count,
+        b'h' => view.selected = (view.selected + count - 1) % count,
+        b'j' => view.selected = (view.selected + grid.cols).min(count - 1),
+        b'k' => view.selected = view.selected.saturating_sub(grid.cols),
+        b'1'..=b'9' if (key - b'0') as usize <= count => view.selected = (key - b'1') as usize,
+        b'g' => view.selected = 0,
+        b'G' => view.selected = count - 1,
+        b'[' => view.selected = grid.first.saturating_sub(grid.capacity),
+        b']' => view.selected = (grid.first + grid.capacity).min(count - 1),
+        b'r' | b'R' => return Action::Retry,
+        b' ' | b'p' => return Action::Freeze,
+        _ => {}
+    }
+    Action::None
+}

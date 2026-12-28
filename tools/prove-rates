@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# Check the actual arithmetic used by the app as a small proof-enabled crate.
+# Keeping it separate avoids any terminal/process foreign-function assumptions.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+project=$PWD
+source tools/rattle-source
+compiler=${RATTLE:-$dest/rattle}
+[[ -x $compiler ]] || { echo "Run 'make toolchain' first or set RATTLE." >&2; exit 1; }
+compiler=$(realpath "$compiler")
+mkdir -p "$base"
+scratch=$(mktemp -d "$base/verify.XXXXXXXX")
+trap 'rm -rf -- "$scratch"' EXIT
+cd "$scratch"
+
+# Bazel uses the complete upstream checkout, including AnTT and the x86 model.
+if [[ ! -d $base/upstream ]]; then
+    fetch_source
+    mkdir upstream
+    tar -xzf upstream.tar.gz -C upstream --strip-components=1
+    /bin/mv -T upstream "$base/upstream"
+fi
+mkdir -p "$base/upstream/rattle/build"
+if ! cmp -s "$compiler" "$base/upstream/rattle/build/rattle"; then
+    /bin/cp -f "$compiler" "$base/upstream/rattle/build/rattle"
+fi
+
+digest=7f775b54bbec487efaf0f49ccda1d2ed02cd34f582edfdd6aeeec76e39ef585c
+if [[ ! -x $base/bazel ]] || ! check "$digest" "$base/bazel"; then
+    fetch bazel https://releases.bazel.build/9.3.1/release/bazel-9.3.1-linux-x86_64 "$digest"
+    chmod u+x bazel
+    /bin/mv -f bazel "$base/bazel"
+fi
+mkdir -p "$base/proof/src" "$base/proof/proofs"
+cd "$base/proof"
+printf '%s\n' 'bazel_dep(name="rattle")' > MODULE.bazel
+printf '%s\n' 'load("@rattle//bazel:rules.bzl","rattle_library")' 'rattle_library(name="tiletop_rates")' > BUILD.bazel
+cat > proofs/Lib.antt <<'EOF'
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+EOF
+/bin/cp -f "$project/src/rates.rt" src/lib.rt
+"$base/bazel" --batch --output_user_root="$base/bzl" build --jobs=2 \
+    --override_module="rattle=$base/upstream/rattle" //:tiletop_rates
+cmp "$project/src/rates.rt" src/lib.rt
+test -s bazel-bin/tiletop_rates.theorem
+test -s bazel-bin/tiletop_rates.typing
+echo 'Rattle checked the CPU and memory arithmetic in src/rates.rt.'

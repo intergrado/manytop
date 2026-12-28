@@ -1,0 +1,69 @@
+//! Terminal dimensions are in cells. Distribute division remainders between
+//! tiles, and let an incomplete last row use the full width of the monitor.
+#[derive(Drop, Copy, Clone)]
+pub struct Rect {
+    pub x: usize,
+    pub y: usize,
+    pub w: usize,
+    pub h: usize,
+}
+
+#[derive(Drop, Copy, Clone)]
+pub struct Grid {
+    pub width: usize,
+    pub height: usize,
+    pub cols: usize,
+    pub first: usize,
+    pub visible: usize,
+    pub capacity: usize,
+    pub pages: usize,
+    pub zoom: bool,
+}
+
+fn ceil(n: usize, d: usize) -> usize {
+    (n + d - 1) / d
+}
+
+impl Grid {
+    pub fn new(w: usize, h: usize, count: usize, selected: usize, zoom: bool) -> Self {
+        let area = h.saturating_sub(2);
+        let max_cols = (w / 20).max(1);
+        let max_rows = (area / 5).max(1);
+        let visible = if zoom { 1 } else { count.min(max_cols * max_rows) };
+        let mut cols = 1;
+        let mut best = usize::MAX;
+        for c in 1..=visible.min(max_cols) {
+            let r = ceil(visible, c);
+            if r > max_rows { continue; }
+            // Aim for roughly 3.5 columns per line, with a penalty for gaps.
+            let (a, b) = (w * r * 2, area * c * 7);
+            let mut cost = 1000 * a.abs_diff(b) / (a + b).max(1) + 145 * (r * c - visible);
+            if visible == 4 && c == 2 { cost = 0; }
+            if cost < best {
+                best = cost;
+                cols = c;
+            }
+        }
+        let rows = ceil(visible, cols).max(1);
+        let capacity = cols * rows;
+        let first = selected / capacity * capacity;
+        Self {
+            width: w, height: h, cols, first, capacity, zoom,
+            visible: count.saturating_sub(first).min(capacity), pages: ceil(count, capacity),
+        }
+    }
+
+    pub fn tile(&self, index: usize) -> Rect {
+        let row = index / self.cols;
+        let col = index % self.cols;
+        let columns = self.cols.min(self.visible - row * self.cols);
+        let rows = ceil(self.visible, self.cols);
+        let gap = if self.width / columns >= 25 { 1 } else { 0 };
+        let vgap = if (self.height - 2) / rows >= 14 { 1 } else { 0 };
+        let left = col * (self.width + gap) / columns;
+        let right = (col + 1) * (self.width + gap) / columns - gap;
+        let top = row * (self.height - 2 + vgap) / rows;
+        let bottom = (row + 1) * (self.height - 2 + vgap) / rows - vgap;
+        Rect { x: left, y: top + 1, w: right - left, h: bottom - top }
+    }
+}

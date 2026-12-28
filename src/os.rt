@@ -1,0 +1,12 @@
+//! Slices expand to a pointer and a length at the C boundary.
+unsafe extern "C" {
+    pub safe fn tt_interactive() -> i32;
+    pub safe fn tt_setup(interactive: i32) -> i32;
+    pub safe fn tt_size(cols: &mut i32, rows: &mut i32);
+    pub safe fn tt_now() -> u64;
+    pub safe fn tt_clock() -> i32;
+    pub safe fn tt_start(slot: usize, argv: &[u8]) -> i32;
+    pub safe fn tt_read(slot: usize, stream: i32, dst: &mut [u8]) -> i32;
+    pub safe fn tt_stop(slot: usize);
+    pub safe fn tt_wait(timeout_ms: i32, keys: &mut [u8]) -> i32;
+}

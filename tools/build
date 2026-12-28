@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# Build Rattle's standard crates once. Link the app to a small POSIX adapter
+# using the compiler's imports/image/link path, without Bazel or Cargo.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+cache=${XDG_CACHE_HOME:-$HOME/.cache}/tiletop/rattle-3237c1496
+compiler=${RATTLE:-$cache/rattle}
+lib=${RATTLE_LIB:-$cache/library}
+out=build
+if [[ ! -x "$compiler" || ! -f "$lib/core/src/lib.rt" ]]; then
+    echo "Missing Rattle compiler or standard library. Run 'make toolchain' or set RATTLE and RATTLE_LIB." >&2
+    exit 1
+fi
+mkdir -p "$out/std"
+flags=(--library-crates core,os,access,global,alloc,heap,std --threads "${JOBS:-6}")
+objects=()
+exports=()
+# Explicit interfaces keep Rattle's source dependency checks in effect.
+compile() {
+    local name=$1 source=$2 dest=$3 dep
+    shift 3
+    local opts=("${flags[@]}" --crate-name "$name") deps=()
+    for dep; do
+        deps+=(--interface "$out/std/$dep.rti" --codegen-interface "$out/std/$dep.rtc")
+    done
+    if [[ $name != tiletop ]]; then
+        if [[ ! -f $dest.rts ]]; then
+            echo "  std  $name"
+            "$compiler" interface "${opts[@]}" "${deps[@]}" "$source" --output "$dest.rti" --codegen-output "$dest.rtc"
+        fi
+    else
+        opts+=(--env "tiletop/PROBE=$(cat src/probe.sh)")
+        echo "  app  $source"
+    fi
+    if [[ $name == tiletop || ! -f $dest.rts ]]; then
+        "$compiler" bodies "${opts[@]}" "${deps[@]}" "$source" --output "$dest.rtb" --export-output "$dest.rtg"
+        "$compiler" object "${opts[@]}" "$dest.rtb" "${exports[@]}" --output "$dest.rts.new"
+        /bin/mv -f "$dest.rts.new" "$dest.rts"
+    fi
+    exports+=("$dest.rtg")
+    objects+=("$dest.rts")
+}
+standard() {
+    local crate=$1
+    shift
+    compile "$crate" "$lib/$crate/src/lib.rt" "$out/std/$crate" "$@"
+}
+standard core
+standard os core
+standard access core os
+standard global core
+standard alloc core global
+standard heap core os access
+standard std core os access global alloc heap
+[[ ${1:-} == std ]] && exit 0
+compile tiletop src/main.rt "$out/tiletop" core std
+"$compiler" imports --crate-name tiletop --output "$out/imports.o" "${objects[@]}"
+"${CC:-cc}" -std=c11 -O2 -Wall -Wextra -Werror -pedantic -o "$out/image" src/posix.c "$out/imports.o" -pthread
+"$compiler" link --unproved --crate-name tiletop --output "$out/tiletop" --image "$out/image" "${objects[@]}"
+/bin/mv -f "$out/tiletop" ./tiletop
+echo '  bin  ./tiletop'

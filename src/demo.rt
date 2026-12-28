@@ -1,0 +1,67 @@
+//! Deterministic, explicitly labelled demo. It never opens a connection.
+//! Each workload has a distinct rhythm, with a slowly changing working set.
+use crate::cli::Target;
+use crate::metrics::{Panel, Stats, HISTORY};
+
+fn wave(t: usize, period: usize) -> i32 {
+    let phase = (t % period) * 200 / period;
+    100 - (phase as i32 - 100).abs()
+}
+
+fn noise(t: usize, seed: usize) -> i32 {
+    let mut x = ((t % 1_000_000) * 8677 + seed * 1013 + 97) as u32;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    (x % 101) as i32 - 50
+}
+
+fn stats(index: usize, tick: usize) -> Stats {
+    let t = tick + index * 71;
+    let a = wave(t, 87);
+    let b = wave(t, 30);
+    let c = wave(t + 22, 57);
+    let jitter = noise(t, 17);
+    let (base, ram, cpus, gib) = match index % 4 {
+        0 => (260 + a * 3 + c + jitter * 2, 520 + a / 2 + b / 5, 8, 32),
+        1 => (75 + b + (a - 74).max(0) * 15 + jitter, 285 + c + b / 6, 4, 16),
+        2 => (630 + b * 2 + a + jitter * 2, 725 + a + c / 3, 16, 64),
+        _ => (175 + c * 4 + b * 2 + jitter, 430 + b / 4 + (t % 72) as i32 * 2, 12, 32),
+    };
+    let mut cores = Vec::new();
+    let mut sum = 0u32;
+    for core in 0..cpus {
+        let value = (base + noise(t + 5, core) * 4 + wave(t + core * 9, 21) - 50).clamp(0, 1000) as u16;
+        cores.push(Some(value));
+        sum += value as u32;
+    }
+    let mem = (ram + noise(t, 3) / 6).clamp(0, 1000) as u16;
+    let total_kib: u64 = gib * 1_048_576;
+    Stats {
+        cpu: Some((sum / cpus as u32) as u16), mem, cpus, total_kib,
+        used_kib: total_kib * mem as u64 / 1000, cores,
+    }
+}
+
+pub fn seed(count: usize, now: u64, interval: u64) -> Vec<Panel> {
+    let names = ["atlas", "birch", "cinder", "delta", "equinox", "fjord", "grove", "helios"];
+    let mut panels = Vec::new();
+    for index in 0..count {
+        let name = format!("{}-{:02}", names[index % names.len()], index + 1);
+        let mut panel = Panel::new(Target { name, local: false });
+        for i in 0..HISTORY {
+            panel.update(stats(index, i), i as u64 * interval * 1000);
+        }
+        panel.sampled_at = now;
+        panels.push(panel);
+    }
+    panels
+}
+
+pub fn advance(panels: &mut [Panel], tick: usize, now: u64, interval: u64) {
+    for (index, panel) in panels.iter_mut().enumerate() {
+        let i = tick + HISTORY - 1;
+        panel.update(stats(index, i), i as u64 * interval * 1000);
+        panel.sampled_at = now;
+    }
+}

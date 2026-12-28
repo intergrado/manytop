@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# One-time, local to the current user. No install script from the network runs.
+set -euo pipefail
+source "$(dirname "$0")/rattle-source"
+if [[ $(uname -sm) != 'Linux x86_64' ]] || ! grep -qw avx2 /proc/cpuinfo; then
+    echo "This Rattle compiler needs x86-64 Linux with AVX2." >&2
+    exit 1
+fi
+if [[ -x "$dest/rattle" && -f "$dest/library/std/src/lib.rt" ]] && check "$binary" "$dest/rattle"; then
+    echo "Already installed in $dest"
+    exit 0
+fi
+mkdir -p "$base"
+scratch=$(mktemp -d "$base/fetch.XXXXXXXX")
+trap 'rm -rf -- "$scratch"' EXIT
+cd "$scratch"
+fetch compiler.tar.gz \
+  https://github.com/Abreto/rattle-prebuilt/releases/download/build-3237c1496/rattle-3237c1496-x86_64-linux.tar.gz \
+  5839afeabfed76712ef7ad3cb74ba0469b19f2681ea384dd570c9beedfcd43fc
+mkdir toolchain
+tar -xzf compiler.tar.gz -C toolchain rattle
+check "$binary" toolchain/rattle || { echo 'Unexpected Rattle compiler hash.' >&2; exit 1; }
+fetch_source
+tar -xzf upstream.tar.gz -C toolchain --strip-components=2 \
+    "rattle-$revision/rattle/library" "rattle-$revision/rattle/LICENSE" "rattle-$revision/rattle/NOTICE"
+[[ ! -e $dest ]] || { echo "Existing incomplete toolchain at $dest. Move it aside first." >&2; exit 1; }
+/bin/mv -T toolchain "$dest"
+echo "Installed Rattle and its library in $dest"

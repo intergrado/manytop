@@ -1,0 +1,165 @@
+use std::env;
+use std::fs::File;
+use std::io::Read;
+
+pub const MAX_HOSTS: usize = 64;
+const FILE_LIMIT: usize = 65536;
+const HELP: &str = "\
+tiletop  ·  CPU and memory across SSH hosts
+
+Usage    tiletop [options] [user@host ...]
+         tiletop --demo [N]
+
+  -l, --local         Include this machine (default if no hosts are given)
+  -f, --file FILE     Add SSH destinations from FILE, one per line
+  -i, --interval N    Sample every N seconds (1–60, default 1)
+  -d, --demo [N]      Simulate N machines, 4 by default. Never connects.
+      --once          Print one line per machine and exit
+      --snapshot      Print one grid and exit (default for redirected output)
+      --ascii         Use ASCII meters, graphs and borders
+      --no-color      Disable colors (also honors NO_COLOR)
+      --color         Force color even for a redirected grid
+  -h, --help          Show this help
+  -V, --version       Show the version
+
+Up to 64 Linux hosts. Use SSH aliases for ports, keys and jump hosts.
+Verify each host first with ssh. Tiletop never prompts for passwords.
+
+Keys     arrows / Tab select   Enter zoom   Space freeze   r reconnect
+         [ ] page              ? help       Esc back       q quit
+
+Examples
+  tiletop atlas boreal coral delta
+  tiletop --local -i 2 ops@render-01 buildbox
+  tiletop --once -f servers.txt";
+
+#[derive(Drop, Clone)]
+pub struct Target {
+    pub name: String,
+    pub local: bool,
+}
+
+#[derive(Drop)]
+pub struct Options {
+    pub targets: Vec<Target>,
+    pub interval: u64,
+    pub demo: usize,
+    pub once: bool,
+    pub snapshot: bool,
+    pub ascii: bool,
+    pub color: bool,
+}
+
+// A destination is one SSH argument. Neither host files nor command arguments
+// are option lists or shell fragments, even after the "--" separator.
+fn valid_destination(dest: &str) -> bool {
+    if dest.is_empty() || dest.len() > 255 || dest.starts_with('-') {
+        return false;
+    }
+    let mut parts = dest.split('@');
+    let Some(first) = parts.next() else { return false; };
+    let host = parts.next().unwrap_or(first);
+    !first.is_empty() && !host.is_empty() && !host.starts_with('-') && parts.next().is_none()
+        && dest.bytes().all(|c| c.is_ascii_alphanumeric() || b"._-+@:%[]".contains(&c))
+}
+
+fn append(targets: &mut Vec<Target>, name: &str, local: bool) -> Result<(), String> {
+    if !valid_destination(name) {
+        return Err("invalid destination. Use an SSH alias, hostname or user@host.".to_string());
+    }
+    if targets.len() >= MAX_HOSTS {
+        return Err("at most 64 machines can be monitored at once".to_string());
+    }
+    targets.push(Target { name: name.to_string(), local });
+    Ok(())
+}
+
+#[unconfined]
+fn hosts_file(targets: &mut Vec<Target>, path: &str) -> Result<(), String> {
+    let file = File::open(path).map_err(|e| format!("cannot open hosts file ({e})"))?;
+    let mut text = String::new();
+    file.take(FILE_LIMIT as u64 + 1).read_to_string(&mut text)
+        .map_err(|e| format!("cannot read hosts file ({e})"))?;
+    if text.len() > FILE_LIMIT {
+        return Err("hosts file exceeds 64 KiB".to_string());
+    }
+    let before = targets.len();
+    for (number, line) in text.lines().enumerate() {
+        let name = line.split('#').next().unwrap_or("").trim();
+        if !name.is_empty() {
+            append(targets, name, false).map_err(|e| format!("line {} of hosts file: {e}", number + 1))?;
+        }
+    }
+    if before == targets.len() {
+        return Err("hosts file has no destinations".to_string());
+    }
+    Ok(())
+}
+
+#[unconfined]
+pub fn parse(tty: bool) -> Result<Option<Options>, String> {
+    let mut args = env::try_args().map_err(|_| "arguments must be UTF-8".to_string())?.skip(1).peekable();
+    let mut opts = Options {
+        targets: Vec::new(), interval: 1, demo: 0, once: false, snapshot: false, ascii: false,
+        color: tty && env::var("NO_COLOR").unwrap_or_default().is_empty(),
+    };
+    let mut literal = false;
+    while let Some(word) = args.next() {
+        if literal {
+            append(&mut opts.targets, &word, false)?;
+            continue;
+        }
+        match word.as_str() {
+            "--" => literal = true,
+            "-h" | "--help" => {
+                println!("{HELP}");
+                return Ok(None);
+            }
+            "-V" | "--version" => {
+                println!("tiletop 0.1.0");
+                return Ok(None);
+            }
+            "--once" => opts.once = true,
+            "--snapshot" => opts.snapshot = true,
+            "--ascii" => opts.ascii = true,
+            "--no-color" => opts.color = false,
+            "--color" => opts.color = true,
+            "-l" | "--local" => append(&mut opts.targets, "local", true)?,
+            "-d" | "--demo" => {
+                opts.demo = if args.peek().is_some_and(|s| !s.starts_with('-')) {
+                    args.next().and_then(|v| v.parse::<usize>().ok()).unwrap_or(0)
+                } else { 4 };
+                if opts.demo == 0 || opts.demo > MAX_HOSTS {
+                    return Err("demo count must be between 1 and 64".to_string());
+                }
+            }
+            "-f" | "--file" => {
+                let path = args.next().ok_or_else(|| "--file needs a path".to_string())?;
+                hosts_file(&mut opts.targets, &path)?;
+            }
+            "-i" | "--interval" => {
+                opts.interval = args.next().and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+                if opts.interval == 0 || opts.interval > 60 {
+                    return Err("interval must be 1 to 60 whole seconds".to_string());
+                }
+            }
+            name => {
+                if name.starts_with('-') {
+                    return Err("unknown option. See 'tiletop --help'.".to_string());
+                }
+                append(&mut opts.targets, name, false)?;
+            }
+        }
+    }
+    if opts.demo > 0 && !opts.targets.is_empty() {
+        return Err("--demo cannot be combined with real hosts".to_string());
+    }
+    if opts.once && opts.snapshot {
+        return Err("choose either --once or --snapshot".to_string());
+    }
+    if !tty && !opts.once { opts.snapshot = true; }
+    if opts.targets.is_empty() && opts.demo == 0 {
+        append(&mut opts.targets, "local", true)?;
+    }
+    Ok(Some(opts))
+}

@@ -1,0 +1,42 @@
+//! Fixed-point CPU and memory arithmetic. The same file is checked as an
+//! independent Rattle library by the optional "make proof" target.
+
+pub const MAX_COUNTER: u64 = 9_007_199_254_740_991;
+
+/// Return tenths of a percent, rounded to the nearest tenth, ties up.
+/// The wire protocol limits its counters to the exact integer range of awk.
+#[total]
+pub fn used(total: u64, inactive: u64) -> Option<u16>
+    ensures {
+        elim result [
+            Some value ↦ (value ≤ 1000) × (0 < total) × (inactive ≤ total)
+                × (value ≡ ((total - inactive) * 1000 + total / 2) / total)
+          | None ↦ (total ≡ 0) ⊎ (total < inactive) ⊎ (9007199254740991 < total)
+        ]
+    }
+{
+    if total == 0 || total > MAX_COUNTER || inactive > total {
+        return None;
+    }
+    Some((((total - inactive) * 1000 + total / 2) / total) as u16)
+}
+
+/// A reboot, decreasing iowait, or a zero-length interval invalidates the
+/// baseline. Only two compatible readings can yield a CPU percentage.
+#[total]
+pub fn cpu(old_total: u64, old_idle: u64, total: u64, idle: u64) -> Option<u16>
+    ensures {
+        elim result [
+            Some value ↦ (value ≤ 1000) × (old_total < total) × (old_idle ≤ idle)
+                × (idle - old_idle ≤ total - old_total)
+                × (value ≡ ((total - old_total - (idle - old_idle)) * 1000
+                    + (total - old_total) / 2) / (total - old_total))
+          | None ↦ (total ≤ old_total) ⊎ (idle < old_idle)
+                ⊎ (total - old_total < idle - old_idle)
+                ⊎ (9007199254740991 < total - old_total)
+        ]
+    }
+{
+    if total < old_total || idle < old_idle { return None; }
+    used(total - old_total, idle - old_idle)
+}

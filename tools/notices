@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Collect the notices for the Rattle runtime and standard library.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+source tools/rattle-source
+root=$(realpath "${RATTLE_LIB:-$dest/library}/..")
+mkdir -p build
+out=$PWD/build/THIRD-PARTY-NOTICES.txt
+(
+    cd "$root"
+    printf 'Tiletop includes the Rattle standard library and runtime.\n'
+    printf 'Rattle\nCopyright 2026 Anthropic PBC\n\n'
+    printf 'This product includes software developed at Anthropic PBC.\n'
+    printf 'https://github.com/anthropics/rattle/tree/%s/rattle\n' "$revision"
+    printf 'The full upstream NOTICE also covers work outside this binary.\n'
+    for f in LICENSE NOTICE; do
+        printf '\n---- Rattle %s ----\n\n' "$f"
+        cat "$f"
+    done
+    find library -type f -path '*/third_party/*' \
+        \( -iname 'license*' -o -name UNLICENSE -o -name COPYRIGHT -o -name AUTHORS -o -name COPYING -o -name NOTICE \) \
+        -print0 | LC_ALL=C sort -z | while IFS= read -r -d '' f; do
+        printf '\n---- %s ----\n\n' "$f"
+        cat "$f"
+    done
+) > "$out.new"
+/bin/mv -f "$out.new" "$out"

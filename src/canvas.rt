@@ -1,0 +1,167 @@
+//! Cell-based renderer. Only changed runs are sent after the first frame.
+//! Labels and our fixed glyph set use a single cell per character.
+use crate::layout::Rect;
+
+pub const BOLD: u32 = 0x01000000;
+pub const BASE: u32 = 0x080f19;
+pub const SURFACE: u32 = 0x0d1825;
+pub const ACTIVE: u32 = 0x101f2e;
+pub const TEXT: u32 = 0xe7f1fc;
+pub const SOFT: u32 = 0xabbcce;
+pub const DIM: u32 = 0x7d93ad;
+pub const EDGE: u32 = 0x3e536c;
+pub const GUIDE: u32 = 0x25394f;
+pub const CPU: u32 = 0x4fe6dc;
+pub const RAM: u32 = 0xc3a0ff;
+pub const GOOD: u32 = 0x78e4ac;
+pub const WARN: u32 = 0xffc674;
+pub const BAD: u32 = 0xff887e;
+pub const SELECT: u32 = 0x5ca7dc;
+pub const SKY: u32 = 0x91ceff;
+
+#[derive(Drop, Copy, Clone, PartialEq, Eq)]
+struct Cell {
+    glyph: char,
+    ink: u32,
+    bg: u32,
+}
+
+#[derive(Drop)]
+pub struct Canvas {
+    pub w: usize,
+    pub h: usize,
+    pub ascii: bool,
+    pub color: bool,
+    cells: Vec<Cell>,
+}
+
+fn ascii_char(glyph: char) -> char {
+    if glyph.is_ascii() { return glyph; }
+    match glyph {
+        '╭' | '╮' | '╯' | '╰' | '┬' | '┴' | '┼' => '+',
+        '─' | '╴' | '╶' | '┄' | '–' => '-',
+        '━' | '╸' => '=',
+        '│' | '┃' | '┆' => '|',
+        '●' | '◆' => '*',
+        '○' | '◌' => 'o',
+        '▸' | '›' => '>',
+        '←' => '<',
+        '→' => '>',
+        '↑' => '^',
+        '↓' => 'v',
+        '↵' => 'E',
+        '▞' | '▚' => '#',
+        '…' => '~',
+        '·' | '∙' => '.',
+        _ => ' ',
+    }
+}
+
+fn sgr(prefix: &str, color: u32) -> String {
+    format!("\x1b[{prefix};2;{};{};{}m", (color >> 16) & 255, (color >> 8) & 255, color & 255)
+}
+
+impl Canvas {
+    pub fn new(w: usize, h: usize, ascii: bool, color: bool) -> Self {
+        Self { w, h, ascii, color, cells: vec![Cell { glyph: ' ', ink: TEXT, bg: BASE }; w * h] }
+    }
+
+    pub fn fill(&mut self, r: Rect, bg: u32) {
+        for y in r.y..(r.y + r.h).min(self.h) {
+            for x in r.x..(r.x + r.w).min(self.w) {
+                self.cells[y * self.w + x] = Cell { glyph: ' ', ink: TEXT, bg };
+            }
+        }
+    }
+
+    pub fn put(&mut self, x: usize, y: usize, glyph: char, ink: u32) {
+        if x >= self.w || y >= self.h || glyph.is_control() { return; }
+        let cell = &mut self.cells[y * self.w + x];
+        cell.glyph = if self.ascii { ascii_char(glyph) } else { glyph };
+        cell.ink = ink;
+    }
+
+    pub fn text(&mut self, x: usize, y: usize, label: &str, ink: u32) {
+        for (i, glyph) in label.chars().enumerate() {
+            self.put(x + i, y, glyph, ink);
+        }
+    }
+
+    pub fn clipped(&mut self, x: usize, y: usize, width: usize, label: &str, ink: u32) {
+        let too_long = label.chars().count() > width;
+        for (i, glyph) in label.chars().take(width).enumerate() {
+            self.put(x + i, y, if too_long && i + 1 == width { '…' } else { glyph }, ink);
+        }
+    }
+
+    pub fn right(&mut self, end: usize, y: usize, label: &str, ink: u32) {
+        self.text(end.saturating_sub(label.chars().count()), y, label, ink);
+    }
+
+    pub fn line(&mut self, x: usize, y: usize, width: usize, glyph: char, ink: u32) {
+        for i in 0..width {
+            self.put(x + i, y, glyph, ink);
+        }
+    }
+
+    pub fn frame(&mut self, r: Rect, bg: u32, edge: u32) {
+        self.fill(r, bg);
+        let right = r.x + r.w - 1;
+        let bottom = r.y + r.h - 1;
+        self.line(r.x + 1, r.y, r.w - 2, '─', edge);
+        self.line(r.x + 1, bottom, r.w - 2, '─', edge);
+        for y in r.y + 1..bottom {
+            self.put(r.x, y, '│', edge);
+            self.put(right, y, '│', edge);
+        }
+        self.put(r.x, r.y, '╭', edge);
+        self.put(right, r.y, '╮', edge);
+        self.put(r.x, bottom, '╰', edge);
+        self.put(right, bottom, '╯', edge);
+    }
+
+    // Snapshot output has no cursor motion, so pipes and scrollback work.
+    pub fn encode(&self, before: Option<&Canvas>, snapshot: bool) -> String {
+        let prev = before.filter(|old| old.w == self.w && old.h == self.h);
+        let mut out = String::new();
+        if !snapshot && prev.is_none() { out.push_str("\x1b[2J"); }
+        let mut ink = u32::MAX;
+        let mut bg = u32::MAX;
+        for y in 0..self.h {
+            let mut cursor = false;
+            for x in 0..self.w {
+                let idx = y * self.w + x;
+                let cell = self.cells[idx];
+                if !snapshot && prev.is_some_and(|p| p.cells[idx] == cell) {
+                    cursor = false;
+                    continue;
+                }
+                if !snapshot && !cursor {
+                    out.push_str(&format!("\x1b[{};{}H", y + 1, x + 1));
+                    cursor = true;
+                }
+                if self.color {
+                    if bg != cell.bg {
+                        bg = cell.bg;
+                        out.push_str(&sgr("48", bg));
+                    }
+                    if ink != cell.ink && cell.glyph != ' ' {
+                        ink = cell.ink;
+                        out.push_str(&sgr(if ink & BOLD != 0 { "1;38" } else { "22;38" }, ink));
+                    }
+                }
+                out.push(cell.glyph);
+            }
+            if snapshot {
+                if self.color {
+                    out.push_str("\x1b[0m");
+                    bg = u32::MAX;
+                    ink = u32::MAX;
+                }
+                out.push('\n');
+            }
+        }
+        if !snapshot && self.color && !out.is_empty() { out.push_str("\x1b[0m"); }
+        out
+    }
+}

@@ -8,7 +8,7 @@ on:
         description: Build the universal Mac executable on this architecture, then test on both
         type: choice
         options: [apple, intel]
-        default: apple
+        default: intel
       mac_only:
         description: Only build and test macOS
         type: boolean
@@ -68,7 +68,8 @@ jobs:
         run: |
           cargo build --release --locked --target aarch64-apple-darwin --target x86_64-apple-darwin
           lipo -create target/{aarch64,x86_64}-apple-darwin/release/rackfinch -output rackfinch
-          lipo -verify_arch x86_64 arm64 rackfinch
+          lipo rackfinch -verify_arch x86_64 arm64
+          lipo rackfinch -info
           codesign --force --sign - --timestamp=none rackfinch
           codesign --verify --all-architectures --strict rackfinch
       - run: python3 -B tests/native.py ./rackfinch

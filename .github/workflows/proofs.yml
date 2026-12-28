@@ -1,0 +1,42 @@
+name: Rattle proofs
+
+on:
+  pull_request:
+  push:
+    branches: [main, 'release-*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: proofs-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      PROOF_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check coverage against the base commit
+        run: |
+          python3 -B tests/test_proofs.py
+          make proof-inventory
+      - name: Install pinned compiler
+        run: tools/fetch-rattle
+      - name: Check all theorems and typing artifacts
+        run: |
+          set -o pipefail
+          make proof | tee "$RUNNER_TEMP/proof-summary"
+          {
+            echo '### Verified Rattle libraries'
+            echo '~~~'
+            cat "$RUNNER_TEMP/proof-summary"
+            echo '~~~'
+          } >> "$GITHUB_STEP_SUMMARY"

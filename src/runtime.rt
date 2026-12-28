@@ -69,9 +69,10 @@ impl Reader {
                 Err(TryRecvError::Disconnected) => return -1,
             }
         }
-        let size = (self.pending.len() - self.start).min(buf.len());
-        buf[..size].copy_from_slice(&self.pending[self.start..self.start + size]);
-        self.start += size;
+        let Some((size, end)) = crate::wire::transfer(&self.pending, self.start, buf) else {
+            return -1;
+        };
+        self.start = end;
         size as i32
     }
 }
@@ -156,7 +157,7 @@ impl Peer {
             return Ok(peer);
         }
 
-        if program != "ssh" && program != "sh" {
+        if !crate::wire::external(program.as_bytes()) {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         let (child, mut input, stdout, stderr) = driver::launch(program, args)?;

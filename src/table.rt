@@ -1,24 +1,21 @@
 //! Process details share the zoom view with the host's plots.
 use crate::canvas::*;
+use crate::display_math::{meter_fill, page_range, pane_split};
 use crate::layout::Rect;
 use crate::process::List;
 
 pub fn split(r: Rect) -> (Rect, Option<Rect>) {
-    if r.w >= 132 && r.h >= 8 {
-        let w = (r.w - 1) / 2;
-        (Rect { w, ..r }, Some(Rect { x: r.x + w + 1, w: r.w - w - 1, ..r }))
-    } else if r.h >= 10 {
-        let h = (r.h / 2).max(5);
-        (Rect { h, ..r }, Some(Rect { y: r.y + h, h: r.h - h, ..r }))
-    } else {
-        (r, None)
+    match pane_split(r.w, r.h) {
+        Some((true, w, rest)) => (Rect { w, ..r }, Some(Rect { x: r.x + w + 1, w: rest, ..r })),
+        Some((false, h, rest)) => (Rect { h, ..r }, Some(Rect { y: r.y + h, h: rest, ..r })),
+        None => (r, None),
     }
 }
 
 fn size(kib: u64) -> String {
     if kib < 1024 { return format!("{kib}K"); }
     let (unit, suffix) = if kib >= 1048576 { (1048576, "G") } else { (1024, "M") };
-    let tenths = ((kib as u128 * 10 + unit / 2) / unit).min(9999999);
+    let tenths = crate::wire::tenths(kib, unit).min(9_999_999);
     format!("{}.{}{suffix}", tenths / 10, tenths % 10)
 }
 
@@ -29,9 +26,7 @@ pub fn draw(c: &mut Canvas, r: Rect, list: &List, page: usize, frozen: bool) {
     let width = end - x;
     let capacity = r.h - 3;
     let count = list.rows.len();
-    let pages = (count + capacity - 1) / capacity;
-    let start = page.min(pages.saturating_sub(1)) * capacity;
-    let limit = (start + capacity).min(count);
+    let (start, limit) = page_range(page, capacity, count);
     c.text(x, r.y, " PROCESSES ", SKY | BOLD);
     if count > 0 {
         let extra = if list.message.is_empty() { String::new() } else { format!("  {}", list.message) };
@@ -82,7 +77,7 @@ pub fn draw(c: &mut Canvas, r: Rect, list: &List, page: usize, frozen: bool) {
             else { "--".to_string() };
         c.right(cpu_end, line, &label, shade | BOLD);
         if meter > 0 && busy > 0 {
-            let filled = ((busy * meter as u64 + top / 2) / top).max(1) as usize;
+            let filled = meter_fill(busy, top, meter);
             c.line(end - meter, line, filled, '━', shade);
         }
     }

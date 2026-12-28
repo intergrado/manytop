@@ -3,7 +3,7 @@
 use crate::stdio as io;
 use crate::{cpu, delta, host_stats, os, platform, process_stats};
 
-pub const VERSION: &str = "manytop 0.11.0";
+pub const VERSION: &str = "manytop 0.12.0";
 // Keep the existing wire identifier so pre-rename consoles can find this collector.
 pub const PROTOCOL: &str = "rackfinch/1";
 pub const USAGE: &str = "Usage: manytop --collector [--once | --hardware | --protocol | --help]";
@@ -130,17 +130,21 @@ fn serve(once: bool, hardware: bool) -> Result<(), &'static str> {
             return Ok(());
         }
         for &byte in input.iter().take(n) {
-            match byte {
-                b'\n' => {
+            use crate::controls::Request;
+            match crate::controls::request(command, cr, byte) {
+                Request::More(op, seen_cr) => {
+                    command = op;
+                    cr = seen_cr;
+                }
+                Request::Complete(op) => {
                     cr = false;
-                    if let Some(op) = command.take() {
+                    command = None;
+                    if let Some(op) = op {
                         if op == b'q' { return Ok(()); }
                         collector.answer(op)?;
                     }
                 }
-                b'\r' if !cr => cr = true,
-                _ if command.is_none() && !cr => command = Some(byte),
-                _ => return Err("expected one command per line"),
+                Request::Invalid => return Err("expected one command per line"),
             }
         }
     }

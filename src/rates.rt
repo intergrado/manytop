@@ -1,5 +1,5 @@
 //! Counter arithmetic and process delta bounds. The same file is checked as an
-//! independent Rattle library by the optional "make proof" target.
+//! independent Rattle library by `make proof` and the proof CI workflow.
 
 pub const MAX_COUNTER: u64 = 9_007_199_254_740_991;
 

@@ -1,0 +1,401 @@
+//! Snapshot validation, delta decisions and counter arithmetic for the
+//! console and collectors. The contracts use the ASCII values of wire tags.
+
+pub const ROW_LIMIT: usize = 16_384;
+pub const CORE_LIMIT: usize = 128;
+pub const NAME_LIMIT: usize = 64;
+
+#[derive(Drop, Clone, Copy)]
+pub struct Count {
+    pub pid: u64,
+    pub start: u64,
+    pub ticks: u64,
+}
+
+/// Match snapshots of the same PID. A new start tick means PID reuse.
+/// Uptime is in hundredths of a second. 100.0% is one logical CPU.
+#[total]
+pub fn usage(old: Count, current: Count, old_time: u64, time: u64, old_hz: u64, hz: u64) -> Option<u64>
+    ensures {
+        elim result [
+            Some pct ↦ (old.pid ≡ current.pid) × (old.start ≡ current.start)
+                × (old.ticks ≤ current.ticks) × (old_time < time) × (old_hz ≡ hz)
+                × (0 < hz) × (hz ≤ 1000000) × (pct ≤ 1048576000)
+                × (pct ≡ ((current.ticks - old.ticks) * 100000 + (time - old_time) * hz / 2)
+                    / ((time - old_time) * hz))
+          | None ↦ (old.pid ≢ current.pid) ⊎ (old.start ≢ current.start)
+                ⊎ (current.ticks < old.ticks) ⊎ (time ≤ old_time) ⊎ (old_hz ≢ hz)
+                ⊎ (hz ≡ 0) ⊎ (1000000 < hz)
+                ⊎ (1048576000 < ((current.ticks - old.ticks) * 100000 + (time - old_time) * hz / 2)
+                    / ((time - old_time) * hz))
+        ]
+    }
+{
+    if old_hz != hz || hz == 0 || hz > 1_000_000 || time <= old_time { return None; }
+    if old.pid != current.pid || old.start != current.start || current.ticks < old.ticks { return None; }
+    let delta = (current.ticks - old.ticks) as u128;
+    let elapsed = (time - old_time) as u128 * hz as u128;
+    let tenths = (delta * 100_000 + elapsed / 2) / elapsed;
+    if tenths > 1_048_576_000 { return None; }
+    Some(tenths as u64)
+}
+
+/// Only integral page sizes in KiB are representable in a process row.
+#[total]
+pub fn page_kib(hz: u64, bytes: u64) -> Option<u64>
+    ensures {
+        elim result [
+            Some unit ↦ (0 < hz) × (hz ≤ 1000000) × (0 < unit) × (unit ≤ 1024)
+                × (unit * 1024 ≡ bytes)
+          | None ↦ (hz ≡ 0) ⊎ (1000000 < hz) ⊎ (bytes < 1024)
+                ⊎ (1048576 < bytes) ⊎ (bytes % 1024 ≢ 0)
+        ]
+    }
+{
+    if hz == 0 || hz > 1_000_000 || !(1024..=1_048_576).contains(&bytes) || bytes % 1024 != 0 {
+        return None;
+    }
+    Some(bytes / 1024)
+}
+
+#[total]
+pub fn state_ok(code: u32) -> bool
+    ensures {
+        elim result [
+            true ↦ ((65 ≤ code) × (code ≤ 90)) ⊎ ((97 ≤ code) × (code ≤ 122))
+          | false ↦ (code < 65) ⊎ ((90 < code) × (code < 97)) ⊎ (122 < code)
+        ]
+    }
+{
+    (b'A' as u32 <= code && code <= b'Z' as u32) || (b'a' as u32 <= code && code <= b'z' as u32)
+}
+
+/// Bytes admitted in a wire name must be printable and non-whitespace.
+#[total]
+pub fn name_byte(byte: u8) -> bool
+    ensures {
+        elim result [
+            true ↦ (33 ≤ byte) × (byte ≤ 126)
+          | false ↦ (byte < 33) ⊎ (126 < byte)
+        ]
+    }
+{
+    (b'!'..=b'~').contains(&byte)
+}
+
+/// Replace each non-graphic byte, including terminal escapes, with '_'.
+#[total]
+pub fn clean_name_byte(byte: u8) -> u8
+    ensures {
+        (33 ≤ result) × (result ≤ 126)
+            × (((33 ≤ byte) × (byte ≤ 126) × (result ≡ byte))
+                ⊎ (((byte < 33) ⊎ (126 < byte)) × (result ≡ 95)))
+    }
+{
+    if name_byte(byte) { byte } else { b'_' }
+}
+
+/// Known CPU readings first, largest first, then ascending PID for ties.
+#[total]
+pub fn sort_key(cpu: Option<u64>, pid: u64) -> (bool, u64, u64)
+    ensures {
+        (result.2 ≡ pid) × elim cpu [
+            Some value ↦ (result.0 ≡ false) × (result.1 + value ≡ 18446744073709551615)
+          | None ↦ (result.0 ≡ true) × (result.1 ≡ 18446744073709551615)
+        ]
+    }
+{
+    match cpu {
+        Some(value) => (false, u64::MAX - value, pid),
+        None => (true, u64::MAX, pid),
+    }
+}
+
+/// Remote process rows and native collector rows have the same PID, thread
+/// and state fields. Zero threads is valid on the wire, but PID 0 is not.
+#[total]
+fn fields_ok(pid: u64, threads: u64, state: u32) -> bool
+    ensures {
+        elim result [
+            true ↦ (0 < pid) × (pid ≤ 9999999) × (threads ≤ 9999999)
+                × (((65 ≤ state) × (state ≤ 90)) ⊎ ((97 ≤ state) × (state ≤ 122)))
+          | false ↦ (pid ≡ 0) ⊎ (9999999 < pid) ⊎ (9999999 < threads)
+                ⊎ (state < 65) ⊎ ((90 < state) × (state < 97)) ⊎ (122 < state)
+        ]
+    }
+{
+    pid > 0 && pid <= 9_999_999 && threads <= 9_999_999 && state_ok(state)
+}
+
+/// Remote names cannot be empty or exceed 64 bytes. A process state must
+/// occupy exactly one byte, even when the input is valid UTF-8.
+#[total]
+pub fn row_fields(pid: u64, threads: u64, state: &[u8], name_len: usize) -> bool
+    ensures {
+        elim result [
+            true ↦ (0 < pid) × (pid ≤ 9999999) × (threads ≤ 9999999)
+                × (0 < name_len) × (name_len ≤ 64) × ((code : ℕ) × (state.now ≡ [ code ])
+                    × (((65 ≤ code) × (code ≤ 90)) ⊎ ((97 ≤ code) × (code ≤ 122))))
+          | false ↦ (pid ≡ 0) ⊎ (9999999 < pid) ⊎ (9999999 < threads)
+                ⊎ (name_len ≡ 0) ⊎ (64 < name_len) ⊎ (length state.now ≢ 1)
+                ⊎ ((code : ℕ) × (state.now ≡ [ code ])
+                    × ((code < 65) ⊎ ((90 < code) × (code < 97)) ⊎ (122 < code)))
+        ]
+    }
+{
+    name_len > 0 && name_len <= NAME_LIMIT && state.len() == 1
+        && fields_ok(pid, threads, state[0] as u32)
+}
+
+/// Each accepted wire counter fits even at the largest supported page size.
+#[total]
+pub fn rss_kib(pages: u64, unit: u64) -> Option<u64>
+    ensures {
+        elim result [
+            Some kib ↦ (0 < unit) × (unit ≤ 1024) × (pages ≤ 9007199254740991)
+                × (kib ≡ pages * unit) × (kib ≤ 9223372036854774784)
+          | None ↦ (unit ≡ 0) ⊎ (1024 < unit) ⊎ (9007199254740991 < pages)
+        ]
+    }
+{
+    if unit == 0 || unit > 1024 || pages > 9_007_199_254_740_991 { return None; }
+    Some(pages * unit)
+}
+
+/// Narrow both remote TPK indices only after checking the row budget. The
+/// previous snapshot's actual length and cursor are checked by copy_end.
+#[total]
+pub fn copy_request(first: u64, count: u64, filled: usize) -> Option<(usize, usize, usize)>
+    ensures {
+        elim result [
+            Some request ↦ (request.0 ≡ first) × (request.1 ≡ count)
+                × (request.2 + filled ≡ 16384) × (first ≤ 16384) × (count ≤ 16384)
+          | None ↦ (16384 < first) ⊎ (16384 < count) ⊎ (16384 < filled)
+        ]
+    }
+{
+    if first > ROW_LIMIT as u64 || count > ROW_LIMIT as u64 || filled > ROW_LIMIT {
+        return None;
+    }
+    Some((first as usize, count as usize, ROW_LIMIT - filled))
+}
+
+#[derive(Drop, Clone, Copy)]
+pub struct Run {
+    pub offset: usize,
+    pub count: usize,
+}
+
+#[derive(Drop, Clone, Copy)]
+pub enum Step {
+    Skip(Run),
+    Copy(Run),
+    Literal,
+}
+
+/// Only byte-for-byte identical rows may extend a copy run. A skipped row
+/// starts a new run after the caller has flushed the previous one.
+#[total]
+pub fn step(run: Run, previous_pid: u64, pid: u64, old: &str, line: &str) -> Option<Step>
+    ensures {
+        elim result [
+            Some choice ↦ (run.count ≤ run.offset) × (run.offset < 16384)
+                × elim choice [
+                    types.Step.Skip next ↦ (previous_pid < pid) × (next.offset ≡ run.offset + 1)
+                        × (next.offset ≤ 16384) × (next.count ≡ 0)
+                  | types.Step.Copy next ↦ (pid ≡ previous_pid) × (old.now ≡ line.now)
+                        × (next.offset ≡ run.offset + 1) × (next.count ≡ run.count + 1)
+                        × (next.count ≤ next.offset) × (next.offset ≤ 16384)
+                        × (next.offset - next.count ≡ run.offset - run.count)
+                  | types.Step.Literal ↦ (pid < previous_pid) ⊎ ((pid ≡ previous_pid) × (old.now ≢ line.now))
+                ]
+          | None ↦ (run.offset < run.count) ⊎ (16384 ≤ run.offset)
+        ]
+    }
+{
+    if run.offset >= ROW_LIMIT || run.count > run.offset { return None; }
+    let offset = run.offset + 1;
+    if previous_pid < pid { return Some(Step::Skip(Run { offset, count: 0 })); }
+    if previous_pid == pid && old == line {
+        return Some(Step::Copy(Run { offset, count: run.count + 1 }));
+    }
+    Some(Step::Literal)
+}
+
+/// Translate a pending run to the zero-based start index sent on the wire.
+#[total]
+pub fn run_start(run: Run) -> Option<usize>
+    ensures {
+        elim result [
+            Some first ↦ (0 < run.count) × (first + run.count ≡ run.offset) × (run.offset ≤ 16384)
+          | None ↦ (run.count ≡ 0) ⊎ (run.offset < run.count) ⊎ (16384 < run.offset)
+        ]
+    }
+{
+    if run.count == 0 || run.count > run.offset || run.offset > ROW_LIMIT { return None; }
+    Some(run.offset - run.count)
+}
+
+/// Send the first 128 pairs or one for each CPU on smaller hosts. The
+/// aggregate covers every CPU.
+#[total]
+pub fn core_count(cpus: usize, available: usize) -> Option<usize>
+    ensures {
+        elim result [
+            Some n ↦ (0 < cpus) × (cpus ≤ 1048576) × (n ≤ available)
+                × (((cpus ≤ 128) × (n ≡ cpus)) ⊎ ((128 < cpus) × (n ≡ 128)))
+          | None ↦ (cpus ≡ 0) ⊎ (1048576 < cpus) ⊎ ((available < cpus) × (available < 128))
+        ]
+    }
+{
+    let n = if cpus > CORE_LIMIT { CORE_LIMIT } else { cpus };
+    if cpus == 0 || cpus > 1_048_576 || available < n { return None; }
+    Some(n)
+}
+
+/// In the aggregate and in each incoming pair, idle ticks are a subset of
+/// all ticks. A single bound on the new total protects both additions.
+#[total]
+pub fn add_core(sum: (u64, u64), core: (u64, u64), limit: u64) -> Option<(u64, u64)>
+    ensures {
+        elim result [
+            Some next ↦ (sum.1 ≤ sum.0) × (core.1 ≤ core.0) × (next.1 ≤ next.0)
+                × (next.0 ≤ limit) × (next.0 ≡ sum.0 + core.0) × (next.1 ≡ sum.1 + core.1)
+          | None ↦ (sum.0 < sum.1) ⊎ (core.0 < core.1) ⊎ (limit < sum.0 + core.0)
+        ]
+    }
+{
+    let (total, idle) = sum;
+    let (ticks, inactive) = core;
+    if idle > total || inactive > ticks || total > limit || ticks > limit - total {
+        return None;
+    }
+    Some((total + ticks, idle + inactive))
+}
+
+/// A host must have at least one core and nonzero memory. Reject an
+/// inconsistent available-memory counter before computing used memory.
+#[total]
+pub fn host_ok(cpus: usize, total: u64, available: u64, limit: u64) -> bool
+    ensures {
+        elim result [
+            true ↦ (0 < cpus) × (cpus ≤ 1048576) × (0 < total)
+                × (total ≤ limit) × (available ≤ total)
+          | false ↦ (cpus ≡ 0) ⊎ (1048576 < cpus) ⊎ (total ≡ 0)
+                ⊎ (limit < total) ⊎ (total < available)
+        ]
+    }
+{
+    core_count(cpus, cpus).is_some() && total > 0 && total <= limit && available <= total
+}
+
+/// Native rows are sorted by PID before encoding. Duplicates and counters
+/// outside the common wire range are omitted from the snapshot.
+#[total]
+pub fn native_row_ok(previous: u32, pid: u32, threads: u32, state: u32,
+    counters: (u64, u64, u64), limit: u64) -> bool
+    ensures {
+        elim result [
+            true ↦ (previous < pid) × (pid ≤ 9999999) × (threads ≤ 9999999)
+                × (((65 ≤ state) × (state ≤ 90)) ⊎ ((97 ≤ state) × (state ≤ 122)))
+                × (counters.0 ≤ limit) × (counters.1 ≤ limit) × (counters.2 ≤ limit)
+          | false ↦ (pid ≤ previous) ⊎ (9999999 < pid) ⊎ (9999999 < threads)
+                ⊎ (state < 65) ⊎ ((90 < state) × (state < 97)) ⊎ (122 < state)
+                ⊎ (limit < counters.0) ⊎ (limit < counters.1) ⊎ (limit < counters.2)
+        ]
+    }
+{
+    previous < pid && fields_ok(pid as u64, threads as u64, state)
+        && counters.0 <= limit && counters.1 <= limit && counters.2 <= limit
+}
+
+#[derive(Drop, Clone, Copy)]
+pub enum Batch {
+    Reading,
+    Invalid,
+    Complete,
+    Truncated,
+}
+
+/// Only "TPE" and "TPE truncated" commit a batch. A malformed terminator,
+/// a missing header, or any previous error discards it and its baseline.
+#[total]
+pub fn batch(line: &[u8], bad: bool, hz: u64) -> Batch
+    ensures {
+        elim result [
+            types.Batch.Reading ↦ take 3 line.now ≢ [ 84, 80, 69 ]
+          | types.Batch.Invalid ↦ (take 3 line.now ≡ [ 84, 80, 69 ])
+                × ((bad ≡ true) ⊎ (hz ≡ 0) ⊎ ((line.now ≢ [ 84, 80, 69 ])
+                    × (line.now ≢ [ 84, 80, 69, 32, 116, 114, 117, 110, 99, 97, 116, 101, 100 ])))
+          | types.Batch.Complete ↦ (bad ≡ false) × (0 < hz) × (line.now ≡ [ 84, 80, 69 ])
+          | types.Batch.Truncated ↦ (bad ≡ false) × (0 < hz)
+                × (line.now ≡ [ 84, 80, 69, 32, 116, 114, 117, 110, 99, 97, 116, 101, 100 ])
+        ]
+    }
+{
+    if !line.starts_with(b"TPE") { return Batch::Reading; }
+    if bad || hz == 0 { return Batch::Invalid; }
+    if line == b"TPE" { return Batch::Complete; }
+    if line == b"TPE truncated" { return Batch::Truncated; }
+    Batch::Invalid
+}
+
+#[derive(Drop, Clone, Copy)]
+pub enum Data {
+    Invalid,
+    Literal,
+    Remember,
+    Copy,
+}
+
+/// Bound each line before decoding UTF-8. Only native samplers can create
+/// or reuse a delta baseline, and a copy must follow the process header.
+#[total]
+pub fn data(line: &[u8], native: bool, hz: u64) -> Data
+    ensures {
+        elim result [
+            types.Data.Invalid ↦ (192 < length line.now)
+                ⊎ ((take 4 line.now ≡ [ 84, 80, 75, 32 ])
+                    × ((native ≡ false) ⊎ (hz ≡ 0) ⊎ (32 < length line.now)))
+          | types.Data.Literal ↦ (length line.now ≤ 192) × (take 4 line.now ≢ [ 84, 80, 75, 32 ])
+                × ((native ≡ false) ⊎ (take 4 line.now ≢ [ 84, 80, 82, 32 ]))
+          | types.Data.Remember ↦ (length line.now ≤ 192) × (native ≡ true)
+                × (take 4 line.now ≡ [ 84, 80, 82, 32 ])
+          | types.Data.Copy ↦ (length line.now ≤ 32) × (native ≡ true)
+                × (0 < hz) × (take 4 line.now ≡ [ 84, 80, 75, 32 ])
+        ]
+    }
+{
+    if line.starts_with(b"TPK ") {
+        if !native || hz == 0 || line.len() > 32 { return Data::Invalid; }
+        return Data::Copy;
+    }
+    if line.len() > 192 { return Data::Invalid; }
+    if native && line.starts_with(b"TPR ") { Data::Remember } else { Data::Literal }
+}
+
+#[derive(Drop, Clone, Copy)]
+pub enum Record {
+    Header,
+    Row,
+}
+
+/// Permit a single header before any process rows. Copied and literal
+/// process rows consume the same budget.
+#[total]
+pub fn record(tag: &[u8], hz: u64, rows: usize) -> Option<Record>
+    ensures {
+        elim result [
+            Some kind ↦ elim kind [
+                types.Record.Header ↦ (tag.now ≡ [ 84, 80, 49 ]) × (hz ≡ 0)
+              | types.Record.Row ↦ (tag.now ≡ [ 84, 80, 82 ]) × (0 < hz) × (rows < 16384)
+            ]
+          | None ↦ ((tag.now ≢ [ 84, 80, 49 ]) ⊎ (0 < hz))
+                × ((tag.now ≢ [ 84, 80, 82 ]) ⊎ (hz ≡ 0) ⊎ (16384 ≤ rows))
+        ]
+    }
+{
+    if tag == b"TP1" && hz == 0 { return Some(Record::Header); }
+    if tag == b"TPR" && hz != 0 && rows < ROW_LIMIT { return Some(Record::Row); }
+    None
+}

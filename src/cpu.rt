@@ -12,7 +12,7 @@ pub fn clean(raw: &str) -> String {
     let mut name = String::new();
     for byte in raw.bytes() {
         if name.len() == MODEL_LIMIT { break; }
-        if byte.is_ascii_graphic() {
+        if crate::proc_rules::name_byte(byte) {
             name.push(byte as char);
         } else if !name.is_empty() && !name.ends_with(' ') {
             name.push(' ');
@@ -55,7 +55,7 @@ impl Hardware {
             None => "-- GHz".to_string(),
             Some(mhz) if mhz < 1000 => format!("{mhz} MHz"),
             Some(mhz) => {
-                let hundredths = (mhz + 5) / 10;
+                let hundredths = crate::sampling::ghz_hundredths(mhz);
                 format!("{}.{:02} GHz", hundredths / 100, hundredths % 100)
             }
         }

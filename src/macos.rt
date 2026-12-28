@@ -1,6 +1,7 @@
 //! Interpret Mach, libproc and IOReport counters without holding OS handles.
 use crate::counters::{Host, Process, Processes};
 use crate::macos_api as api;
+use crate::sampling;
 
 // Collect more PIDs than the wire limit because some tasks are protected.
 const PID_CAPACITY: usize = 131_072;
@@ -32,7 +33,7 @@ pub struct Task {
 
 // The caller owns the Mach buffer and frees it once the counters are copied.
 pub fn core_times(processors: u32, ticks: &[u32]) -> Result<Vec<(u64, u64)>, &'static str> {
-    if processors == 0 || processors > 1_048_576 || ticks.len() != processors as usize * api::STATES {
+    if !sampling::mach_layout(processors, ticks.len(), api::STATES, api::IDLE) {
         return Err("Invalid macOS CPU count");
     }
     let mut cores = Vec::with_capacity(processors as usize);
@@ -50,10 +51,10 @@ pub fn host() -> Result<Host, &'static str> {
     }
     // Count nonpurgeable app pages, wired pages and physical compressed pages.
     // File cache stays available. Apple Silicon and Intel use different pages.
-    let app = vm.internal.saturating_sub(vm.purgeable);
-    let used = app as u64 + vm.wired as u64 + vm.compressed as u64;
-    let available = vm.bytes.saturating_sub(used.saturating_mul(vm.page_bytes as u64));
-    Ok(Host { memory_kib: vm.bytes / 1024, available_kib: available / 1024, cores })
+    let available_kib = sampling::mach_available_kib(
+        vm.bytes, vm.page_bytes as u64, vm.internal, vm.purgeable, vm.wired, vm.compressed,
+    );
+    Ok(Host { memory_kib: vm.bytes / 1024, available_kib, cores })
 }
 
 #[derive(Drop)]
@@ -69,16 +70,13 @@ impl Timebase {
     }
 
     pub fn micros(&self, ticks: u64) -> u64 {
-        // Mach ticks are nanoseconds on Intel and scaled on Apple Silicon.
-        // Widen before multiplying, including on long-running hosts.
-        let us = ticks as u128 * self.numer as u128 / (self.denom as u128 * 1000);
-        us.min(u64::MAX as u128) as u64
+        sampling::mach_us(ticks, self.numer, self.denom)
     }
 }
 
 fn process(pid: i32, base: &Timebase) -> Option<Process> {
     let task = api::task(pid)?;
-    if task.pid != pid as u32 || task.threads < 0 { return None; }
+    let threads = sampling::mach_threads(pid, task.pid, task.threads)?;
     let name = if task.name[0] == 0 { &task.command[..] } else { &task.name[..] };
     let end = name.iter().position(|&b| b == 0).unwrap_or(name.len());
     let state = match task.status {
@@ -91,10 +89,10 @@ fn process(pid: i32, base: &Timebase) -> Option<Process> {
     };
     Some(Process {
         pid: task.pid,
-        started_us: task.start_seconds.checked_mul(1_000_000)?.checked_add(task.start_micros)?,
-        cpu_us: base.micros(task.user_ticks.checked_add(task.system_ticks)?),
+        started_us: sampling::start_us(task.start_seconds, task.start_micros)?,
+        cpu_us: base.micros(sampling::process_time(task.system_ticks, task.user_ticks, 1)?),
         rss_kib: task.resident_bytes / 1024,
-        threads: task.threads as u32,
+        threads,
         state,
         name: String::from_utf8_lossy(&name[..end]).into_owned(),
     })
@@ -128,19 +126,11 @@ pub type Frequencies = Vec<(u64, u64, u64)>;
 
 pub fn clock_delta(previous: &Frequencies, current: &Frequencies) -> Option<u64> {
     if previous.len() != current.len() { return None; }
-    let mut weighted = 0u128;
-    let mut elapsed = 0u128;
-    for (&(khz, actual, reference), &(old_khz, a, r)) in current.iter().zip(previous) {
-        if old_khz != khz || khz == 0 { return None; }
-        let cycles = actual.checked_sub(a)? as u128;
-        weighted = weighted.checked_add(cycles * khz as u128)?;
-        elapsed += reference.checked_sub(r)? as u128;
+    let mut sample = (0, 0);
+    for (&old, &new) in previous.iter().zip(current) {
+        sample = sampling::clock_step(sample, old, new)?;
     }
-    if elapsed == 0 { return None; }
-    let divisor = elapsed * 1000;
-    let mhz = weighted.checked_add(divisor / 2)? / divisor;
-    if mhz == 0 || mhz > 20_000 { return None; }
-    Some(mhz as u64)
+    sampling::mean_mhz(sample.0, sample.1, 20_000)
 }
 
 // Intel's actual and reference cycle channels may be interleaved. Read
@@ -180,15 +170,13 @@ impl IntelCounters {
 pub fn table_khz(bytes: &[u8]) -> Option<Vec<u64>> {
     if !(8..=1024).contains(&bytes.len()) || bytes.len() % 8 != 0 { return None; }
     let mut table = Vec::with_capacity(bytes.len() / 8);
-    let mut divisor = 1;
+    let mut hz = false;
     let mut last = 0;
     for row in bytes.chunks(8) {
         let value = u32::from_le_bytes([row[0], row[1], row[2], row[3]]);
-        if table.is_empty() && value >= 100_000_000 { divisor = 1000; }
-        let khz = value as u64 / divisor;
-        if khz <= last || !(100_000..=10_000_000).contains(&khz) { return None; }
-        last = khz;
-        table.push(khz);
+        if table.is_empty() { hz = value >= 100_000_000; }
+        last = sampling::voltage_khz(value, hz, last)?;
+        table.push(last);
     }
     Some(table)
 }

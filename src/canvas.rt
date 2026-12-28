@@ -1,5 +1,6 @@
 //! Cell-based renderer. Only changed runs are sent after the first frame.
 //! Labels and our fixed glyph set use a single cell per character.
+use crate::display_math::{cell_index, clip_end, frame_axis};
 use crate::layout::Rect;
 
 pub const BOLD: u32 = 0x01000000;
@@ -84,16 +85,17 @@ impl Canvas {
     }
 
     pub fn fill(&mut self, r: Rect, bg: u32) {
-        for y in r.y..(r.y + r.h).min(self.h) {
-            for x in r.x..(r.x + r.w).min(self.w) {
+        for y in r.y..clip_end(r.y, r.h, self.h) {
+            for x in r.x..clip_end(r.x, r.w, self.w) {
                 self.cells[y * self.w + x] = Cell { glyph: ' ', ink: TEXT, bg };
             }
         }
     }
 
     pub fn put(&mut self, x: usize, y: usize, glyph: char, ink: u32) {
-        if x >= self.w || y >= self.h || glyph.is_control() { return; }
-        let cell = &mut self.cells[y * self.w + x];
+        let Some(i) = cell_index(x, y, self.w, self.cells.len()) else { return; };
+        if glyph.is_control() { return; }
+        let cell = &mut self.cells[i];
         cell.glyph = if self.ascii { ascii_char(glyph) } else { glyph };
         cell.ink = ink;
     }
@@ -122,11 +124,11 @@ impl Canvas {
     }
 
     pub fn frame(&mut self, r: Rect, bg: u32, edge: u32) {
+        let Some((right, inner)) = frame_axis(r.x, r.w) else { return; };
+        let Some((bottom, _)) = frame_axis(r.y, r.h) else { return; };
         self.fill(r, bg);
-        let right = r.x + r.w - 1;
-        let bottom = r.y + r.h - 1;
-        self.line(r.x + 1, r.y, r.w - 2, '─', edge);
-        self.line(r.x + 1, bottom, r.w - 2, '─', edge);
+        self.line(r.x + 1, r.y, inner, '─', edge);
+        self.line(r.x + 1, bottom, inner, '─', edge);
         for y in r.y + 1..bottom {
             self.put(r.x, y, '│', edge);
             self.put(right, y, '│', edge);

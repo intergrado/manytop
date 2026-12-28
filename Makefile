@@ -6,7 +6,7 @@ LICENSEDIR ?= $(DATADIR)/licenses/manytop
 NATIVE_DIR ?= build/native
 export SOURCE_DATE_EPOCH ?= $(shell git log -1 --format=%ct 2>/dev/null || echo 1)
 
-.PHONY: all toolchain clean test test-ssh test-portable test-native benchmark proof notices package release release-all test-packages install
+.PHONY: all toolchain clean test test-ssh test-portable test-native benchmark proof proof-inventory notices package release release-all test-packages install
 
 all:
 	@tools/build
@@ -16,7 +16,10 @@ toolchain:
 	@tools/fetch-musl
 
 proof:
-	@tools/prove-rates
+	@tools/prove
+
+proof-inventory:
+	@python3 -B tools/proofs.py
 
 clean:
 	rm -rf build manytop

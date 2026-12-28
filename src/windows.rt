@@ -1,10 +1,10 @@
 //! Native Windows readings to protocol units. Only windows_api touches Win32.
 use crate::counters::{Host, Process, Processes};
+use crate::sampling;
 use crate::windows_api as api;
 
 const CPU_ERROR: &str = "Cannot read Windows processor counters";
 const PROCESS_ERROR: &str = "Cannot enumerate Windows processes";
-const UNIX_EPOCH_100NS: u64 = 116_444_736_000_000_000;
 
 pub fn cpu_model() -> String {
     api::processor_name().trim().to_string()
@@ -20,26 +20,20 @@ pub fn frequency_mhz() -> Option<u64> {
 pub fn clock_mhz(power: &[api::Power], performance: Option<f64>) -> Option<u64> {
     let count = power.len() as u64;
     if count == 0 || count > 65_536 { return None; }
-    let mut nominal = 0u64;
-    let mut calibrated = true;
-    let mut current = 0u64;
-    let mut live = 0u64;
+    let mut nominal = (0, 0);
+    let mut current = (0, 0);
     for cpu in power {
-        // An absent entry (e.g. after CPU hotplug) would bias the average.
-        if cpu.max_mhz == 0 || cpu.max_mhz > 100_000 { calibrated = false; }
-        nominal += cpu.max_mhz as u64;
-        if cpu.current_mhz > 0 && cpu.current_mhz <= 100_000 {
-            current += cpu.current_mhz as u64;
-            live += 1;
-        }
+        nominal = sampling::add_frequency(nominal, cpu.max_mhz as u64, 100_000);
+        current = sampling::add_frequency(current, cpu.current_mhz as u64, 100_000);
     }
-    if let Some(percent) = performance.filter(|_| calibrated) {
-        let mhz = nominal as f64 * percent / (count as f64 * 100.0);
+    // An absent entry (e.g. after CPU hotplug) would bias the average.
+    if let Some(percent) = performance.filter(|_| nominal.1 == count) {
+        let mhz = nominal.0 as f64 * percent / (count as f64 * 100.0);
         if (1.0..=100_000.0).contains(&mhz) { return Some((mhz + 0.5) as u64); }
     }
     // Before the second reading, or when PDH is unavailable, use only
     // current_mhz. A nominal frequency by itself is never a live reading.
-    (current + live / 2).checked_div(live)
+    sampling::mean_mhz(current.0 as u128, current.1 as u128, 100_000)
 }
 
 // Raw FILETIME values count 100 ns units. Creation is absolute, CPU time
@@ -56,12 +50,7 @@ pub struct ProcessReading {
 pub fn cpu_ticks(cpu: &api::Cpu) -> Result<(u64, u64), &'static str> {
     // Windows includes idle time in kernel time. Scale to milliseconds
     // before summing cores so long uptimes fit the protocol's 53-bit limit.
-    let kernel = u64::try_from(cpu.kernel).map_err(|_| CPU_ERROR)?;
-    let user = u64::try_from(cpu.user).map_err(|_| CPU_ERROR)?;
-    let idle = u64::try_from(cpu.idle).map_err(|_| CPU_ERROR)?;
-    let total = kernel + user; // Both inputs were non-negative i64s.
-    if idle > total { return Err(CPU_ERROR); }
-    Ok((total / 10_000, idle / 10_000))
+    sampling::windows_ticks(cpu.kernel, cpu.user, cpu.idle).ok_or(CPU_ERROR)
 }
 
 pub fn host() -> Result<Host, &'static str> {
@@ -89,11 +78,11 @@ fn process(snapshot: &api::Snapshot, pid: u32, threads: u32) -> Option<Process> 
     // A process may be protected or have exited since the snapshot.
     let reading = api::read_process(pid)?;
     if !reading.active { return None; }
-    let started_us = reading.created.checked_sub(UNIX_EPOCH_100NS)? / 10;
+    let started_us = sampling::filetime_us(reading.created)?;
     Some(Process {
         pid,
         started_us,
-        cpu_us: reading.kernel.checked_add(reading.user)? / 10,
+        cpu_us: sampling::process_time(reading.kernel, reading.user, 10)?,
         rss_kib: reading.working_set / 1024,
         threads,
         state: 'A', // Active. Windows schedules individual threads.

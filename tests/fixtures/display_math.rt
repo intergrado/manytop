@@ -1,0 +1,104 @@
+use crate::display_math::*;
+
+pub fn check() {
+    // Right and bottom edges are exclusive, even with an overflowing end.
+    assert!(contains(usize::MAX, 1, usize::MAX));
+    assert!(!contains(3, 5, 8));
+    assert_eq!(clip_end(10, usize::MAX, 80), 80);
+    assert_eq!(cell_index(79, 23, 80, 1920), Some(1919));
+    assert_eq!(cell_index(80, 0, 80, 1920), None);
+    assert_eq!(cell_index(0, usize::MAX, 80, 1920), None);
+
+    assert_eq!(pages(0, 10), 0);
+    assert_eq!(pages(usize::MAX, 2), usize::MAX / 2 + 1);
+    assert_eq!(page_first(22, 10), 20);
+    assert_eq!(page_range(1, 10, 23), (10, 20));
+    assert_eq!(page_range(usize::MAX, 10, 23), (20, 23));
+    assert_eq!(page_range(3, 0, 23), (0, 0));
+    assert_eq!(page_range(3, 10, 0), (0, 0));
+    assert_eq!(page_range(usize::MAX, 2, usize::MAX), (usize::MAX - 1, usize::MAX));
+
+    assert_eq!(frame_axis(5, 15), Some((19, 13)));
+    assert_eq!(frame_axis(5, 1), None);
+    assert_eq!(frame_axis(usize::MAX, 2), None);
+    assert_eq!(grid_cost(70, 20, 1), 145);
+    assert_eq!(grid_cost(40, 20, 0), 272);
+    assert_eq!(grid_cost(0, 0, 0), 0);
+    assert_eq!(grid_limits(80, 14, 11, false), (4, 2, 8));
+    assert_eq!(grid_limits(80, 14, 11, true), (4, 2, 1));
+    assert_eq!(grid_limits(10, 1, 11, false), (1, 1, 1));
+    assert_eq!(grid_slot(6, 7, 4), (1, 2, 3));
+    assert_eq!(grid_slot(7, 7, 4), (0, 0, 0));
+    for size in 20..=512 {
+        for parts in 1..=size / 20 {
+            for i in 0..=parts {
+                assert_eq!(boundary(i, parts, size), i * size / parts);
+            }
+        }
+    }
+    assert_eq!(pane_split(132, 8), Some((true, 65, 66)));
+    assert_eq!(pane_split(131, 11), Some((false, 5, 6)));
+    assert_eq!(pane_split(131, 9), None);
+    assert_eq!(plot_width(46), 42);
+    assert_eq!(plot_width(47), 41);
+    assert_eq!(plot_heights(17, 4, 1), (7, 3));
+    assert_eq!(plot_heights(3, 0, 0), (1, 0));
+    assert_eq!(compact_name(15, 8), Some((4, 12)));
+    assert_eq!(compact_name(15, 6), None);
+
+    assert_eq!(cycle(0, 5, false), 4);
+    assert_eq!(cycle(4, 5, true), 0);
+    assert_eq!(cycle(0, 0, true), 0);
+    assert_eq!(move_row(3, 5, 3, true), 4);
+    assert_eq!(move_row(1, 5, 3, false), 0);
+    assert_eq!(adjacent_page(4, 4, 9, true), Some(8));
+    assert_eq!(adjacent_page(8, 4, 9, true), None);
+    assert_eq!(adjacent_page(8, 4, 9, false), Some(4));
+    assert!(nearby(5, 9, 6, 8, 600, 200));
+    assert!(!nearby(5, 9, 6, 8, 601, 200));
+    assert!(!nearby(5, 9, 7, 8, 600, 200));
+
+    assert_eq!(sample_at(10, 51, 2, 5), 30);
+    assert_eq!(sample_at(0, u64::MAX, 511, 512), u64::MAX);
+    assert_eq!(sample_at(0, u64::MAX, 2, 4), u64::MAX / 3 * 2);
+    assert_eq!(interpolate(3, 4, 1, 2), 4);
+    assert_eq!(interpolate(4, 3, 1, 2), 4);
+    assert_eq!(interpolate(400, 900, 0, 0), 900);
+    assert_eq!(interpolate(1000, 0, u64::MAX / 3, u64::MAX), 667);
+    for value in 0..=1000u16 {
+        let v = value as usize;
+        assert_eq!(bar_index(value), (v * 8 / 1000).min(7));
+        assert_eq!(scale(value, 767), (v * 767 + 500) / 1000);
+        let pos = (1000 - v) * 3;
+        let stop = (pos / 1000).min(2);
+        assert_eq!(palette(value), (stop, (pos - stop * 1000) as u32));
+    }
+    // The two halves of one Braille cell cover exactly its eight bits.
+    let mut mask = 0;
+    for h in 4..8 {
+        mask |= braille_dot(h, true) | braille_dot(h, false);
+    }
+    assert_eq!(mask, 255);
+    assert_eq!(braille_dot(4, true), 128);
+    assert_eq!(braille_dot(7, false), 1);
+    for origin in 0..8 {
+        for end in 0..8 {
+            for h in 0..8 {
+                let join = h == end || (h > origin.min(end) && h < origin.max(end));
+                assert_eq!(lit(h, origin, end, false), join);
+                assert_eq!(lit(h, origin, end, true), join || h < end);
+            }
+        }
+    }
+    assert_eq!(midpoint(usize::MAX, usize::MAX - 1), usize::MAX);
+    assert_eq!(channel(0x123400, 0x3412ff, 500), 128);
+    assert_eq!(meter_fill(1, 1000, 28), 1);
+    assert_eq!(meter_fill(1250, 2500, 25), 13);
+    assert_eq!(average(1499, 2), 750);
+    assert_eq!(average(0, 0), 0);
+    assert_eq!(memory_share(u64::MAX / 3, u64::MAX), 333);
+    assert_eq!(retry_seconds(1000, 0), 1);
+    assert_eq!(retry_seconds(1001, 0), 2);
+    assert_eq!(timeline_seconds(100, 1600, 2), 4);
+    assert_eq!(timeline_seconds(0, u64::MAX, u64::MAX), u64::MAX);
+}

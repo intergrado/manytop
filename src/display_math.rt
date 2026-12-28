@@ -1,0 +1,536 @@
+//! Geometry, navigation and plot arithmetic shared by the renderer and the
+//! independent Rattle proof. Coordinates are zero-based, ends exclusive.
+
+/// Hit testing, including a rectangle whose mathematical end exceeds usize.
+#[total]
+pub fn contains(origin: usize, width: usize, at: usize) -> bool
+    ensures {
+        ((result ≡ true) × (origin ≤ at) × (at < origin + width))
+        ⊎ ((result ≡ false) × ((at < origin) ⊎ (origin + width ≤ at)))
+    }
+{
+    at >= origin && at - origin < width
+}
+
+/// End of a clipped rectangle or page, without adding the unclipped length.
+#[total]
+pub fn clip_end(start: usize, size: usize, limit: usize) -> usize
+    ensures {
+        (result ≤ limit) × (result ≤ start + size)
+        × ((result ≡ limit) ⊎ (result ≡ start + size))
+    }
+{
+    if start >= limit || size >= limit - start { limit } else { start + size }
+}
+
+/// Reject out-of-bounds cells and indices which would overflow.
+#[total]
+pub fn cell_index(x: usize, y: usize, width: usize, cells: usize) -> Option<usize>
+    ensures {
+        elim result [
+            Some i ↦ (x < width) × (i ≡ y * width + x) × (i < cells)
+          | None ↦ (width ≤ x) ⊎ (cells ≤ y * width + x)
+        ]
+    }
+{
+    if x >= width { return None; }
+    let i = y as u128 * width as u128 + x as u128;
+    if i >= cells as u128 { None } else { Some(i as usize) }
+}
+
+/// Opposite frame edge and interior length. A frame needs distinct edges
+/// whose cell positions are both representable.
+#[total]
+pub fn frame_axis(start: usize, size: usize) -> Option<(usize, usize)>
+    ensures {
+        elim result [
+            Some axis ↦ (start < axis.0) × (axis.0 + 1 ≡ start + size)
+              × (axis.1 + 2 ≡ size)
+          | None ↦ (size < 2) ⊎ (2 ^ usize_bits < start + size)
+        ]
+    }
+{
+    if size < 2 || size - 1 > usize::MAX - start { return None; }
+    Some((start + (size - 1), size - 2))
+}
+
+/// Compute grid capacity after reserving the header and footer. Keep one
+/// logical slot on a tiny terminal so navigation still works while resizing.
+#[total]
+pub fn grid_limits(width: usize, height: usize, count: usize, zoom: bool) -> (usize, usize, usize)
+    ensures {
+        (0 < result.0) × (0 < result.1)
+        × (((width < 20) × (result.0 ≡ 1)) ⊎ (result.0 ≡ width / 20))
+        × (((height < 7) × (result.1 ≡ 1)) ⊎ (result.1 ≡ (height - 2) / 5))
+        × (elim zoom [
+            true ↦ result.2 ≡ 1
+          | false ↦ (result.2 ≤ count) × (result.2 ≤ result.0 * result.1)
+              × ((result.2 ≡ count) ⊎ (result.2 ≡ result.0 * result.1))
+        ])
+    }
+{
+    let cols = (width / 20).max(1);
+    let rows = (height.saturating_sub(2) / 5).max(1);
+    let visible = if zoom { 1 } else { count.min(cols.saturating_mul(rows)) };
+    (cols, rows, visible)
+}
+
+/// Rank a grid by its deviation from a 3.5:1 cell aspect ratio and its
+/// number of unoccupied slots. Inputs are the cross products w*rows,
+/// h*columns, so comparisons are independent of tile rounding.
+#[total]
+pub fn grid_cost(horizontal: usize, vertical: usize, holes: usize) -> u128
+    ensures {
+        (145 * holes ≤ result) × (result ≤ 145 * holes + 1000)
+        × (((horizontal + vertical ≡ 0) × (result ≡ 145 * holes))
+          ⊎ ((0 < horizontal + vertical)
+            × (result ≡ 145 * holes + 1000 * ((horizontal * 2 - vertical * 7)
+                + (vertical * 7 - horizontal * 2)) / (horizontal * 2 + vertical * 7))))
+    }
+{
+    let a = horizontal as u128 * 2;
+    let b = vertical as u128 * 7;
+    if a + b == 0 { return 145 * holes as u128; }
+    let (long, short) = if a >= b { (a, b) } else { (b, a) };
+    1000 * (long - short) / (long + short) + 145 * holes as u128
+}
+
+/// In the incomplete last row use only its occupied columns.
+#[total]
+pub fn grid_slot(index: usize, visible: usize, cols: usize) -> (usize, usize, usize)
+    ensures {
+        ((((cols ≡ 0) ⊎ (visible ≤ index)) × (result ≡ (0, 0, 0)))
+          ⊎ ((index < visible) × (result.0 ≡ index / cols) × (result.1 ≡ index % cols)
+            × (result.0 * cols + result.1 ≡ index)
+            × (result.1 < result.2) × (result.2 ≤ cols)
+            × (result.0 * cols + result.2 ≤ visible)
+            × ((result.2 ≡ cols) ⊎ (result.0 * cols + result.2 ≡ visible))))
+    }
+{
+    if cols == 0 || index >= visible { return (0, 0, 0); }
+    let row = index / cols;
+    let col = index % cols;
+    (row, col, cols.min(visible - row * cols))
+}
+
+/// Rounded-up page and row counts. A zero capacity cannot show any rows.
+#[total]
+pub fn pages(count: usize, capacity: usize) -> usize
+    ensures {
+        ((result ≡ 0) × ((count ≡ 0) ⊎ (capacity ≡ 0)))
+        ⊎ ((0 < capacity) × (0 < count) × (result ≡ 1 + (count - 1) / capacity)
+            × (count ≤ result * capacity) × ((result - 1) * capacity < count))
+    }
+{
+    if capacity == 0 || count == 0 { 0 } else { 1 + (count - 1) / capacity }
+}
+
+/// Page containing an item. The result is a multiple of capacity and cannot
+/// wrap past the selected item, even on the final, incomplete page.
+#[total]
+pub fn page_first(index: usize, capacity: usize) -> usize
+    ensures {
+        ((capacity ≡ 0) × (result ≡ 0)) ⊎ ((0 < capacity)
+          × (result ≡ index / capacity * capacity)
+          × (result ≤ index) × (index < result + capacity))
+    }
+{
+    if capacity == 0 { 0 } else { index - index % capacity }
+}
+
+/// Clamp a requested process page after the list shrinks.
+#[total]
+pub fn page_range(page: usize, capacity: usize, count: usize) -> (usize, usize)
+    ensures {
+        (result.0 ≤ result.1) × (result.1 ≤ count) × (result.1 ≤ result.0 + capacity)
+        × ((((count ≡ 0) ⊎ (capacity ≡ 0)) × (result ≡ (0, 0)))
+            ⊎ ((result.0 < result.1)
+              × (((page * capacity < count) × (result.0 ≡ page * capacity))
+                ⊎ ((count ≤ page * capacity) × (result.0 ≡ (count - 1) / capacity * capacity)))
+              × ((result.1 ≡ count) ⊎ (result.1 ≡ result.0 + capacity))))
+    }
+{
+    if capacity == 0 || count == 0 { return (0, 0); }
+    let last = (count - 1) / capacity;
+    let start = if page < last { page * capacity } else { last * capacity };
+    (start, clip_end(start, capacity, count))
+}
+
+/// Spread remainders between grid tiles, CPU columns and core groups.
+/// For spaced tiles include one trailing gap and trim each right edge.
+#[total]
+pub fn boundary(index: usize, parts: usize, size: usize) -> usize
+    ensures {
+        (result ≤ size)
+        × (((parts ≡ 0) × (result ≡ 0))
+          ⊎ ((index < parts) × (result ≡ index * size / parts))
+          ⊎ ((0 < parts) × (parts ≤ index) × (result ≡ size)))
+    }
+{
+    if parts == 0 { return 0; }
+    if index >= parts { return size; }
+    (index as u128 * size as u128 / parts as u128) as usize
+}
+
+/// In zoom view prefer a vertical separator on wide terminals. Return the
+/// orientation, first pane size and second pane size. Never drop a spare row.
+#[total]
+pub fn pane_split(width: usize, height: usize) -> Option<(bool, usize, usize)>
+    ensures {
+        elim result [
+            Some split ↦ ((split.0 ≡ true) × (132 ≤ width) × (8 ≤ height)
+                × (split.1 ≡ (width - 1) / 2) × (split.1 + 1 + split.2 ≡ width)
+                × (65 ≤ split.1) × (split.1 ≤ split.2))
+              ⊎ ((split.0 ≡ false) × (width < 132) × (10 ≤ height)
+                × (split.1 ≡ height / 2) × (split.1 + split.2 ≡ height)
+                × (5 ≤ split.1) × (split.1 ≤ split.2))
+          | None ↦ (height < 10) × ((width < 132) ⊎ (height < 8))
+        ]
+    }
+{
+    if width >= 132 && height >= 8 {
+        let w = (width - 1) / 2;
+        Some((true, w, width - w - 1))
+    } else if height >= 10 {
+        let h = height / 2;
+        Some((false, h, height - h))
+    } else {
+        None
+    }
+}
+
+/// Leave room on both sides of a host for the frame and horizontal padding.
+#[total]
+pub fn plot_width(width: usize) -> usize
+    ensures {
+        (result ≤ width)
+        × (((width < 47) × (result ≡ width - 4))
+          ⊎ ((47 ≤ width) × (result + 6 ≡ width)))
+    }
+{
+    if width >= 47 { width - 6 } else { width.saturating_sub(4) }
+}
+
+/// Reserve both metric labels, the core table and any spacing. Of the
+/// remaining lines the memory plot gets the nearest third and CPU the rest.
+#[total]
+pub fn plot_heights(inside: usize, table: usize, spacing: usize) -> (usize, usize)
+    ensures {
+        ((inside < 2 + table + spacing) × (result ≡ (0, 0)))
+        ⊎ ((result.0 + result.1 + 2 + table + spacing ≡ inside)
+          × (result.1 ≡ (inside - 2 - table - spacing + 1) / 3)
+          × (result.1 ≤ result.0))
+    }
+{
+    if inside < 2 || table > inside - 2 || spacing > inside - 2 - table { return (0, 0); }
+    let spaces = inside - 2 - table - spacing;
+    let mem = (spaces + 1) / 3;
+    (spaces - mem, mem)
+}
+
+/// Preserve both ends of a long host name around a single ellipsis.
+#[total]
+pub fn compact_name(length: usize, room: usize) -> Option<(usize, usize)>
+    ensures {
+        elim result [
+            Some edges ↦ (7 ≤ room) × (room < length)
+                × (edges.0 < edges.1) × (edges.1 < length)
+                × (edges.0 + 1 + (length - edges.1) ≡ room)
+                × (length - edges.1 ≡ (room - 1) / 2)
+          | None ↦ (room < 7) ⊎ (length ≤ room)
+        ]
+    }
+{
+    if room < 7 || length <= room { return None; }
+    let suffix = (room - 1) / 2;
+    Some((room - 1 - suffix, length - suffix))
+}
+
+/// Horizontal movement wraps, including on a grid with only one host.
+#[total]
+pub fn cycle(index: usize, count: usize, forward: bool) -> usize
+    ensures {
+        (((count ≤ index) × (result ≡ 0))
+         ⊎ ((index < count) × (result < count)
+            × (((forward ≡ true) × (result ≡ (index + 1) % count))
+             ⊎ ((forward ≡ false) × (result ≡ (index + count - 1) % count)))))
+    }
+{
+    if index >= count { return 0; }
+    if forward {
+        if index + 1 == count { 0 } else { index + 1 }
+    } else if index == 0 { count - 1 } else { index - 1 }
+}
+
+/// Vertical movement stops at the first or last item.
+#[total]
+pub fn move_row(index: usize, count: usize, columns: usize, down: bool) -> usize
+    ensures {
+        ((count ≤ index) × (result ≡ 0))
+        ⊎ ((index < count) × (result < count)
+           × (((down ≡ true) × (result ≤ index + columns)
+                × ((result ≡ index + columns) ⊎ (result + 1 ≡ count)))
+            ⊎ ((down ≡ false) × (result ≡ index - columns))))
+    }
+{
+    if index >= count { return 0; }
+    if down { clip_end(index, columns, count - 1) }
+    else { index.saturating_sub(columns) }
+}
+
+/// Return the start of the adjacent page. Keep the current selection
+/// when advancing past a partial final page.
+#[total]
+pub fn adjacent_page(first: usize, capacity: usize, count: usize, forward: bool) -> Option<usize>
+    ensures {
+        elim result [
+            Some index ↦ (index < count) × (0 < capacity) × (first < count)
+                × (((forward ≡ true) × (index ≡ first + capacity))
+                  ⊎ ((forward ≡ false) × (index + capacity ≡ first)))
+          | None ↦ (capacity ≡ 0) ⊎ (count ≤ first)
+             ⊎ ((forward ≡ true) × (count ≤ first + capacity))
+             ⊎ ((forward ≡ false) × (first < capacity))
+        ]
+    }
+{
+    if first >= count || capacity == 0 { return None; }
+    if forward {
+        if capacity >= count - first { None } else { Some(first + capacity) }
+    } else if capacity > first { None } else { Some(first - capacity) }
+}
+
+/// A second press on the same host may move one cell along either axis.
+/// Use mathematical bounds so clicks on screen edges behave identically.
+#[total]
+pub fn nearby(x: usize, y: usize, last_x: usize, last_y: usize, now: u64, last_at: u64) -> bool
+    ensures {
+        ((result ≡ true) × (now ≤ last_at + 400)
+          × (x ≤ last_x + 1) × (last_x ≤ x + 1) × (y ≤ last_y + 1) × (last_y ≤ y + 1))
+        ⊎ ((result ≡ false) × ((last_at + 400 < now)
+          ⊎ (last_x + 1 < x) ⊎ (x + 1 < last_x) ⊎ (last_y + 1 < y) ⊎ (y + 1 < last_y)))
+    }
+{
+    now.saturating_sub(last_at) <= 400 && x.abs_diff(last_x) <= 1 && y.abs_diff(last_y) <= 1
+}
+
+/// Sample time for an evenly spaced column. The final column is exactly
+/// the last observation, including when time spans the full u64 range.
+#[total]
+pub fn sample_at(start: u64, end: u64, x: usize, width: usize) -> u64
+    ensures {
+        ((end ≤ start) × (result ≡ start))
+        ⊎ ((start < end) × (start ≤ result) × (result ≤ end)
+          × (((width ≤ 1) × (result ≡ start))
+           ⊎ ((1 < width) × (width ≤ x + 1) × (result ≡ end))
+           ⊎ ((1 < width) × (x + 1 < width)
+               × (result ≡ start + (end - start) * x / (width - 1)))))
+    }
+{
+    if width <= 1 || end <= start { return start; }
+    if x >= width - 1 { return end; }
+    start + ((end - start) as u128 * x as u128 / (width - 1) as u128) as u64
+}
+
+/// Interpolate observed values with nearest rounding. Prefer the newer
+/// observation when timestamps coincide and clamp beyond the interval.
+#[total]
+pub fn interpolate(left: u16, right: u16, elapsed: u64, duration: u64) -> u16
+    ensures {
+        (((left ≤ result) × (result ≤ right)) ⊎ ((right ≤ result) × (result ≤ left)))
+        × (((duration ≤ elapsed) × (result ≡ right))
+          ⊎ ((elapsed < duration)
+            × (((left ≤ right) × (result ≡ left + ((right - left) * elapsed + duration / 2) / duration))
+             ⊎ ((right < left) × (result ≡ right + ((left - right) * (duration - elapsed) + duration / 2) / duration)))))
+    }
+{
+    if elapsed >= duration { return right; }
+    let (low, range, weight) = if left <= right {
+        (left, right - left, elapsed)
+    } else {
+        (right, left - right, duration - elapsed)
+    };
+    let n = range as u128 * weight as u128 + (duration / 2) as u128;
+    low + (n / duration as u128) as u16
+}
+
+/// Scale a tenths-of-percent measurement to the nearest dot or half-cell.
+#[total]
+pub fn scale(value: u16, extent: usize) -> usize
+    ensures {
+        (result ≤ extent)
+        × (((value ≤ 1000) × (result ≡ (value * extent + 500) / 1000))
+          ⊎ ((1000 ≤ value) × (result ≡ extent)))
+    }
+{
+    if value >= 1000 { return extent; }
+    ((value as u128 * extent as u128 + 500) / 1000) as usize
+}
+
+/// Nearest half-way dot between adjacent columns, rounded up.
+#[total]
+pub fn midpoint(a: usize, b: usize) -> usize
+    ensures {
+        (result ≡ (a + b + 1) / 2)
+        × (((a ≤ result) × (result ≤ b)) ⊎ ((b ≤ result) × (result ≤ a)))
+    }
+{
+    (a as u128 + b as u128).div_ceil(2) as usize
+}
+
+/// Braille uses a separate pair of bits for the lowest dots. Measure height
+/// from the bottom of the plot, four dots to a row.
+#[total]
+pub fn braille_dot(height: usize, right: bool) -> u32
+    ensures {
+        (0 < result) × (result ≤ 128)
+        × (elim right [
+            true ↦ ((height % 4 ≡ 0) × (result ≡ 128))
+                ⊎ ((height % 4 ≡ 1) × (result ≡ 32))
+                ⊎ ((height % 4 ≡ 2) × (result ≡ 16))
+                ⊎ ((height % 4 ≡ 3) × (result ≡ 8))
+          | false ↦ ((height % 4 ≡ 0) × (result ≡ 64))
+                ⊎ ((height % 4 ≡ 1) × (result ≡ 4))
+                ⊎ ((height % 4 ≡ 2) × (result ≡ 2))
+                ⊎ ((height % 4 ≡ 3) × (result ≡ 1))
+        ])
+    }
+{
+    if right { [128, 32, 16, 8][height % 4] }
+    else { [64, 4, 2, 1][height % 4] }
+}
+
+/// Connect adjacent dots. Draw the destination. The origin belongs
+/// to the preceding column. With color, fill every dot below the line.
+#[total]
+pub fn lit(height: usize, origin: usize, end: usize, fill: bool) -> bool
+    ensures {
+        elim result [
+            true ↦ (height ≡ end) ⊎ ((height < end) × ((origin < height) ⊎ (fill ≡ true)))
+                ⊎ ((end < height) × (height < origin))
+          | false ↦ ((end < height) × (origin ≤ height))
+                ⊎ ((height < end) × (height ≤ origin) × (fill ≡ false))
+        ]
+    }
+{
+    if height < end { fill || origin < height }
+    else { height == end || height < origin }
+}
+
+/// Fractional bars have eight levels. At full scale use the last glyph.
+#[total]
+pub fn bar_index(value: u16) -> usize
+    ensures {
+        (result < 8) × (((value < 1000) × (result ≡ value * 8 / 1000))
+          ⊎ ((1000 ≤ value) × (result ≡ 7)))
+    }
+{
+    if value >= 1000 { 7 } else { value as usize * 8 / 1000 }
+}
+
+/// Four palette stops make three intervals. Return the lower stop and
+/// the weight of the next, including exactly 100% at the bright endpoint.
+#[total]
+pub fn palette(depth: u16) -> (usize, u32)
+    ensures {
+        (result.0 + 1 < 4) × (result.1 ≤ 1000)
+        × (result.0 * 1000 + result.1 ≡ (1000 - depth) * 3)
+        × (((depth ≡ 0) × (result ≡ (2, 1000))) ⊎ ((0 < depth) × (result.1 < 1000)))
+    }
+{
+    if depth >= 1000 { return (0, 0); }
+    if depth == 0 { return (2, 1000); }
+    let position = (1000 - depth as u32) * 3;
+    ((position / 1000) as usize, position % 1000)
+}
+
+/// Blend the low byte of two colors with nearest rounding.
+#[total]
+pub fn channel(a: u32, b: u32, weight: u32) -> u32
+    ensures {
+        (result ≤ 255)
+        × (((1000 ≤ weight) × (result ≡ b % 256))
+          ⊎ ((weight < 1000)
+             × (result ≡ ((a % 256) * (1000 - weight) + (b % 256) * weight + 500) / 1000)))
+    }
+{
+    if weight >= 1000 { return b % 256; }
+    ((a % 256) * (1000 - weight) + (b % 256) * weight + 500) / 1000
+}
+
+/// Process meters keep even the smallest positive usage visible and
+/// never run past the available cells if the leader changes.
+#[total]
+pub fn meter_fill(value: u64, top: u64, width: usize) -> usize
+    ensures {
+        (result ≤ width)
+        × ((((value ≡ 0) ⊎ (width ≡ 0)) × (result ≡ 0))
+         ⊎ ((0 < value) × (0 < result) × (((top ≤ value) × (result ≡ width))
+            ⊎ ((value < top) × (((result ≡ 1) × (value * width + top / 2 < top))
+              ⊎ (result ≡ (value * width + top / 2) / top))))))
+    }
+{
+    if value == 0 || width == 0 { return 0; }
+    if value >= top { return width; }
+    let filled = ((value as u128 * width as u128 + (top / 2) as u128) / top as u128) as usize;
+    if filled == 0 { 1 } else { filled }
+}
+
+/// Average CPU tenths, weighted by logical CPU count (or equally across
+/// history samples). Empty observations have no contribution.
+#[total]
+pub fn average(sum: u64, count: u64) -> u16
+    ensures {
+        (result ≤ 1000)
+        × (((count ≡ 0) × (result ≡ 0))
+          ⊎ ((0 < count)
+            × (((1000 * count ≤ sum) × (result ≡ 1000))
+              ⊎ ((sum < 1000 * count) × (result ≡ (sum + count / 2) / count)))))
+    }
+{
+    if count == 0 { return 0; }
+    if sum as u128 >= 1000 * count as u128 { return 1000; }
+    ((sum as u128 + (count / 2) as u128) / count as u128) as u16
+}
+
+/// Fleet memory uses the ratio of aggregate used memory to aggregate capacity.
+#[total]
+pub fn memory_share(used: u64, total: u64) -> u16
+    ensures {
+        (result ≤ 1000)
+        × (((total ≡ 0) × (result ≡ 0))
+          ⊎ ((0 < total)
+            × (((total ≤ used) × (result ≡ 1000))
+              ⊎ ((used < total) × (result ≡ (used * 1000 + total / 2) / total)))))
+    }
+{
+    if total == 0 { return 0; }
+    if used >= total { return 1000; }
+    ((used as u128 * 1000 + (total / 2) as u128) / total as u128) as u16
+}
+
+/// Delay before retry, in whole seconds rounded up.
+#[total]
+pub fn retry_seconds(retry_at: u64, now: u64) -> u64
+    ensures {
+        ((retry_at ≤ now) × (result ≡ 0))
+        ⊎ ((now < retry_at) × (0 < result)
+            × (now + (result - 1) * 1000 < retry_at)
+            × (retry_at ≤ now + result * 1000))
+    }
+{
+    if retry_at <= now { 0 } else { 1 + (retry_at - now - 1) / 1000 }
+}
+
+/// Inclusive time span from the oldest plotted point to now. Use nearest
+/// seconds for the plotted series and whole seconds for the stale interval.
+#[total]
+pub fn timeline_seconds(first: u64, last: u64, delay: u64) -> u64
+    ensures {
+        (result ≡ (last - first + 500) / 1000 + delay)
+        ⊎ ((result ≡ 18446744073709551615)
+          × (18446744073709551615 < (last - first + 500) / 1000 + delay))
+    }
+{
+    let seconds = (last.saturating_sub(first) as u128 + 500) / 1000;
+    delay.saturating_add(seconds as u64)
+}

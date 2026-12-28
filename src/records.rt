@@ -2,8 +2,7 @@
 //! console can compare process samples from any supported machine.
 use std::fmt::Write;
 
-pub const CORE_LIMIT: usize = 128;
-pub const ROW_LIMIT: usize = 16_384;
+pub use crate::proc_rules::{CORE_LIMIT, ROW_LIMIT};
 const FORMAT_ERROR: &str = "Cannot format sampler record";
 
 pub fn host(
@@ -15,11 +14,9 @@ pub fn host(
 ) -> Result<(), &'static str> {
     let (total, idle) = aggregate;
     let (memory, available) = memory_kib;
-    if cpus == 0 || cpus > 1_048_576 || cores.len() < cpus.min(CORE_LIMIT) {
-        return Err("Invalid CPU count");
-    }
+    let n = crate::proc_rules::core_count(cpus, cores.len()).ok_or("Invalid CPU count")?;
     write!(out, "TT1 {total} {idle} {memory} {available} {cpus}").map_err(|_| FORMAT_ERROR)?;
-    for &(ticks, inactive) in cores.iter().take(cpus.min(CORE_LIMIT)) {
+    for &(ticks, inactive) in cores.iter().take(n) {
         write!(out, " {ticks} {inactive}").map_err(|_| FORMAT_ERROR)?;
     }
     out.push('\n');
@@ -44,8 +41,8 @@ impl Row<'_> {
     pub fn append(&self, out: &mut String, pid: u32) -> Result<(), &'static str> {
         write!(out, "TPR {pid} {} {} {} {} {} ", self.start, self.ticks, self.rss, self.threads, self.state)
             .map_err(|_| FORMAT_ERROR)?;
-        for &byte in self.name.iter().take(64) {
-            out.push(if byte.is_ascii_graphic() { byte as char } else { '_' });
+        for &byte in self.name.iter().take(crate::proc_rules::NAME_LIMIT) {
+            out.push(crate::proc_rules::clean_name_byte(byte) as char);
         }
         if self.name.is_empty() { out.push('_'); }
         out.push('\n');

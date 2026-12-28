@@ -12,13 +12,16 @@ crates=()
 for crate in core os access global alloc heap std; do
     crates+=("$crate=$project/build/std/$crate.rti")
 done
-for module in host_stats cpu linux_cpu metrics process rates records delta counters macos windows win_input; do
+for module in controls display_math proc_rules sampling schedule wire host_stats cpu linux_cpu metrics process rates records delta counters macos windows win_input; do
     ln -s "$project/src/$module.rt" "$scratch/$module.rt"
 done
 # Compile both non-Linux samplers as plain Rattle, substituting only their
 # operating-system bindings. Native runs exercise the real bindings too.
 for api in macos_api windows_api win_console_api; do
     ln -s "$project/tests/fixtures/$api.rt" "$scratch/$api.rt"
+done
+for module in proc_rules sampling display_math protocol; do
+    ln -s "$project/tests/fixtures/$module.rt" "$scratch/${module}_checks.rt"
 done
 ln -s "$project/tests/fixtures/win_input.rt" "$scratch/win_input_checks.rt"
 ln -s "$project/tests/delta_checks.rt" "$scratch/delta_checks.rt"

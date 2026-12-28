@@ -1,0 +1,262 @@
+//! Operations on untrusted sampler and terminal fields. Values above the
+//! protocol ceiling are rejected before narrowing to a machine-sized type.
+#[total]
+pub fn decimal(bytes: &[u8]) -> Option<u64>
+    ensures {
+        (result ≡ specs.number bytes.now) ×
+        (elim result [ Some n ↦ n ≤ 9007199254740991 | None ↦ ⊤ ])
+    }
+{
+    if bytes.is_empty() { return None; }
+    let mut value = 0u64;
+    for &byte in bytes {
+        if !(48..=57).contains(&byte) { return None; }
+        value = value * 10 + (byte - 48) as u64;
+        if value > 9_007_199_254_740_991 { return None; }
+    }
+    Some(value)
+}
+
+#[total]
+pub fn counter(bytes: &[u8]) -> Option<u64>
+    ensures {
+        (result ≡ specs.counter bytes.now) ×
+        (elim result [ Some n ↦ n ≤ 9007199254740991 | None ↦ ⊤ ])
+    }
+{
+    if bytes.len() > 16 { None } else { decimal(bytes) }
+}
+
+// Each word displayed from a remote record must be printable, single-cell ASCII.
+#[total]
+pub fn printable(bytes: &[u8]) -> bool
+    ensures {
+        result ≡ specs.graphic bytes.now
+    }
+{
+    for &c in bytes {
+        if !(33..=126).contains(&c) { return false; }
+    }
+    true
+}
+
+#[total]
+fn ordinary(b: u8) -> bool
+    ensures {
+        result ≡ specs.ordinary b
+    }
+{
+    b.is_ascii_alphanumeric()
+        || matches!(b, b'.' | b'_' | b'-' | b'+' | b':' | b'%' | b'[' | b']')
+}
+
+// One nonempty host, optionally preceded by a nonempty user. Neither
+// component may start with a dash, including after an explicit "--".
+#[total]
+pub fn destination(bytes: &[u8]) -> bool
+    ensures {
+        result ≡ specs.destination bytes.now
+    }
+{
+    if bytes.len() > 255 { return false; }
+    let mut start = true;
+    let mut user = false;
+    for &b in bytes {
+        if b == b'@' {
+            if start || user { return false; }
+            start = true;
+            user = true;
+        } else {
+            if start && b == b'-' { return false; }
+            if !ordinary(b) { return false; }
+            start = false;
+        }
+    }
+    !start
+}
+
+// A parsed idle counter cannot exceed all ticks for the same CPU.
+#[total]
+pub fn ticks(total: u64, idle: u64) -> Option<(u64, u64)>
+    ensures {
+        elim result [
+            Some pair ↦ (pair.0 ≡ total) × (pair.1 ≡ idle) × (idle ≤ total)
+          | None ↦ total < idle
+        ]
+    }
+{
+    if idle > total { None } else { Some((total, idle)) }
+}
+
+// Validate in u64 before converting on 32-bit machines.
+#[total]
+pub fn cpus(count: u64) -> Option<usize>
+    ensures {
+        elim result [
+            Some n ↦ (n ≡ count) × (0 < n) × (n ≤ 1048576)
+          | None ↦ (count ≡ 0) ⊎ (1048576 < count)
+        ]
+    }
+{
+    if count == 0 || count > 1_048_576 { None } else { Some(count as usize) }
+}
+
+// Include the separator when a model name already contains a word.
+#[total]
+pub fn fits_word(used: usize, word: usize, limit: usize) -> bool
+    ensures {
+        ((used ≡ 0) × elim result [ true ↦ word ≤ limit | false ↦ limit < word ])
+        ⊎ ((0 < used) × elim result [ true ↦ used + word < limit | false ↦ limit ≤ used + word ])
+    }
+{
+    if used == 0 { word <= limit } else { used < limit && word < limit - used }
+}
+
+// SSH diagnostics may contain line breaks but never terminal commands.
+#[total]
+pub fn diagnostic(byte: u8) -> bool
+    ensures {
+        elim result [
+            true ↦ (byte ≡ 10) ⊎ ((32 ≤ byte) × (byte ≤ 126))
+          | false ↦ (byte ≢ 10) × ((byte < 32) ⊎ (126 < byte))
+        ]
+    }
+{
+    byte == 10 || (32..=126).contains(&byte)
+}
+
+// Tenths of a display unit, with rounding in a wide intermediate. The
+// nonzero units used by the dashboard are powers of 1024.
+#[total]
+pub fn tenths(kib: u64, unit: u64) -> u64
+    ensures {
+        ((unit ≡ 0) × (result ≡ 0)) ⊎
+        ((0 < unit) × ((result ≡ (kib * 10 + unit / 2) / unit)
+         ⊎ ((result ≡ 18446744073709551615) × (18446744073709551615 < (kib * 10 + unit / 2) / unit))))
+    }
+{
+    if unit == 0 { return 0; }
+    let value = (kib as u128 * 10 + unit as u128 / 2) / unit as u128;
+    if value > u64::MAX as u128 { u64::MAX } else { value as u64 }
+}
+
+// Bound the sum of both output streams. Reject before adding so even
+// adversarial lengths cannot wrap the running total.
+#[total]
+pub fn traffic(prior: usize, read: usize, details: bool) -> Option<usize>
+    ensures {
+        elim result [
+            Some n ↦ (n ≡ prior + read) ×
+                (elim details [ true ↦ n ≤ 6291456 | false ↦ n ≤ 65536 ])
+          | None ↦ elim details [ true ↦ 6291456 < prior + read | false ↦ 65536 < prior + read ]
+        ]
+    }
+{
+    let limit = if details { 6 * 1024 * 1024 } else { 65536 };
+    if prior > limit || read > limit - prior { None } else { Some(prior + read) }
+}
+
+// Copy exactly the next available part of a worker's output. Bytes beyond
+// the number reported to the dashboard must be left alone.
+#[total]
+pub fn transfer(src: &[u8], offset: usize, dst: &mut [u8]) -> Option<(usize, usize)>
+    ensures {
+        elim result [
+            None ↦ (length src.now < offset) × (dst.new ≡ dst.old)
+          | Some pair ↦ (pair.0 ≤ length dst.old) × (pair.0 ≤ 2147483647)
+              × (pair.1 ≡ offset + pair.0) × (pair.1 ≤ length src.now)
+              × ((pair.1 ≡ length src.now) ⊎ (pair.0 ≡ length dst.old) ⊎ (pair.0 ≡ 2147483647))
+              × (dst.new ≡ take pair.0 (drop offset src.now) ++ drop pair.0 dst.old)
+        ]
+    }
+{
+    if offset > src.len() { return None; }
+    let rest = &src[offset..];
+    let size = rest.len().min(dst.len()).min(2_147_483_647);
+    dst[..size].copy_from_slice(&rest[..size]);
+    Some((size, offset + size))
+}
+
+// Process creation accepts only the command names chosen by the local
+// launcher. A remote hostname can never select an executable here.
+#[total]
+pub fn external(program: &[u8]) -> bool
+    ensures {
+        elim result [
+            true ↦ (program.now ≡ [ 115, 115, 104 ]) ⊎ (program.now ≡ [ 115, 104 ])
+          | false ↦ (program.now ≢ [ 115, 115, 104 ]) × (program.now ≢ [ 115, 104 ])
+        ]
+    }
+{
+    program == b"ssh" || program == b"sh"
+}
+
+#[derive(Drop, Copy, Clone)]
+pub enum Reply { Native, Shell, Host, Processes, Ignore }
+
+// Login banners are only relevant before the first host sample. A TP
+// record without a pending process request must not populate the table.
+#[total]
+pub fn reply(line: &[u8], initial: bool, pending: bool) -> Reply
+    ensures {
+        elim result [
+            types.Reply.Native ↦ (initial ≡ true) ×
+                (line.now ≡ [ 82, 70, 49, 32, 110, 97, 116, 105, 118, 101 ])
+          | types.Reply.Shell ↦ (initial ≡ true) ×
+                (line.now ≡ [ 82, 70, 49, 32, 115, 104, 101, 108, 108 ])
+          | types.Reply.Host ↦ take 4 line.now ≡ [ 84, 84, 49, 32 ]
+          | types.Reply.Processes ↦ (pending ≡ true) × (take 2 line.now ≡ [ 84, 80 ])
+          | types.Reply.Ignore ↦ (take 4 line.now ≢ [ 84, 84, 49, 32 ])
+                × ((pending ≡ false) ⊎ (take 2 line.now ≢ [ 84, 80 ]))
+                × ((initial ≡ false) ⊎ ((line.now ≢ [ 82, 70, 49, 32, 110, 97, 116, 105, 118, 101 ])
+                    × (line.now ≢ [ 82, 70, 49, 32, 115, 104, 101, 108, 108 ])))
+        ]
+    }
+{
+    if initial && line == b"RF1 native" { return Reply::Native; }
+    if initial && line == b"RF1 shell" { return Reply::Shell; }
+    if line.starts_with(b"TT1 ") { return Reply::Host; }
+    if pending && line.starts_with(b"TP") { return Reply::Processes; }
+    Reply::Ignore
+}
+
+#[derive(Drop)]
+pub struct Header {
+    pub total: u64,
+    pub idle: u64,
+    pub memory: u64,
+    pub available: u64,
+    pub count: usize,
+}
+
+// Decode the six required fields of a TT1 host header. The specification
+// relates every accepted value directly to the decimal model of its bytes.
+#[total]
+pub fn header(tag: &[u8], total: &[u8], idle: &[u8], memory: &[u8],
+              available: &[u8], count: &[u8]) -> Option<Header>
+    ensures {
+        elim result [
+            Some h ↦ (tag.now ≡ [ 84, 84, 49 ])
+                × (specs.counter total.now ≡ Some h.total) × (specs.counter idle.now ≡ Some h.idle)
+                × (specs.counter memory.now ≡ Some h.memory) × (specs.counter available.now ≡ Some h.available)
+                × (specs.counter count.now ≡ Some h.count)
+                × (h.idle ≤ h.total) × (0 < h.memory) × (h.available ≤ h.memory)
+                × (0 < h.count) × (h.count ≤ 1048576)
+          | None ↦ (tag.now ≢ [ 84, 84, 49 ]) ⊎ (specs.counter total.now ≡ None)
+                ⊎ (specs.counter idle.now ≡ None) ⊎ (specs.counter memory.now ≡ None)
+                ⊎ (specs.counter available.now ≡ None) ⊎ (specs.counter count.now ≡ None)
+                ⊎ (specs.counter memory.now ≡ Some 0) ⊎ (specs.counter count.now ≡ Some 0)
+                ⊎ ((n : ℕ) × (specs.counter count.now ≡ Some n) × (1048576 < n))
+                ⊎ ((a b : ℕ) × (specs.counter total.now ≡ Some a) × (specs.counter idle.now ≡ Some b) × (a < b))
+                ⊎ ((a b : ℕ) × (specs.counter memory.now ≡ Some a) × (specs.counter available.now ≡ Some b) × (a < b))
+        ]
+    }
+{
+    if tag != b"TT1" { return None; }
+    let (total, idle) = ticks(counter(total)?, counter(idle)?)?;
+    let memory = counter(memory)?;
+    let available = counter(available)?;
+    if memory == 0 || available > memory { return None; }
+    let count = cpus(counter(count)?)?;
+    Some(Header { total, idle, memory, available, count })
+}

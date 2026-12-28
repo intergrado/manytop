@@ -1,0 +1,119 @@
+//! Polling policy in milliseconds. Use a saturating deadline rather than
+//! wrapping a very late timer to a point in the past.
+pub const CONNECT_MS: u64 = 8000;
+
+#[total]
+pub fn deadline(now: u64, delay: u64) -> u64
+    ensures {
+        (now ≤ result) × ((result ≡ now + delay)
+          ⊎ ((result ≡ 18446744073709551615) × (18446744073709551615 < now + delay)))
+    }
+{
+    now.saturating_add(delay)
+}
+
+#[total]
+pub fn milliseconds(seconds: u64) -> u64
+    ensures {
+        (1000 ≤ result) × (result ≤ 60000) × (
+            ((seconds ≡ 0) × (result ≡ 1000))
+          ⊎ ((0 < seconds) × (seconds ≤ 60) × (result ≡ seconds * 1000))
+          ⊎ ((60 < seconds) × (result ≡ 60000)))
+    }
+{
+    if seconds < 1 { 1000 } else if seconds > 60 { 60000 } else { seconds * 1000 }
+}
+
+// Both the mouse and keyboard apply this transition.
+#[total]
+pub fn adjust(old: u64, increase: bool) -> u64
+    ensures {
+        (1 ≤ result) × (result ≤ 60) × elim increase [
+            true ↦ ((old < 60) × (result ≡ old + 1)) ⊎ ((60 ≤ old) × (result ≡ 60))
+          | false ↦ ((old ≤ 1) × (result ≡ 1)) ⊎ ((1 < old) × (old ≤ 60) × (result + 1 ≡ old))
+            ⊎ ((60 < old) × (result ≡ 60))
+        ]
+    }
+{
+    if old > 60 { return 60; }
+    if increase {
+        if old == 60 { 60 } else { old + 1 }
+    } else if old < 2 { 1 } else { old - 1 }
+}
+
+#[total]
+pub fn backoff(seconds: u64) -> u64
+    ensures {
+        (2 ≤ result) × (result ≤ 30) × (
+            ((seconds ≡ 0) × (result ≡ 2))
+          ⊎ ((0 < seconds) × (seconds < 15) × (result ≡ seconds * 2))
+          ⊎ ((15 ≤ seconds) × (result ≡ 30)))
+    }
+{
+    if seconds == 0 { 2 } else if seconds >= 15 { 30 } else { seconds * 2 }
+}
+
+/// Pending requests time out independently of the refresh interval. Take
+/// the first two process readings one second apart to prime the CPU column.
+#[total]
+pub fn detail_due(last: u64, pending: bool, first_pair: bool, interval: u64) -> u64
+    ensures {
+        (last ≤ result) × elim pending [
+            true ↦ (result ≡ last + 8000) ⊎ ((result ≡ 18446744073709551615) × (18446744073709551615 < last + 8000))
+          | false ↦ ((last ≡ 0) × (result ≡ 0)) ⊎ ((0 < last) × elim first_pair [
+                true ↦ (result ≡ last + 1000) ⊎ ((result ≡ 18446744073709551615) × (18446744073709551615 < last + 1000))
+              | false ↦ (result ≡ last + interval) ⊎ ((result ≡ 18446744073709551615) × (18446744073709551615 < last + interval))
+            ])
+        ]
+    }
+{
+    if pending { return deadline(last, CONNECT_MS); }
+    if last == 0 { return 0; }
+    deadline(last, if first_pair { 1000 } else { interval })
+}
+
+#[total]
+pub fn next_due(running: bool, retry: u64, host: u64, detail: u64) -> u64
+    ensures {
+        elim running [
+            false ↦ result ≡ retry
+          | true ↦ (result ≤ host) × (result ≤ detail) × ((result ≡ host) ⊎ (result ≡ detail))
+        ]
+    }
+{
+    if !running { retry } else { host.min(detail) }
+}
+
+// A native peer accepts deltas only after a baseline has been received.
+#[total]
+pub fn process_request(native: bool, baseline_needed: bool) -> u8
+    ensures {
+        ((result ≡ 100) × (native ≡ true) × (baseline_needed ≡ false))
+          ⊎ ((result ≡ 112) × ((native ≡ false) ⊎ (baseline_needed ≡ true)))
+    }
+{
+    if native && !baseline_needed { b'd' } else { b'p' }
+}
+
+#[total]
+pub fn late(now: u64, sampled: u64, interval: u64) -> bool
+    ensures {
+        elim result [
+            true ↦ sampled + interval * 1500 + 500 < now
+          | false ↦ now ≤ sampled + interval * 1500 + 500
+        ]
+    }
+{
+    now as u128 > sampled as u128 + interval as u128 * 1500 + 500
+}
+
+#[total]
+pub fn wait_ms(next: u64, now: u64) -> u32
+    ensures {
+        (result ≤ 150) × (((next ≤ now) × (result ≡ 0))
+            ⊎ ((now < next) × (next ≤ now + 150) × (result + now ≡ next))
+            ⊎ ((now + 150 < next) × (result ≡ 150)))
+    }
+{
+    next.saturating_sub(now).min(150) as u32
+}

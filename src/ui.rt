@@ -1,5 +1,6 @@
 use crate::canvas::*;
 use crate::cli::Options;
+use crate::display_math::{average, memory_share, plot_width};
 use crate::layout::{Grid, Rect};
 use crate::metrics::{Panel, State, percent};
 use crate::tile;
@@ -32,19 +33,20 @@ fn totals(panels: &[Panel], now: u64, options: &Options) -> (usize, u16, u16) {
     // Match the share of all live logical CPUs and all live RAM in use.
     let mut online = 0;
     let (mut busy, mut cpus) = (0u64, 0u64);
-    let (mut used, mut total) = (0u128, 0u128);
+    // Up to 64 hosts with 53-bit counters fit in a u64 before scaling.
+    let (mut used, mut total) = (0u64, 0u64);
     for p in panels {
         if p.state != State::Live || (!options.snapshot && p.late(now, options.interval)) { continue; }
         if let Some(s) = &p.stats {
             online += 1;
             busy += s.cpu.unwrap_or(0) as u64 * s.cpus as u64;
             cpus += s.cpus as u64;
-            used += s.used_kib as u128;
-            total += s.total_kib as u128;
+            used += s.used_kib;
+            total += s.total_kib;
         }
     }
-    let cpu = ((busy + cpus / 2) / cpus.max(1)) as u16;
-    let mem = ((used * 1000 + total / 2) / total.max(1)) as u16;
+    let cpu = average(busy, cpus);
+    let mem = memory_share(used, total);
     (online, cpu, mem)
 }
 
@@ -205,7 +207,7 @@ pub fn render(grid: Grid, panels: &[Panel], options: &Options, view: &View, now:
     header(&mut c, panels, options, view, now, clock);
     // Keep the same number of samples in every plot even when tiles
     // differ in width, including a wider partial last row.
-    let window = (0..grid.visible).map(|i| tile::plot_width(grid.tile(i))).min().unwrap_or(1);
+    let window = (0..grid.visible).map(|i| plot_width(grid.tile(i).w)).min().unwrap_or(1);
     for i in 0..grid.visible {
         let index = grid.first + i;
         let detail = grid.zoom || panels.len() == 1;
@@ -214,7 +216,7 @@ pub fn render(grid: Grid, panels: &[Panel], options: &Options, view: &View, now:
         let r = grid.tile(i);
         let (card, processes) = if view.zoom { crate::table::split(r) } else { (r, None) };
         tile::draw(&mut c, card, index, panel,
-            index == view.selected, detail, now, late, window.min(tile::plot_width(card)));
+            index == view.selected, detail, now, late, window.min(plot_width(card.w)));
         if let Some(area) = processes {
             crate::table::draw(&mut c, area, &panel.processes, view.process_page, view.frozen);
         }

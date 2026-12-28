@@ -10,6 +10,10 @@ mod process_stats;
 mod linux_cpu;
 use crate::linux_cpu as platform;
 mod rates;
+mod controls;
+mod proc_rules;
+mod sampling;
+mod wire;
 mod records;
 mod stdio;
 

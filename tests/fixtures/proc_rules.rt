@@ -1,0 +1,129 @@
+//! Exercise the proved rules at the wire boundaries and through the reader.
+use crate::proc_rules::{self as rules, Count, Run, ROW_LIMIT};
+use crate::process::{List, Reader};
+use crate::rates::MAX_COUNTER;
+
+fn usage() {
+    let old = Count { pid: 3, start: 5, ticks: 0 };
+    let mut next = Count { pid: 3, start: 5, ticks: 1 };
+    // Half a tenth rounds up. More than one CPU is a valid result.
+    assert_eq!(rules::usage(old, next, 10, 2010, 100, 100), Some(1));
+    assert_eq!(rules::usage(old, next, 10, 2011, 100, 100), Some(0));
+    assert_eq!(rules::usage(old, next, 0, 1, 10, 10), Some(10_000));
+    assert!(rules::usage(next, old, 0, 1, 10, 10).is_none());
+    assert!(rules::usage(old, next, 1, 1, 10, 10).is_none());
+    assert!(rules::usage(old, next, 1, 0, 10, 10).is_none());
+    assert!(rules::usage(old, next, 0, 1, 10, 20).is_none());
+    assert!(rules::usage(old, next, 0, 1, 0, 0).is_none());
+    next.pid = 2;
+    assert!(rules::usage(old, next, 0, 1, 10, 10).is_none());
+    next.pid = 3;
+    next.start = 6;
+    assert!(rules::usage(old, next, 0, 1, 10, 10).is_none());
+    next.start = 5;
+    next.ticks = 1_048_576;
+    assert_eq!(rules::usage(old, next, 0, 1, 100, 100), Some(1_048_576_000));
+    next.ticks += 1;
+    assert!(rules::usage(old, next, 0, 1, 100, 100).is_none());
+    // Both numerator and denominator exceed 64 bits.
+    next.ticks = u64::MAX;
+    assert_eq!(rules::usage(old, next, 0, u64::MAX, 100_000, 100_000), Some(1));
+}
+
+fn records() {
+    assert_eq!(rules::page_kib(1, 1024), Some(1));
+    assert_eq!(rules::page_kib(1_000_000, 1_048_576), Some(1024));
+    assert!(rules::page_kib(0, 1024).is_none());
+    assert!(rules::page_kib(1_000_001, 1024).is_none());
+    assert!(rules::page_kib(1, 1025).is_none());
+    assert!(rules::page_kib(1, 1_049_600).is_none());
+    assert_eq!(rules::rss_kib(MAX_COUNTER, 1024), Some(9_223_372_036_854_774_784));
+    assert!(rules::rss_kib(MAX_COUNTER + 1, 1024).is_none());
+    assert!(rules::rss_kib(1, 1025).is_none());
+    for byte in 0u8..=255 {
+        assert_eq!(rules::state_ok(byte as u32), byte.is_ascii_alphabetic());
+        let safe = if byte.is_ascii_graphic() { byte } else { b'_' };
+        assert_eq!(rules::clean_name_byte(byte), safe);
+    }
+    assert!(rules::native_row_ok(1, 9_999_999, 9_999_999, 65, (MAX_COUNTER, 0, 1), MAX_COUNTER));
+    assert!(!rules::native_row_ok(7, 7, 1, 65, (0, 0, 0), MAX_COUNTER));
+    assert!(!rules::native_row_ok(0, 7, 1, 321, (0, 0, 0), MAX_COUNTER));
+    assert!(!rules::native_row_ok(0, 7, 1, 65, (0, 0, MAX_COUNTER + 1), MAX_COUNTER));
+    assert_eq!(rules::core_count(129, 128), Some(128));
+    assert!(rules::core_count(129, 127).is_none());
+    assert!(rules::core_count(0, 128).is_none());
+    assert!(!rules::host_ok(1, 1, 2, MAX_COUNTER));
+    assert_eq!(rules::add_core((1, 0), (2, 1), 3), Some((3, 1)));
+    assert!(rules::add_core((2, 1), (2, 3), 4).is_none());
+    assert!(rules::add_core((1, 1), (u64::MAX, u64::MAX), u64::MAX).is_none());
+}
+
+fn runs() {
+    let full = Run { offset: ROW_LIMIT, count: ROW_LIMIT };
+    assert_eq!(rules::run_start(full), Some(0));
+    assert!(rules::step(full, 1, 1, "same", "same").is_none());
+    let partial = Run { offset: 100, count: 10 };
+    let literal = rules::step(partial, 1, 1, "old", "new");
+    assert!(matches!(literal, Some(rules::Step::Literal)));
+    let copied = rules::step(partial, 1, 1, "same", "same");
+    assert!(matches!(copied, Some(rules::Step::Copy(_))));
+    assert!(rules::run_start(Run { offset: 1, count: 2 }).is_none());
+    assert!(rules::copy_request(1 << 32, 1, 0).is_none());
+    assert!(rules::copy_request(0, 1 << 32, 0).is_none());
+    assert!(rules::copy_request(0, 1, ROW_LIMIT + 1).is_none());
+    assert_eq!(rules::copy_request(1, 2, ROW_LIMIT - 2), Some((1, 2, 2)));
+}
+
+fn packets() {
+    assert!(rules::record(b"TPR", 0, 0).is_none());
+    assert!(rules::record(b"TPR", 100, ROW_LIMIT).is_none());
+    assert!(rules::record(b"TP1", 100, 0).is_none());
+    assert!(matches!(rules::data(b"TPK 0 1", false, 1), rules::Data::Invalid));
+    assert!(matches!(rules::data(&[b'x'; 193], true, 1), rules::Data::Invalid));
+    assert!(matches!(rules::batch(b"TPE truncated", false, 1), rules::Batch::Truncated));
+    assert!(matches!(rules::batch(b"TPE truncated", true, 1), rules::Batch::Invalid));
+    assert!(matches!(rules::batch(b"TPE trailer", false, 1), rules::Batch::Invalid));
+    assert!(rules::row_fields(1, 0, b"R", 64));
+    assert!(!rules::row_fields(1, 0, b"R", 65));
+    assert!(!rules::row_fields(1, 0, b"", 1));
+}
+
+fn reader() {
+    let mut reader = Reader::new(true);
+    let mut list = List::new();
+    for line in [
+        "TP1 100 100 4096",
+        "TPR 2 1 1 1 1 R worker", "TPR 3 2 1 1 1 R reused",
+        "TPR 1 1 1 1 1 R worker", "TPR 4 1 1 1 1 S idle", "TPE",
+        "TP1 200 100 4096",
+        "TPR 2 1 101 2 1 R worker", "TPR 3 3 500 1 1 R reused",
+        "TPR 1 1 101 2 1 R worker", "TPK 3 1", "TPE",
+    ] {
+        reader.ingest(line.as_bytes(), &mut list, 1);
+    }
+    assert_eq!(list.rows.len(), 4);
+    for (row, pid) in list.rows.iter().zip([1, 2, 4, 3]) {
+        assert_eq!(row.pid, pid);
+        if pid == 3 { assert!(row.cpu.is_none()); }
+        else if pid == 4 { assert_eq!(row.cpu, Some(0)); }
+        else { assert_eq!(row.cpu, Some(1000)); assert_eq!(row.rss_kib, 8); }
+    }
+    for line in [
+        "TPR 0 1 1 1 1 R zero", "TPR 10000000 1 1 1 1 R large",
+        "TPR 1 1 1 1 10000000 R threads", "TPR 1 1 1 1 1 RR state",
+        "TPR 1 1 1 1 1 R escape\x1b", "TPK 4294967296 1",
+    ] {
+        reader.ingest(b"TP1 300 100 4096", &mut list, 2);
+        reader.ingest(line.as_bytes(), &mut list, 2);
+        assert!(reader.ingest(b"TPE", &mut list, 2));
+        assert!(list.rows.is_empty() && reader.needs_baseline());
+    }
+}
+
+pub fn check() {
+    usage();
+    records();
+    runs();
+    packets();
+    reader();
+}

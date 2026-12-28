@@ -102,14 +102,7 @@ pub struct Options {
 // A destination is one SSH argument. Neither host files nor command arguments
 // are option lists or shell fragments, even after the "--" separator.
 pub fn valid_destination(dest: &str) -> bool {
-    if dest.is_empty() || dest.len() > 255 || dest.starts_with('-') {
-        return false;
-    }
-    let mut parts = dest.split('@');
-    let Some(first) = parts.next() else { return false; };
-    let host = parts.next().unwrap_or(first);
-    !first.is_empty() && !host.is_empty() && !host.starts_with('-') && parts.next().is_none()
-        && dest.bytes().all(|c| c.is_ascii_alphanumeric() || b"._-+@:%[]".contains(&c))
+    crate::wire::destination(dest.as_bytes())
 }
 
 fn append(targets: &mut Vec<Target>, name: &str, local: bool) -> Result<(), String> {

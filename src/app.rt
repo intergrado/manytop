@@ -8,6 +8,7 @@ use crate::keys::{Action, Pointer};
 use crate::layout::Grid;
 use crate::metrics::{Panel, State, memory, percent};
 use crate::ui::View;
+use crate::schedule::{adjust, deadline, milliseconds, wait_ms};
 
 fn summary(p: &Panel) -> String {
     let live = p.stats.as_ref().filter(|_| p.state == State::Live);
@@ -48,13 +49,13 @@ fn send(output: &str) -> bool {
 
 #[unconfined]
 fn snapshot(options: &Options, feeds: &mut [Feed], panels: &mut [Panel]) -> u8 {
-    let deadline = os::rf_now() + 8500 + 2 * options.interval * 1000;
+    let stop_at = deadline(os::rf_now(), 8500 + 2 * milliseconds(options.interval));
     loop {
         let now = os::rf_now();
         for (f, p) in feeds.iter_mut().zip(panels.iter_mut()) {
             f.tick(p, now, true, false);
         }
-        if now >= deadline || panels.iter().all(|p| p.state == State::Live || p.state == State::Offline) {
+        if now >= stop_at || panels.iter().all(|p| p.state == State::Live || p.state == State::Offline) {
             break;
         }
         if os::rf_wait(250, &mut [0u8; 32]) == -1 { return 130; }
@@ -94,7 +95,7 @@ fn watch(options: &mut Options, feeds: &mut [Feed], panels: &mut [Panel]) -> u8 
     let mut frozen = Vec::new();
     let mut frozen_at = 0;
     let mut tick = 0;
-    let mut next_demo = os::rf_now() + options.interval * 1000;
+    let mut next_demo = deadline(os::rf_now(), milliseconds(options.interval));
     let mut dirty = true;
     let mut changed = false;
     let mut draw_after = 0;
@@ -105,10 +106,10 @@ fn watch(options: &mut Options, feeds: &mut [Feed], panels: &mut [Panel]) -> u8 
         if options.demo > 0 && now >= next_demo {
             tick += 1;
             demo::advance(panels, tick, now, options.interval);
-            next_demo = now + options.interval * 1000;
+            next_demo = deadline(now, milliseconds(options.interval));
             dirty = true;
         }
-        let mut next = now + 150;
+        let mut next = deadline(now, 150);
         if options.demo > 0 { next = next.min(next_demo); }
         for (i, (feed, panel)) in feeds.iter_mut().zip(panels.iter_mut()).enumerate() {
             let old = (panel.state, panel.sampled_at, panel.processes.updated);
@@ -147,11 +148,11 @@ fn watch(options: &mut Options, feeds: &mut [Feed], panels: &mut [Panel]) -> u8 
             screen = (w, h);
             dirty = false;
             changed = false;
-            draw_after = now + 75;
+            draw_after = deadline(now, 75);
         }
         let mut input = [0u8; 128];
         if changed { next = next.min(draw_after); }
-        let timeout = next.saturating_sub(os::rf_now()).min(150) as i32;
+        let timeout = wait_ms(next, os::rf_now()) as i32;
         let count = os::rf_wait(timeout, &mut input);
         if count == -1 { break; }
         if count == -2 {
@@ -172,9 +173,9 @@ fn watch(options: &mut Options, feeds: &mut [Feed], panels: &mut [Panel]) -> u8 
                 Action::Redraw => repaint = true,
                 Action::Interval(increase) => {
                     let old = options.interval;
-                    options.interval = if increase { (old + 1).min(60) } else { (old - 1).max(1) };
+                    options.interval = adjust(old, increase);
                     for feed in feeds.iter_mut() { feed.retime(options.interval); }
-                    next_demo = next_demo.saturating_sub(old * 1000) + options.interval * 1000;
+                    next_demo = deadline(next_demo.saturating_sub(milliseconds(old)), milliseconds(options.interval));
                 }
                 Action::Retry => {
                     if let Some(feed) = feeds.get_mut(view.selected) {

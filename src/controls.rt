@@ -1,0 +1,101 @@
+//! Single-command framing and terminal event decoding. No OS calls.
+//! The caller owns the buffers and dispatches only completed actions.
+
+#[derive(Drop, Copy, Clone)]
+pub enum Request {
+    More(Option<u8>, bool),
+    Complete(Option<u8>),
+    Invalid,
+}
+
+// One command byte, optionally followed by CR, then LF. A blank line is
+// harmless. Never interpret a second command in the same line.
+#[total]
+pub fn request(command: Option<u8>, cr: bool, byte: u8) -> Request
+    ensures {
+        elim result [
+            types.Request.Complete op ↦ (byte ≡ 10) × (op ≡ command)
+          | types.Request.More op seen ↦ (byte ≢ 10) × (cr ≡ false) ×
+                (((byte ≡ 13) × (seen ≡ true) × (op ≡ command))
+                ⊎ ((byte ≢ 13) × (seen ≡ false) × (command ≡ None) × (op ≡ Some byte)))
+          | types.Request.Invalid ↦ (byte ≢ 10) × ((cr ≡ true) ⊎ ((command ≢ None) × (byte ≢ 13)))
+        ]
+    }
+{
+    if byte == 10 { return Request::Complete(command); }
+    if cr { return Request::Invalid; }
+    if byte == 13 { return Request::More(command, true); }
+    if command.is_some() { return Request::Invalid; }
+    Request::More(Some(byte), false)
+}
+
+// Convert one-based SGR coordinates only when both offsets and the
+// button are representable. Zero coordinates must never wrap.
+#[total]
+pub fn sgr(button: u64, x: u64, y: u64) -> Option<(u8, usize, usize)>
+    ensures {
+        elim result [
+            Some event ↦ (event.0 ≡ button) × (button ≤ 255)
+                × (event.1 + 1 ≡ x) × (event.2 + 1 ≡ y) × (x ≤ 99999) × (y ≤ 99999)
+          | None ↦ (255 < button) ⊎ (x ≡ 0) ⊎ (y ≡ 0) ⊎ (99999 < x) ⊎ (99999 < y)
+        ]
+    }
+{
+    if button > 255 || x == 0 || y == 0 || x > 99999 || y > 99999 { return None; }
+    Some((button as u8, (x - 1) as usize, (y - 1) as usize))
+}
+
+#[total]
+pub fn legacy(button: u8, x: u8, y: u8) -> Option<(u8, usize, usize)>
+    ensures {
+        elim result [
+            Some event ↦ (event.0 + 32 ≡ button) × (event.0 ≢ 3)
+                × (event.1 + 33 ≡ x) × (event.2 + 33 ≡ y)
+          | None ↦ (button < 32) ⊎ (button ≡ 35) ⊎ (x < 33) ⊎ (y < 33)
+        ]
+    }
+{
+    if button < 32 || button == 35 || x < 33 || y < 33 { return None; }
+    Some((button - 32, (x - 33) as usize, (y - 33) as usize))
+}
+
+#[total]
+pub fn expired(now: u64, since: u64, escape: bool) -> bool
+    ensures {
+        elim escape [
+            true ↦ elim result [ true ↦ since + 100 ≤ now | false ↦ now < since + 100 ]
+          | false ↦ elim result [ true ↦ since + 1000 ≤ now | false ↦ now < since + 1000 ]
+        ]
+    }
+{
+    now.saturating_sub(since) >= if escape { 100 } else { 1000 }
+}
+
+// An SGR mouse payload, even a malformed one, must keep consuming input
+// until M or m. Its tail is not a sequence of keyboard shortcuts.
+#[total]
+pub fn payload(mouse: bool, code: u8) -> bool
+    ensures {
+        elim result [
+            true ↦ (code < 64) ⊎ ((mouse ≡ true) × (code ≢ 77) × (code ≢ 109))
+          | false ↦ (64 ≤ code) × ((mouse ≡ false) ⊎ (code ≡ 77) ⊎ (code ≡ 109))
+        ]
+    }
+{
+    code < 0x40 || (mouse && code != b'M' && code != b'm')
+}
+
+// The buffer remains full after overflow. Treat the rest of the report
+// as payload until the terminator rather than rearranging input bytes.
+#[total]
+pub fn push(bytes: &mut [u8], used: usize, next: u8) -> usize
+    ensures {
+        ((used < length bytes.old) × (result ≡ used + 1)
+          × (bytes.new ≡ specs.set bytes.old used next))
+        ⊎ ((length bytes.old ≤ used) × (result ≡ length bytes.old) × (bytes.new ≡ bytes.old))
+    }
+{
+    if used >= bytes.len() { return bytes.len(); }
+    bytes[used] = next;
+    used + 1
+}

@@ -19,23 +19,19 @@ pub struct Decoder {
     since: u64,
 }
 
-fn number(bytes: &[u8]) -> Option<usize> {
-    if bytes.is_empty() || bytes.len() > 5 { return None; }
-    let mut value = 0;
-    for &b in bytes {
-        if !b.is_ascii_digit() { return None; }
-        value = value * 10 + (b - b'0') as usize;
-    }
-    Some(value)
+fn number(bytes: &[u8]) -> Option<u64> {
+    if bytes.len() > 5 { return None; }
+    crate::wire::decimal(bytes)
 }
 
 fn sgr(payload: &[u8]) -> Option<Event> {
     let mut words = payload.split(|b| *b == b';');
     let button = number(words.next()?)?;
-    let x = number(words.next()?)?.checked_sub(1)?;
-    let y = number(words.next()?)?.checked_sub(1)?;
-    if button > 255 || words.next().is_some() { return None; }
-    Some(Event::Mouse(button as u8, x, y))
+    let x = number(words.next()?)?;
+    let y = number(words.next()?)?;
+    if words.next().is_some() { return None; }
+    let (button, x, y) = crate::controls::sgr(button, x, y)?;
+    Some(Event::Mouse(button, x, y))
 }
 
 impl Decoder {
@@ -44,9 +40,8 @@ impl Decoder {
     }
 
     pub fn expire(&mut self, now: u64) -> bool {
-        let delay = if self.state == State::Escape { 100 } else { 1000 };
-        if self.state == State::Plain || now.saturating_sub(self.since) < delay { return false; }
         let escape = self.state == State::Escape;
+        if self.state == State::Plain || !crate::controls::expired(now, self.since, escape) { return false; }
         self.state = State::Plain;
         escape
     }
@@ -64,15 +59,11 @@ impl Decoder {
         }
         if self.state == State::Legacy {
             // Old terminals can ignore 1006 and still send CSI M Cb Cx Cy.
-            self.bytes[self.len] = code;
-            self.len += 1;
+            self.len = crate::controls::push(&mut self.bytes, self.len, code);
             if self.len < 3 { return None; }
             self.state = State::Plain;
-            let button = self.bytes[0].checked_sub(32)?;
-            let x = self.bytes[1].checked_sub(33)?;
-            let y = self.bytes[2].checked_sub(33)?;
-            if button == 3 { return None; }
-            return Some(Event::Mouse(button, x as usize, y as usize));
+            let (button, x, y) = crate::controls::legacy(self.bytes[0], self.bytes[1], self.bytes[2])?;
+            return Some(Event::Mouse(button, x, y));
         }
         if self.state != State::Csi || code < 0x20 {
             self.state = State::Plain;
@@ -81,12 +72,9 @@ impl Decoder {
         // Once '<' starts an SGR report, consume the whole report even
         // when a coordinate is malformed. Its tail may contain hotkeys.
         let mouse = self.len > 0 && self.bytes[0] == b'<';
-        if code < 0x40 || (mouse && code != b'M' && code != b'm') {
+        if crate::controls::payload(mouse, code) {
             // Saturate and keep consuming through the final byte on overflow.
-            if self.len < self.bytes.len() {
-                self.bytes[self.len] = code;
-                self.len += 1;
-            }
+            self.len = crate::controls::push(&mut self.bytes, self.len, code);
             return None;
         }
         self.state = State::Plain;

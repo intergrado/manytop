@@ -1,15 +1,20 @@
 //! A TPK record reuses a contiguous run of identical process rows from
 //! the previous snapshot, indexed from zero. New or changed rows are sent
 //! whole. A missing row is gone. Never infer identity from a PID alone.
+use crate::proc_rules::{self, Run, Step};
 use std::fmt::Write;
 
+const INVALID: &str = "cannot encode process changes";
+
 fn pid(line: &str) -> Option<u64> {
-    line.strip_prefix("TPR ")?.split_once(' ')?.0.parse::<u64>().ok()
+    crate::wire::counter(line.strip_prefix("TPR ")?.split_once(' ')?.0.as_bytes())
 }
 
-fn flush(out: &mut String, start: usize, count: usize) -> Result<(), &'static str> {
-    if count > 0 {
-        writeln!(out, "TPK {start} {count}").map_err(|_| "cannot encode process changes")?;
+fn flush(out: &mut String, run: &mut Run) -> Result<(), &'static str> {
+    if run.count > 0 {
+        let start = proc_rules::run_start(*run).ok_or(INVALID)?;
+        writeln!(out, "TPK {start} {}", run.count).map_err(|_| INVALID)?;
+        run.count = 0;
     }
     Ok(())
 }
@@ -17,29 +22,28 @@ fn flush(out: &mut String, start: usize, count: usize) -> Result<(), &'static st
 pub fn pack(old: &str, new: &str, out: &mut String) -> Result<(), &'static str> {
     out.clear();
     let mut previous = old.lines().filter_map(|line| pid(line).map(|id| (id, line))).peekable();
-    let mut offset = 0;
-    let mut run = 0;
-    for line in new.lines() {
+    let mut run = Run { offset: 0, count: 0 };
+    'lines: for line in new.lines() {
         if let Some(id) = pid(line) {
             // Procfs normally lists PIDs in order. With any other order the
             // match still requires identical bytes, so it only costs space.
-            if previous.peek().is_some_and(|(prev, _)| *prev < id) {
-                flush(out, offset - run, run)?;
-                run = 0;
-                while previous.peek().is_some_and(|(prev, _)| *prev < id) {
-                    previous.next();
-                    offset += 1;
+            while let Some(&(previous_pid, old_line)) = previous.peek() {
+                match proc_rules::step(run, previous_pid, id, old_line, line).ok_or(INVALID)? {
+                    Step::Skip(next) => {
+                        flush(out, &mut run)?;
+                        previous.next();
+                        run = next;
+                    }
+                    Step::Copy(next) => {
+                        previous.next();
+                        run = next;
+                        continue 'lines;
+                    }
+                    Step::Literal => break,
                 }
             }
-            if previous.peek().is_some_and(|(_, prev)| *prev == line) {
-                previous.next();
-                offset += 1;
-                run += 1;
-                continue;
-            }
         }
-        flush(out, offset - run, run)?;
-        run = 0;
+        flush(out, &mut run)?;
         out.push_str(line);
         out.push('\n');
     }

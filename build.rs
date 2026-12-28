@@ -13,6 +13,12 @@ const MODULES: &[&str] = &[
     "collector",
     "completion",
     "cpu",
+    "controls",
+    "display_math",
+    "proc_rules",
+    "sampling",
+    "schedule",
+    "wire",
     "delta",
     "demo",
     "feed",
@@ -127,7 +133,14 @@ fn main() -> io::Result<()> {
         if name == "counters" && system == "linux" {
             modules.push_str("#[cfg(test)]\n");
         }
-        modules.push_str(&format!("#[path = {target:?}]\nmod {name};\n"));
+        // Platform conversions are proved together, but a given build
+        // only calls the functions that apply to its target.
+        let visibility = if matches!(name, "sampling" | "proc_rules" | "wire" | "rates") {
+            "pub "
+        } else {
+            ""
+        };
+        modules.push_str(&format!("#[path = {target:?}]\n{visibility}mod {name};\n"));
     }
     if standalone.is_some() {
         for name in ["portable", "scripts"] {

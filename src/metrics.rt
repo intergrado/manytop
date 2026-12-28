@@ -114,36 +114,30 @@ impl Panel {
     }
 
     pub fn late(&self, now: u64, interval: u64) -> bool {
-        self.state == State::Live && now.saturating_sub(self.sampled_at) > interval * 1500 + 500
+        self.state == State::Live && crate::schedule::late(now, self.sampled_at, interval)
     }
 }
 
 pub fn counter(field: &str) -> Option<u64> {
-    if field.is_empty() || field.len() > 16 || !field.bytes().all(|c| c.is_ascii_digit()) {
-        return None;
-    }
-    let n: u64 = field.parse().ok()?;
-    if n > rates::MAX_COUNTER { None } else { Some(n) }
+    crate::wire::counter(field.as_bytes())
 }
 
 fn ticks(total: &str, idle: &str) -> Option<Ticks> {
-    let (total, idle) = (counter(total)?, counter(idle)?);
-    if idle > total { None } else { Some(Ticks { total, idle }) }
+    let (total, idle) = crate::wire::ticks(counter(total)?, counter(idle)?)?;
+    Some(Ticks { total, idle })
 }
 
 pub fn decode(line: &[u8]) -> Option<Sample> {
     let text = std::str::from_utf8(line).ok()?;
     let mut fields = text.split_ascii_whitespace();
-    if fields.next()? != "TT1" { return None; }
-    let aggregate = ticks(fields.next()?, fields.next()?)?;
-    let total_kib = counter(fields.next()?)?;
-    let available_kib = counter(fields.next()?)?;
+    let header = crate::wire::header(
+        fields.next()?.as_bytes(), fields.next()?.as_bytes(), fields.next()?.as_bytes(),
+        fields.next()?.as_bytes(), fields.next()?.as_bytes(), fields.next()?.as_bytes(),
+    )?;
+    let aggregate = Ticks { total: header.total, idle: header.idle };
+    let (total_kib, available_kib) = (header.memory, header.available);
     let mem = rates::used(total_kib, available_kib)?;
-    let cpus = counter(fields.next()?)?;
-    if cpus == 0 || cpus > 1_048_576 {
-        return None;
-    }
-    let cpus = cpus as usize;
+    let cpus = header.count;
     let mut cores = Vec::new();
     for _ in 0..cpus.min(CORE_LIMIT) {
         cores.push(ticks(fields.next()?, fields.next()?)?);
@@ -155,9 +149,9 @@ pub fn decode(line: &[u8]) -> Option<Sample> {
             if mhz > 100_000 { return None; }
             let mut model = String::new();
             for word in fields {
+                if !crate::wire::fits_word(model.len(), word.len(), MODEL_LIMIT)
+                    || !crate::wire::printable(word.as_bytes()) { return None; }
                 if !model.is_empty() { model.push(' '); }
-                if model.len() + word.len() > MODEL_LIMIT ||
-                    !word.bytes().all(|b| b.is_ascii_graphic()) { return None; }
                 model.push_str(word);
             }
             Some(Hardware::new(&model, mhz))
@@ -195,7 +189,7 @@ pub fn percent(tenths: u16) -> String {
 }
 
 fn amount(kib: u64, unit: u64) -> String {
-    let scaled = (kib * 10 + unit / 2) / unit;
+    let scaled = crate::wire::tenths(kib, unit);
     format!("{}.{}", scaled / 10, scaled % 10)
 }
 

@@ -1,5 +1,6 @@
 //! Keyboard shortcuts and mouse actions share the same state transitions.
 use crate::canvas::Canvas;
+use crate::display_math::{adjacent_page, cycle, move_row, nearby};
 use crate::input::Event;
 use crate::layout::Grid;
 use crate::ui::View;
@@ -18,18 +19,22 @@ pub fn act(view: &mut View, key: u8, grid: Grid, count: usize) -> Action {
         _ if view.help => {}
         b'+' | b'=' => return Action::Interval(true),
         b'-' | b'_' => return Action::Interval(false),
-        b'[' if view.zoom => view.process_page = view.process_page.saturating_sub(1),
-        b']' if view.zoom => view.process_page = (view.process_page + 1).min(16383),
+        b'[' | b']' if view.zoom => {
+            view.process_page = move_row(view.process_page, crate::records::ROW_LIMIT, 1, key == b']');
+        }
         b'\r' | b'\n' | b'z' => view.zoom = !view.zoom,
-        b'\t' | b'l' => view.selected = (view.selected + 1) % count,
-        b'h' => view.selected = (view.selected + count - 1) % count,
-        b'j' => view.selected = (view.selected + grid.cols).min(count - 1),
-        b'k' => view.selected = view.selected.saturating_sub(grid.cols),
+        b'\t' | b'l' => view.selected = cycle(view.selected, count, true),
+        b'h' => view.selected = cycle(view.selected, count, false),
+        b'j' => view.selected = move_row(view.selected, count, grid.cols, true),
+        b'k' => view.selected = move_row(view.selected, count, grid.cols, false),
         b'1'..=b'9' if (key - b'0') as usize <= count => view.selected = (key - b'1') as usize,
         b'g' => view.selected = 0,
-        b'G' => view.selected = count - 1,
-        b'[' if grid.first > 0 => view.selected = grid.first - grid.capacity,
-        b']' if grid.first + grid.capacity < count => view.selected = grid.first + grid.capacity,
+        b'G' => view.selected = count.saturating_sub(1),
+        b'[' | b']' => {
+            if let Some(index) = adjacent_page(grid.first, grid.capacity, count, key == b']') {
+                view.selected = index;
+            }
+        }
         b'r' | b'R' => return Action::Retry,
         b' ' | b'p' => return Action::Freeze,
         _ => {}
@@ -80,11 +85,8 @@ impl Pointer {
         if view.help { return Action::None; }
         let Some(index) = grid.host_at(x, y) else { return Action::None; };
         view.selected = index;
-        if let Some(last) = previous {
-            if last.index == index && now.saturating_sub(last.at) <= 400
-                && x.abs_diff(last.x) <= 1 && y.abs_diff(last.y) <= 1 {
-                return act(view, b'\r', grid, count);
-            }
+        if previous.is_some_and(|last| last.index == index && nearby(x, y, last.x, last.y, now, last.at)) {
+            return act(view, b'\r', grid, count);
         }
         self.last = Some(Click { index, x, y, at: now });
         Action::None

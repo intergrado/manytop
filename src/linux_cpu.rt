@@ -1,4 +1,5 @@
 //! Linux CPU identity and mean clock across reporting logical CPUs.
+use crate::{sampling, wire};
 use std::fs::File;
 use std::io::Read;
 
@@ -43,32 +44,20 @@ pub fn cpu_model() -> String {
 // where /proc/cpuinfo writes decimal MHz.
 fn decimal_mhz(raw: &str) -> Option<u64> {
     let (whole, fraction) = raw.split_once('.').unwrap_or((raw, "000"));
-    if !whole.bytes().all(|b| b.is_ascii_digit())
-        || !fraction.bytes().all(|b| b.is_ascii_digit()) { return None; }
-    let scale = match fraction.len() { 1 => 100, 2 => 10, 3 => 1, _ => return None };
-    let mhz = whole.parse::<u64>().ok()?;
-    if mhz > MAX_KHZ / 1000 { return None; }
-    Some(mhz * 1000 + fraction.parse::<u64>().ok()? * scale)
-}
-
-fn mean_mhz(khz: u64, count: u64) -> Option<u64> {
-    if count == 0 { return None; }
-    let mhz = (khz / count + 500) / 1000;
-    if mhz == 0 { None } else { Some(mhz) }
+    let mhz = wire::decimal(whole.as_bytes())?;
+    let part = wire::decimal(fraction.as_bytes())?;
+    sampling::linux_khz(mhz, part, fraction.len())
 }
 
 pub fn parse_frequency(info: &str) -> Option<u64> {
-    let (mut total, mut count) = (0, 0);
+    let mut sample = (0, 0);
     for line in info.lines() {
         let Some(raw) = line.strip_prefix("cpu MHz") else { continue; };
         let Some(value) = raw.trim().strip_prefix(':') else { continue; };
         let Some(khz) = decimal_mhz(value.trim()) else { continue; };
-        if (1..=MAX_KHZ).contains(&khz) {
-            total += khz;
-            count += 1;
-        }
+        sample = sampling::add_frequency(sample, khz, MAX_KHZ);
     }
-    mean_mhz(total, count)
+    sampling::mean_mhz(sample.0 as u128, sample.1 as u128 * 1000, 100_000)
 }
 
 fn current_khz(cpu: &str) -> Option<u64> {
@@ -86,18 +75,15 @@ fn current_khz(cpu: &str) -> Option<u64> {
 // /proc/stat lists online CPUs, including sparse IDs. Count each logical
 // CPU even when several share a single frequency policy.
 pub fn sysfs_mhz(stats: &str, sample: fn(&str) -> Option<u64>) -> Option<u64> {
-    let (mut total, mut count) = (0, 0);
+    let mut readings = (0, 0);
     for line in stats.lines().take(SYSFS_CPU_LIMIT + 1) {
         let Some(cpu) = line.split_ascii_whitespace().next() else { continue; };
         let Some(id) = cpu.strip_prefix("cpu") else { break; };
-        if id.is_empty() || id.len() > 7 || !id.bytes().all(|b| b.is_ascii_digit()) { continue; }
+        if id.len() > 7 || wire::decimal(id.as_bytes()).is_none() { continue; }
         let Some(khz) = sample(cpu) else { continue; };
-        if (1..=MAX_KHZ).contains(&khz) {
-            total += khz;
-            count += 1;
-        }
+        readings = sampling::add_frequency(readings, khz, MAX_KHZ);
     }
-    mean_mhz(total, count)
+    sampling::mean_mhz(readings.0 as u128, readings.1 as u128 * 1000, 100_000)
 }
 
 pub fn frequency_mhz() -> Option<u64> {

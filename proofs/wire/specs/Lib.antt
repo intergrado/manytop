@@ -1,0 +1,43 @@
+-- Mathematical base-ten interpretation, independent of fixed-width machine arithmetic.
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌
+from RattleGenerated.Prelude use Option, Some, None
+from native.Bool use ltb
+from std.Bool use cond
+from std.List use List, [], ◌∷◌
+from native.Bool use leb, eqb
+from native.List use length
+from std.Bool use Bool, true, false, not, ◌&&◌, ◌||◌
+
+abbrev pub digits : List ℕ → ℕ → Option ℕ
+digits [] n = Some n
+digits (b ∷ rest) n =
+  cond (ltb b 48) None
+    (cond (ltb 57 b) None
+      (cond (ltb 9007199254740991 (n * 10 + (b - 48))) None
+        (digits rest (n * 10 + (b - 48)))))
+
+abbrev pub number : List ℕ → Option ℕ
+number [] = None
+number (b ∷ rest) = digits (b ∷ rest) 0
+
+abbrev pub counter : List ℕ → Option ℕ
+counter bytes = cond (ltb 16 (length bytes)) None (number bytes)
+
+abbrev pub graphic : List ℕ → Bool
+graphic [] = true
+graphic (c ∷ rest) = cond (ltb c 33 || ltb 126 c) false (graphic rest)
+
+-- Permitted punctuation in a user or host: . _ - + : % [ ]
+abbrev pub ordinary : ℕ → Bool
+ordinary b = (leb 48 b && leb b 57) || (leb 65 b && leb b 90) || (leb 97 b && leb b 122)
+   || eqb b 46 || eqb b 95 || eqb b 45 || eqb b 43 || eqb b 58 || eqb b 37 || eqb b 91 || eqb b 93
+
+-- Start of a component and whether the optional user name has ended.
+abbrev pub address : List ℕ → Bool → Bool → Bool
+address [] start user = not start
+address (b ∷ rest) start user =
+  cond (eqb b 64) (cond (start || user) false (address rest true true))
+    (cond (start && eqb b 45) false (cond (ordinary b) (address rest false user) false))
+
+abbrev pub destination : List ℕ → Bool
+destination bytes = cond (ltb 255 (length bytes)) false (address bytes true false)

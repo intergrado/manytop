@@ -1,0 +1,25 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.manytop_wire.crate.given use decimal-given
+from Rattle.manytop_wire.specs use digits, number
+from Prim.Native.Nat use ◌≤◌
+from std.Path use ◌≡◌
+from Rattle.manytop_wire.crate.given use printable-given, destination-given
+from Rattle.manytop_wire.specs use graphic, address, destination as allowed
+
+abbrev pub decimal {𝓁} : decimal-given {𝓁, _}
+decimal = record {
+  loop-byte = λ now. (now.value ≤ 9007199254740991) ×
+    (digits now.byte-iterator now.value ≡ number now.bytes.now);
+}
+
+abbrev pub printable {𝓁} : printable-given {𝓁, _}
+printable = record {
+  loop-c = λ now. graphic now.c-iterator ≡ graphic now.bytes.now;
+}
+
+abbrev pub destination {𝓁} : destination-given {𝓁, _}
+destination = record {
+  loop-b = λ now. address now.b-iterator now.start now.user ≡ allowed now.bytes.now;
+}

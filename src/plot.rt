@@ -1,6 +1,7 @@
 //! Fixed 0–100% axes, newest observation on the right. Both plots cover the
 //! same observed time window. Connect measured points, never extrapolate.
 use crate::canvas::*;
+use crate::display_math::{bar_index, braille_dot, channel, interpolate, lit, midpoint, palette, sample_at, scale};
 use crate::layout::Rect;
 use crate::metrics::Point;
 
@@ -9,7 +10,7 @@ pub fn load_color(value: u16, normal: u32) -> u32 {
 }
 
 pub fn gauge(c: &mut Canvas, x: usize, y: usize, w: usize, value: u16, color: u32) {
-    let ticks = (w * 2 * value as usize + 500) / 1000;
+    let ticks = scale(value, w * 2);
     for col in 0..w {
         let amount = ticks.saturating_sub(col * 2);
         let glyph = if c.ascii {
@@ -23,32 +24,20 @@ pub fn gauge(c: &mut Canvas, x: usize, y: usize, w: usize, value: u16, color: u3
 
 pub fn bar(value: u16, ascii: bool) -> char {
     if value == 0 { return if ascii { '.' } else { '·' }; }
-    let index = (value as usize * 8 / 1000).min(7);
+    let index = bar_index(value);
     if ascii { b".:-=+*#@"[index] as char }
     else { ['▁','▂','▃','▄','▅','▆','▇','█'][index] }
 }
 
-fn dots(distance: usize, right: bool) -> u32 {
-    // Braille dot numbers aren't contiguous down the columns.
-    if right { [128, 32, 16, 8][distance] }
-    else { [64, 4, 2, 1][distance] }
-}
-
-fn channel(a: u32, b: u32, weight: u32) -> u32 {
-    ((a & 255) * (1000 - weight) + (b & 255) * weight + 500) / 1000
-}
-
 // One palette for the whole plot. The highest occupied row gets the bright
 // endpoint. At a 50% peak the floor starts halfway along the same ramp.
-fn gradient(cpu: bool, peak: usize, top: usize) -> Vec<u32> {
+fn gradient(cpu: bool, peak: u16, top: usize) -> Vec<u32> {
     let stops = if cpu { [0x19404a, 0x19555e, 0x20747c, 0x299e9e] }
         else { [0x30294b, 0x473b66, 0x624d8c, 0x856aba] };
     let mut colors = Vec::with_capacity(top + 1);
     for row in 0..=top {
-        let depth = (peak * (top - row) + top / 2) / top.max(1);
-        let position = (1000 - depth) * 3;
-        let i = (position / 1000).min(2);
-        let weight = (position - i * 1000) as u32;
+        let depth = interpolate(peak, 0, row as u64, top as u64);
+        let (i, weight) = palette(depth);
         let (a, b) = (stops[i], stops[i + 1]);
         let red = channel(a >> 16, b >> 16, weight);
         let green = channel(a >> 8, b >> 8, weight);
@@ -64,20 +53,16 @@ fn value(p: &Point, cpu: bool) -> u16 {
 fn resample(points: &[Point], width: usize, cpu: bool) -> Vec<u16> {
     let mut columns = Vec::with_capacity(width);
     let start = points[0].at;
-    let span = points[points.len() - 1].at.saturating_sub(start);
+    let end = points[points.len() - 1].at;
     let mut next = 1;
     for x in 0..width {
-        let time = start + span * x as u64 / (width - 1) as u64;
+        let time = sample_at(start, end, x, width);
         while next + 1 < points.len() && points[next].at <= time { next += 1; }
         let left = points[next - 1];
         let right = points[next];
         let duration = right.at.saturating_sub(left.at);
-        let v = if duration == 0 { value(&right, cpu) } else {
-            let elapsed = time.saturating_sub(left.at).min(duration);
-            let n = value(&left, cpu) as u64 * (duration - elapsed) + value(&right, cpu) as u64 * elapsed;
-            ((n + duration / 2) / duration) as u16
-        };
-        columns.push(v);
+        let elapsed = time.saturating_sub(left.at);
+        columns.push(interpolate(value(&left, cpu), value(&right, cpu), elapsed, duration));
     }
     columns
 }
@@ -88,13 +73,13 @@ pub fn chart(c: &mut Canvas, r: Rect, points: &[Point], cpu: bool) {
     let columns = resample(points, r.w, cpu);
     let floor = r.y + r.h - 1;
     let dots_per_row = if c.ascii || r.h == 1 { 1 } else { 4 };
-    let scale = r.h * dots_per_row - 1;
+    let extent = r.h * dots_per_row - 1;
     // Irregular sample times can put a peak between two terminal columns.
     // Use the measured peak for the range and the drawn peak for alignment.
     let peak = points.iter().map(|p| value(p, cpu)).max().unwrap_or(0);
     let drawn = columns.iter().copied().max().unwrap_or(0);
-    let highest = ((drawn as usize * scale + 500) / 1000) / dots_per_row;
-    let colors = gradient(cpu, peak as usize, highest);
+    let highest = scale(drawn, extent) / dots_per_row;
+    let colors = gradient(cpu, peak, highest);
     let mut previous = None;
     for (x, &v) in columns.iter().enumerate() {
         let age = r.w - x - 1;
@@ -106,26 +91,24 @@ pub fn chart(c: &mut Canvas, r: Rect, points: &[Point], cpu: bool) {
                 }
             }
         }
-        let b = (v as usize * scale + 500) / 1000;
+        let b = scale(v, extent);
         if dots_per_row == 1 {
             c.put(col, floor - b, bar(v, c.ascii), colors[b]);
             continue;
         }
         let old = previous.unwrap_or(b);
-        let a = (old + b + 1) / 2;
+        let a = midpoint(old, b);
         previous = Some(b);
         let top = a.max(b).max(old);
-        for row in 0..=top / 4 {
+        for (row, &ink) in colors.iter().take(top / 4 + 1).enumerate() {
             let mut mask = 0u32;
             for dy in 0..4 {
                 let h = row * 4 + dy;
-                let join_a = h == a || (h > a.min(old) && h < a.max(old));
-                let join_b = h == b || (h > a.min(b) && h < a.max(b));
-                if join_a || (c.color && h < a) { mask |= dots(dy, false); }
-                if join_b || (c.color && h < b) { mask |= dots(dy, true); }
+                if lit(h, old, a, c.color) { mask |= braille_dot(h, false); }
+                if lit(h, a, b, c.color) { mask |= braille_dot(h, true); }
             }
             if mask == 0 { continue; }
-            c.put(col, floor - row, char::from_u32(0x2800 + mask).unwrap_or(' '), colors[row]);
+            c.put(col, floor - row, char::from_u32(0x2800 + mask).unwrap_or(' '), ink);
         }
     }
 }

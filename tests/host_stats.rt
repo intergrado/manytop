@@ -12,10 +12,20 @@ mod win_input_checks;
 mod win_console_api;
 mod windows_api;
 mod delta;
+mod protocol_checks;
+mod proc_rules_checks;
+mod sampling_checks;
+mod display_math_checks;
 mod delta_checks;
 mod metrics;
 mod process;
 mod rates;
+mod controls;
+mod display_math;
+mod proc_rules;
+mod sampling;
+mod schedule;
+mod wire;
 
 // The decoder's Panel only stores this type. The standalone sampler test has no CLI.
 mod cli {
@@ -147,6 +157,10 @@ fn main() -> u8 {
     macos_api::check();
     windows_api::check();
     win_input_checks::check();
+    protocol_checks::check();
+    proc_rules_checks::check();
+    sampling_checks::check();
+    display_math_checks::check();
     delta_checks::run();
     let mut out = String::new();
     assert!(host_stats::sample(&mut out).is_ok());

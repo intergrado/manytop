@@ -1,0 +1,86 @@
+//! Boundary examples supplement the formal contracts and exercise their callers.
+use crate::{controls, metrics, schedule, wire};
+use controls::Request;
+use wire::Reply;
+
+pub fn check() {
+    // Decimal interpretation is shared by /proc, the wire and mouse reports.
+    assert_eq!(wire::decimal(b"00000000000000001"), Some(1));
+    assert_eq!(wire::counter(b"00000000000000001"), None);
+    assert_eq!(wire::counter(b"9007199254740991"), Some(crate::rates::MAX_COUNTER));
+    for field in ["", "+1", "-0", "0x1", "5\n", " 12", "9007199254740992", "18446744073709551616"] {
+        assert_eq!(metrics::counter(field), None);
+    }
+    let head = wire::header(b"TT1", b"0010", b"9", b"20", b"5", b"1048576").unwrap();
+    assert_eq!((head.total, head.idle, head.memory, head.available, head.count), (10, 9, 20, 5, 1048576));
+    assert!(wire::header(b"TT1", b"10", b"9", b"20", b"21", b"1").is_none());
+    assert!(wire::header(b"TT1", b"10", b"9", b"20", b"21", b"4294967297").is_none());
+    assert_eq!(wire::cpus(4294967297), None);
+    assert_eq!(wire::ticks(1, 2), None);
+    assert!(wire::fits_word(89, 6, 96));
+    assert!(!wire::fits_word(89, 7, 96));
+    assert!(!wire::fits_word(1, usize::MAX, usize::MAX));
+    assert_eq!(wire::tenths(u64::MAX, 1), u64::MAX);
+    assert_eq!(wire::tenths(1536, 1024), 15);
+
+    for byte in 0..=255u8 {
+        assert_eq!(wire::diagnostic(byte), byte == 10 || (32..=126).contains(&byte));
+        assert_eq!(wire::printable(&[byte]), byte.is_ascii_graphic());
+        let allowed = byte.is_ascii_alphanumeric() || b"._-+:%[]".contains(&byte);
+        assert_eq!(wire::destination(&[b'a', byte]), allowed);
+    }
+    for dest in ["user@host", "host-2", "[::1]", "name@fe80::1%eth0"] {
+        assert!(wire::destination(dest.as_bytes()));
+    }
+    for dest in ["", "-o", "a@-b", "@host", "user@", "a@b@c", "a b", "a\nb", "a;b"] {
+        assert!(!wire::destination(dest.as_bytes()));
+    }
+    assert!(wire::destination(&[b'a'; 255]));
+    assert!(!wire::destination(&[b'a'; 256]));
+    assert!(wire::external(b"ssh") && wire::external(b"sh"));
+    assert!(!wire::external(b"ssh -t"));
+    assert!(matches!(wire::reply(b"RF1 native", true, false), Reply::Native));
+    assert!(matches!(wire::reply(b"RF1 shell", false, false), Reply::Ignore));
+    assert!(matches!(wire::reply(b"TT1 12", false, true), Reply::Host));
+    assert!(matches!(wire::reply(b"TPR 12", false, false), Reply::Ignore));
+    assert!(matches!(wire::reply(b"TPR 12", false, true), Reply::Processes));
+    assert_eq!(wire::traffic(65535, 1, false), Some(65536));
+    assert_eq!(wire::traffic(65536, 1, false), None);
+    assert_eq!(wire::traffic(6291456, 1, true), None);
+    assert_eq!(wire::traffic(usize::MAX, 1, true), None);
+    let mut buffer = [9u8; 3];
+    assert_eq!(wire::transfer(b"abcd", 2, &mut buffer), Some((2, 4)));
+    assert_eq!(buffer, [b'c', b'd', 9]);
+    assert_eq!(wire::transfer(b"abc", 4, &mut buffer), None);
+    assert_eq!(buffer, [b'c', b'd', 9]);
+
+    assert!(matches!(controls::request(None, false, b'g'), Request::More(Some(b'g'), false)));
+    assert!(matches!(controls::request(Some(b'g'), false, b'\r'), Request::More(Some(b'g'), true)));
+    assert!(matches!(controls::request(Some(b'g'), true, b'\n'), Request::Complete(Some(b'g'))));
+    assert!(matches!(controls::request(Some(b'g'), true, b'\r'), Request::Invalid));
+    assert!(matches!(controls::request(Some(b'g'), false, b'p'), Request::Invalid));
+    assert_eq!(controls::sgr(255, 1, 99999), Some((255, 0, 99998)));
+    assert_eq!(controls::sgr(0, 0, 5), None);
+    assert_eq!(controls::legacy(35, 34, 34), None);
+    assert_eq!(controls::push(&mut buffer, usize::MAX, 0), 3);
+    assert_eq!(buffer, [b'c', b'd', 9]);
+    assert!(controls::payload(true, b'q') && !controls::payload(true, b'm'));
+    assert!(!controls::expired(0, 5000, true));
+    assert!(controls::expired(5100, 5000, true));
+
+    assert_eq!(schedule::detail_due(1000, true, true, 60000), 9000);
+    assert_eq!(schedule::detail_due(1000, false, true, 60000), 2000);
+    assert_eq!(schedule::detail_due(0, false, false, 60000), 0);
+    assert_eq!(schedule::detail_due(u64::MAX - 1, true, true, 1), u64::MAX);
+    assert_eq!(schedule::adjust(1, false), 1);
+    assert_eq!(schedule::adjust(60, true), 60);
+    assert_eq!(schedule::milliseconds(u64::MAX), 60000);
+    assert_eq!(schedule::next_due(false, 50, 1, 2), 50);
+    assert_eq!(schedule::next_due(true, 50, 2, 1), 1);
+    assert_eq!(schedule::wait_ms(0, u64::MAX), 0);
+    assert_eq!(schedule::wait_ms(u64::MAX, 0), 150);
+    assert!(!schedule::late(2000, 0, 1) && schedule::late(2001, 0, 1));
+    assert_eq!(schedule::process_request(true, false), b'd');
+    assert_eq!(schedule::process_request(false, false), b'p');
+    assert_eq!(schedule::backoff(u64::MAX), 30);
+}

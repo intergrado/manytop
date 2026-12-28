@@ -1,0 +1,13 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+-- Connect the library's text comparison to literal byte identity.
+from Rattle.core.specs.Lemmas.Text.Pattern use text_eq-eq
+from Rattle.manytop_proc_rules.crate.needs use step-returns-then-eq-goal, step-returns-goal
+
+pub step-returns-then-eq {𝓁} : step-returns-then-eq-goal {𝓁}
+step-returns-then-eq known = grind (text_eq-eq known.args.old.now known.args.line.now)
+
+pub step-returns {𝓁} : step-returns-goal {𝓁}
+step-returns known = grind (text_eq-eq known.args.old.now known.args.line.now)

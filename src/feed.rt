@@ -5,9 +5,11 @@ use crate::metrics::{decode, Panel, Sample, Source, State};
 use crate::os::{rf_read, rf_request, rf_start, rf_stop};
 use crate::process::{List, Reader};
 
+use crate::schedule::{self, CONNECT_MS, deadline};
+use crate::wire::Reply;
 use crate::PROBE;
+
 const LINE_LIMIT: usize = 8192;
-const CONNECT_MS: u64 = 8000;
 
 fn arg(argv: &mut String, word: &str) {
     argv.push_str(word);
@@ -101,28 +103,24 @@ impl Feed {
             last_poll: 0, waiting: false, details: None,
             process_poll: 0, process_pending: false, first_pair: false, discard: false,
             previous: None, line: Vec::new(), diagnostic: Vec::new(),
-            timeout: 0, backoff: 2, interval: seconds * 1000,
+            timeout: 0, backoff: 2, interval: schedule::milliseconds(seconds),
             window: 0, traffic: 0,
         }
     }
 
     pub fn retime(&mut self, seconds: u64) {
-        self.interval = seconds * 1000;
+        self.interval = schedule::milliseconds(seconds);
     }
 
     fn detail_due(&self) -> u64 {
         let Some(reader) = &self.details else { return u64::MAX; };
-        if self.process_pending { return self.process_poll + CONNECT_MS; }
-        if self.process_poll == 0 { return 0; }
-        // Take the initial pair one second apart even at a slow cadence.
-        let step = if !reader.needs_baseline() && self.first_pair { 1000 } else { self.interval };
-        self.process_poll + step
+        schedule::detail_due(self.process_poll, self.process_pending,
+            !reader.needs_baseline() && self.first_pair, self.interval)
     }
 
     pub fn next_due(&self, panel: &Panel) -> u64 {
-        if !self.running { return panel.retry_at; }
-        let host = if self.waiting { self.timeout } else { self.last_poll + self.interval };
-        host.min(self.detail_due())
+        let host = if self.waiting { self.timeout } else { deadline(self.last_poll, self.interval) };
+        schedule::next_due(self.running, panel.retry_at, host, self.detail_due())
     }
 
     fn request(&mut self, panel: &mut Panel, now: u64, zoom: bool) {
@@ -138,18 +136,18 @@ impl Feed {
             self.discard = self.process_pending;
             panel.processes = List::new();
         }
-        if !self.waiting && now >= self.last_poll + self.interval {
+        if !self.waiting && now >= deadline(self.last_poll, self.interval) {
             if rf_request(self.slot, b'g') != 0 {
                 self.fail(panel, now, "Sampler disconnected");
                 return;
             }
             self.last_poll = now;
             self.waiting = true;
-            self.timeout = now + 2500 + self.interval;
+            self.timeout = deadline(now, 2500 + self.interval);
         }
         if zoom && self.details.is_some() && !self.process_pending && now >= self.detail_due() {
             self.first_pair = self.details.as_ref().is_some_and(|reader| reader.needs_baseline());
-            let request = if panel.source == Source::Native && !self.first_pair { b'd' } else { b'p' };
+            let request = schedule::process_request(panel.source == Source::Native, self.first_pair);
             if rf_request(self.slot, request) != 0 {
                 self.fail(panel, now, "Sampler disconnected");
                 return;
@@ -182,8 +180,8 @@ impl Feed {
         panel.processes = List::new();
         panel.processes.message = "Disconnected".to_string();
         self.details = None;
-        panel.retry_at = now + self.backoff * 1000;
-        self.backoff = (self.backoff * 2).min(30);
+        panel.retry_at = deadline(now, schedule::milliseconds(self.backoff));
+        self.backoff = schedule::backoff(self.backoff);
     }
 
     fn start(&mut self, panel: &mut Panel, now: u64) {
@@ -201,7 +199,7 @@ impl Feed {
         let err = rf_start(self.slot, self.argv.as_bytes());
         if err == 0 {
             self.running = true;
-            self.timeout = now + CONNECT_MS;
+            self.timeout = deadline(now, CONNECT_MS);
             self.waiting = true;
             self.last_poll = now;
             if rf_request(self.slot, b'g') != 0 {
@@ -222,10 +220,10 @@ impl Feed {
         let mut bytes = [0u8; 1024];
         let n = rf_read(self.slot, 1, &mut bytes);
         if n <= 0 { return; }
-        self.traffic += n as usize;
+        self.traffic = self.traffic.saturating_add(n as usize);
         // Never put remote escape sequences, controls or invalid UTF-8 on the terminal.
         for &c in bytes.iter().take(n as usize) {
-            if c == b'\n' || (32..=126).contains(&c) {
+            if crate::wire::diagnostic(c) {
                 self.diagnostic.push(c);
             }
         }
@@ -257,33 +255,38 @@ impl Feed {
             if byte == b'\n' {
                 // A Windows shell or transport may use CRLF record endings.
                 if self.line.last() == Some(&b'\r') { self.line.pop(); }
-                // Login banners may precede the first sample.
-                if self.previous.is_none() && self.line == b"RF1 native" {
-                    if self.backend == Backend::Shell { return false; }
-                    panel.source = Source::Native;
-                } else if self.previous.is_none() && self.line == b"RF1 shell" {
-                    if self.backend == Backend::Native { return false; }
-                    panel.source = Source::Shell;
-                } else if self.line.starts_with(b"TT1 ") {
-                    if self.backend == Backend::Native && panel.source != Source::Native { return false; }
-                    let Some(raw) = decode(&self.line) else { return false; };
-                    if self.previous.is_none() { self.last_poll = now; }
-                    self.waiting = false;
-                    panel.update(raw.measure(self.previous.as_ref()), now);
-                    self.previous = Some(raw);
-                    if panel.state == State::Live { self.backoff = 2; }
-                } else if self.process_pending && self.line.starts_with(b"TP") {
-                    if self.discard {
-                        if self.line.starts_with(b"TPE") {
-                            self.process_pending = false;
-                            self.discard = false;
-                            if self.details.is_some() { self.process_poll = 0; }
-                        }
-                    } else if let Some(reader) = &mut self.details {
-                        if reader.ingest(&self.line, &mut panel.processes, now) {
-                            self.process_pending = false;
+                match crate::wire::reply(&self.line, self.previous.is_none(), self.process_pending) {
+                    Reply::Native => {
+                        if self.backend == Backend::Shell { return false; }
+                        panel.source = Source::Native;
+                    }
+                    Reply::Shell => {
+                        if self.backend == Backend::Native { return false; }
+                        panel.source = Source::Shell;
+                    }
+                    Reply::Host => {
+                        if self.backend == Backend::Native && panel.source != Source::Native { return false; }
+                        let Some(raw) = decode(&self.line) else { return false; };
+                        if self.previous.is_none() { self.last_poll = now; }
+                        self.waiting = false;
+                        panel.update(raw.measure(self.previous.as_ref()), now);
+                        self.previous = Some(raw);
+                        if panel.state == State::Live { self.backoff = 2; }
+                    }
+                    Reply::Processes => {
+                        if self.discard {
+                            if self.line.starts_with(b"TPE") {
+                                self.process_pending = false;
+                                self.discard = false;
+                                if self.details.is_some() { self.process_poll = 0; }
+                            }
+                        } else if let Some(reader) = &mut self.details {
+                            if reader.ingest(&self.line, &mut panel.processes, now) {
+                                self.process_pending = false;
+                            }
                         }
                     }
+                    Reply::Ignore => {}
                 }
                 self.line.clear();
             } else if self.line.len() >= LINE_LIMIT {
@@ -301,7 +304,7 @@ impl Feed {
             if now >= panel.retry_at { self.start(panel, now); }
             return;
         }
-        if now >= self.window + 1000 {
+        if now >= deadline(self.window, 1000) {
             self.window = now;
             self.traffic = 0;
         }
@@ -339,16 +342,16 @@ impl Feed {
             self.fail(panel, now, &reason);
             return;
         }
-        self.traffic += got as usize;
-        let limit = if self.process_pending || self.details.is_some() || self.process_poll >= self.window {
-            6 * 1024 * 1024
-        } else { 65536 };
-        if self.traffic > limit {
+        let details = self.process_pending || self.details.is_some() || self.process_poll >= self.window;
+        let Some(total) = crate::wire::traffic(self.traffic, got as usize, details) else {
             self.fail(panel, now, "Too much output from sampler");
-        } else if got > 0 && !self.ingest(panel, now, &buf[..got as usize]) {
+            return;
+        };
+        self.traffic = total;
+        if got > 0 && !self.ingest(panel, now, &buf[..got as usize]) {
             self.fail(panel, now, "Invalid sampler record");
         } else if (self.waiting && now >= self.timeout) ||
-                  (self.process_pending && now >= self.process_poll + CONNECT_MS) {
+                  (self.process_pending && now >= deadline(self.process_poll, CONNECT_MS)) {
             self.fail(panel, now, "Sampler timed out");
         } else if single && panel.state == State::Live {
             rf_stop(self.slot);

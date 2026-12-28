@@ -1,0 +1,287 @@
+//! Integer conversions at the boundary between OS counters and protocol units.
+//! These functions deliberately have no dependency on the OS bindings.
+
+/// Round a measured MHz clock to hundredths of GHz, ties up.
+#[total]
+pub fn ghz_hundredths(mhz: u64) -> u64
+    ensures {
+        result ≡ (mhz + 5) / 10
+    }
+{
+    ((mhz as u128 + 5) / 10) as u64
+}
+
+/// Only reporting CPUs contribute to either side of the average. Invalid
+/// readings, a full count or an unrepresentable sum leave both unchanged.
+#[total]
+pub fn add_frequency(sample: (u64, u64), value: u64, limit: u64) -> (u64, u64)
+    ensures {
+        ((0 < value) × (value ≤ limit) × (sample.0 + value ≤ 18446744073709551615)
+            × (sample.1 < 18446744073709551615) × (result.0 ≡ sample.0 + value)
+            × (result.1 ≡ sample.1 + 1))
+        ⊎ (((value ≡ 0) ⊎ (limit < value) ⊎ (18446744073709551615 < sample.0 + value)
+            ⊎ (sample.1 ≡ 18446744073709551615)) × (result ≡ sample))
+    }
+{
+    if value == 0 || value > limit || value > u64::MAX - sample.0 || sample.1 == u64::MAX {
+        return sample;
+    }
+    (sample.0 + value, sample.1 + 1)
+}
+
+/// Round a clock average to the nearest MHz, with half MHz ties up.
+/// The divisor includes the number of input units per MHz. Reject
+/// unusable averages and overflow of the rounding adjustment.
+#[total]
+pub fn mean_mhz(weight: u128, divisor: u128, limit: u64) -> Option<u64>
+    ensures {
+        elim result [
+            Some mhz ↦ (0 < divisor) × (0 < mhz) × (mhz ≤ limit)
+                × (weight + divisor / 2 ≤ 340282366920938463463374607431768211455)
+                × (mhz ≡ (weight + divisor / 2) / divisor)
+          | None ↦ (divisor ≡ 0)
+                ⊎ (340282366920938463463374607431768211455 < weight + divisor / 2)
+                ⊎ ((weight + divisor / 2) / divisor ≡ 0)
+                ⊎ (limit < (weight + divisor / 2) / divisor)
+        ]
+    }
+{
+    if divisor == 0 || weight > u128::MAX - divisor / 2 { return None; }
+    let mhz = (weight + divisor / 2) / divisor;
+    if mhz == 0 || mhz > limit as u128 { return None; }
+    Some(mhz as u64)
+}
+
+/// Preserve one, two or three decimal places from /proc/cpuinfo. The
+/// whole MHz and its decimal fraction must together fit the kHz range.
+#[total]
+pub fn linux_khz(mhz: u64, fraction: u64, digits: usize) -> Option<u64>
+    ensures {
+        elim result [
+            Some khz ↦ (0 < khz) × (khz ≤ 100000000)
+                × (((digits ≡ 1) × (fraction < 10) × (khz ≡ mhz * 1000 + fraction * 100))
+                    ⊎ ((digits ≡ 2) × (fraction < 100) × (khz ≡ mhz * 1000 + fraction * 10))
+                    ⊎ ((digits ≡ 3) × (fraction < 1000) × (khz ≡ mhz * 1000 + fraction)))
+          | None ↦ (digits ≡ 0) ⊎ (3 < digits) ⊎ (100000 < mhz)
+                ⊎ ((mhz ≡ 0) × (fraction ≡ 0)) ⊎ ((mhz ≡ 100000) × (0 < fraction))
+                ⊎ ((digits ≡ 1) × (10 ≤ fraction)) ⊎ ((digits ≡ 2) × (100 ≤ fraction))
+                ⊎ ((digits ≡ 3) × (1000 ≤ fraction))
+        ]
+    }
+{
+    let scale = match digits { 1 => 100, 2 => 10, 3 => 1, _ => return None };
+    if mhz > 100_000 || fraction >= 1000 / scale { return None; }
+    let khz = mhz * 1000 + fraction * scale;
+    if khz == 0 || khz > 100_000_000 { return None; }
+    Some(khz)
+}
+
+/// A voltage table contains increasing frequencies in Hz or kHz. The
+/// first entry determines the unit for all subsequent entries.
+#[total]
+pub fn voltage_khz(raw: u32, hz: bool, previous: u64) -> Option<u64>
+    ensures {
+        elim result [
+            Some khz ↦ (previous < khz) × (100000 ≤ khz) × (khz ≤ 10000000)
+                × elim hz [ true ↦ khz ≡ raw / 1000 | false ↦ khz ≡ raw ]
+          | None ↦ elim hz [
+                true ↦ (raw / 1000 ≤ previous) ⊎ (raw / 1000 < 100000) ⊎ (10000000 < raw / 1000)
+              | false ↦ (raw ≤ previous) ⊎ (raw < 100000) ⊎ (10000000 < raw)
+            ]
+        ]
+    }
+{
+    let khz = if hz { raw as u64 / 1000 } else { raw as u64 };
+    if khz <= previous || !(100_000..=10_000_000).contains(&khz) { return None; }
+    Some(khz)
+}
+
+/// IOReport rows are (kHz, actual cycles, reference cycles). Sum the
+/// weighted cycles and the divisor in units ready for mean_mhz.
+#[total]
+pub fn clock_step(acc: (u128, u128), old: (u64, u64, u64), new: (u64, u64, u64)) -> Option<(u128, u128)>
+    ensures {
+        elim result [
+            Some pair ↦ (0 < new.0) × (old.0 ≡ new.0) × (old.1 ≤ new.1) × (old.2 ≤ new.2)
+                × (pair.0 ≡ acc.0 + (new.1 - old.1) * new.0)
+                × (pair.1 ≡ acc.1 + (new.2 - old.2) * 1000)
+          | None ↦ (new.0 ≡ 0) ⊎ (old.0 ≢ new.0) ⊎ (new.1 < old.1) ⊎ (new.2 < old.2)
+                ⊎ (340282366920938463463374607431768211455 < acc.0 + (new.1 - old.1) * new.0)
+                ⊎ (340282366920938463463374607431768211455 < acc.1 + (new.2 - old.2) * 1000)
+        ]
+    }
+{
+    if old.0 != new.0 || new.0 == 0 || new.1 < old.1 || new.2 < old.2 { return None; }
+    let weight = (new.1 - old.1) as u128 * new.0 as u128;
+    let divisor = (new.2 - old.2) as u128 * 1000;
+    if weight > u128::MAX - acc.0 || divisor > u128::MAX - acc.1 { return None; }
+    Some((acc.0 + weight, acc.1 + divisor))
+}
+
+/// Every processor must have a complete chunk including an idle counter.
+#[total]
+pub fn mach_layout(processors: u32, length: usize, states: usize, idle: usize) -> bool
+    ensures {
+        (result ≡ true) ↔ ((0 < processors) × (processors ≤ 1048576)
+            × (idle < states) × (length ≡ processors * states))
+    }
+{
+    processors > 0 && processors <= 1_048_576 && idle < states
+        && length as u128 == processors as u128 * states as u128
+}
+
+/// Idle time is already included in Windows kernel time. Validate before
+/// rounding to milliseconds, even if a bad sample differs by only 100 ns.
+#[total]
+pub fn windows_ticks(kernel: i64, user: i64, idle: i64) -> Option<(u64, u64)>
+    ensures {
+        elim result [
+            Some pair ↦ (pos 0 ≤ℤ kernel) × (pos 0 ≤ℤ user) × (pos 0 ≤ℤ idle)
+                × (idle ≤ℤ kernel +ℤ user) × (pair.1 ≤ pair.0)
+                × (pos (pair.0 * 10000) ≤ℤ kernel +ℤ user)
+                × (kernel +ℤ user <ℤ pos ((pair.0 + 1) * 10000))
+                × (pos (pair.1 * 10000) ≤ℤ idle)
+                × (idle <ℤ pos ((pair.1 + 1) * 10000))
+          | None ↦ (kernel <ℤ pos 0) ⊎ (user <ℤ pos 0) ⊎ (idle <ℤ pos 0)
+                ⊎ (kernel +ℤ user <ℤ idle)
+        ]
+    }
+{
+    if kernel < 0 || user < 0 || idle < 0 { return None; }
+    let total = kernel as u64 + user as u64;
+    if idle as u64 > total { return None; }
+    Some((total / 10_000, idle as u64 / 10_000))
+}
+
+/// Native counters are added in source units before converting to
+/// microseconds, so two fractional readings can contribute a whole unit.
+#[total]
+pub fn process_time(kernel: u64, user: u64, divisor: u64) -> Option<u64>
+    ensures {
+        elim result [
+            Some ticks ↦ (0 < divisor) × (kernel + user ≤ 18446744073709551615)
+                × (ticks ≡ (kernel + user) / divisor)
+          | None ↦ (divisor ≡ 0) ⊎ (18446744073709551615 < kernel + user)
+        ]
+    }
+{
+    if divisor == 0 || user > u64::MAX - kernel { return None; }
+    Some((kernel + user) / divisor)
+}
+
+/// A process creation time uses the FILETIME epoch and 100 ns units.
+#[total]
+pub fn filetime_us(created: u64) -> Option<u64>
+    ensures {
+        elim result [
+            Some us ↦ (116444736000000000 ≤ created)
+                × (us ≡ (created - 116444736000000000) / 10)
+          | None ↦ (created < 116444736000000000)
+        ]
+    }
+{
+    const UNIX_EPOCH_100NS: u64 = 116_444_736_000_000_000;
+    if created < UNIX_EPOCH_100NS { return None; }
+    Some((created - UNIX_EPOCH_100NS) / 10)
+}
+
+/// Mach uses a rational nanosecond timebase. Invalid clocks are rejected
+/// by Timebase::new. Preserve saturation on long-running machines.
+#[total]
+pub fn mach_us(ticks: u64, numer: u32, denom: u32) -> u64
+    ensures {
+        ((denom ≡ 0) → result ≡ 0)
+        × ((0 < denom) → (
+            ((ticks * numer / (denom * 1000) ≤ 18446744073709551615)
+                × (result ≡ ticks * numer / (denom * 1000)))
+            ⊎ ((18446744073709551615 < ticks * numer / (denom * 1000))
+                × (result ≡ 18446744073709551615))))
+    }
+{
+    if denom == 0 { return 0; }
+    let us = ticks as u128 * numer as u128 / (denom as u128 * 1000);
+    if us > u64::MAX as u128 { u64::MAX } else { us as u64 }
+}
+
+/// Time since the Unix epoch, formed from the libproc start time fields.
+#[total]
+pub fn start_us(seconds: u64, micros: u64) -> Option<u64>
+    ensures {
+        elim result [
+            Some us ↦ (us ≡ seconds * 1000000 + micros)
+          | None ↦ (18446744073709551615 < seconds * 1000000 + micros)
+        ]
+    }
+{
+    let us = seconds as u128 * 1_000_000 + micros as u128;
+    if us > u64::MAX as u128 { None } else { Some(us as u64) }
+}
+
+/// Match a libproc response to the requested PID before narrowing the
+/// thread count. Sampling can race with a task exiting.
+#[total]
+pub fn mach_threads(request: i32, pid: u32, threads: i32) -> Option<u32>
+    ensures {
+        elim result [
+            Some count ↦ (0 < pid) × (pos pid ≡ request) × (pos count ≡ threads)
+          | None ↦ (request ≤ℤ pos 0) ⊎ (pos pid ≢ request) ⊎ (threads <ℤ pos 0)
+        ]
+    }
+{
+    if request <= 0 || request as u32 != pid || threads < 0 { return None; }
+    Some(threads as u32)
+}
+
+/// Scale a Linux uptime to hundredths without crossing the exact wire range.
+#[total]
+pub fn uptime_cs(seconds: u64, hundredths: u64, limit: u64) -> Option<u64>
+    ensures {
+        elim result [
+            Some cs ↦ (hundredths < 100) × (cs ≡ seconds * 100 + hundredths)
+                × (cs ≤ limit)
+          | None ↦ (100 ≤ hundredths) ⊎ (limit < seconds * 100 + hundredths)
+        ]
+    }
+{
+    let value = seconds as u128 * 100 + hundredths as u128;
+    if hundredths >= 100 || value > limit as u128 { None } else { Some(value as u64) }
+}
+
+/// Match the Linux probe's fallback when MemAvailable is missing. All
+/// additions in the exact-integer range have the same result in awk.
+/// On crossing that range, defer to the probe's floating-point order.
+#[total]
+pub fn available_kib(total: u64, free: u64,
+    buffers: u64, cached: u64, reclaimable: u64, shared: u64) -> Option<u64>
+    ensures {
+        elim result [
+            Some kib ↦ (free + buffers + cached + reclaimable ≤ 9007199254740991)
+                × (kib ≤ total) × (kib ≤ free + buffers + cached + reclaimable - shared)
+                × ((kib ≡ total) ⊎ (kib ≡ free + buffers + cached + reclaimable - shared))
+          | None ↦ (9007199254740991 < free + buffers + cached + reclaimable)
+        ]
+    }
+{
+    let sum = free as u128 + buffers as u128 + cached as u128 + reclaimable as u128;
+    if sum > 9_007_199_254_740_991 { return None; }
+    if shared >= sum as u64 { return Some(0); }
+    let kib = sum as u64 - shared;
+    Some(if kib > total { total } else { kib })
+}
+
+/// The app-page contribution excludes purgeable pages. Mach counts wired
+/// and physically compressed pages separately. Underflow in either
+/// subtraction means zero app pages or zero available bytes.
+#[total]
+pub fn mach_available_kib(bytes: u64, page: u64,
+    internal: u32, purgeable: u32, wired: u32, compressed: u32) -> u64
+    ensures {
+        (result ≤ bytes / 1024)
+        × (result ≡ (bytes - (internal - purgeable + wired + compressed) * page) / 1024)
+    }
+{
+    let app = internal.saturating_sub(purgeable);
+    let used = (app as u128 + wired as u128 + compressed as u128) * page as u128;
+    if used >= bytes as u128 { return 0; }
+    (bytes - used as u64) / 1024
+}

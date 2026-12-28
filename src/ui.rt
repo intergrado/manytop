@@ -17,6 +17,15 @@ impl View {
     pub fn new() -> Self {
         Self { selected: 0, zoom: false, help: false, frozen: false, process_page: 0 }
     }
+
+    pub fn back(&mut self) {
+        if self.help {
+            self.help = false;
+        } else if self.zoom {
+            self.zoom = false;
+            self.process_page = 0;
+        }
+    }
 }
 
 fn totals(panels: &[Panel], now: u64, options: &Options) -> (usize, u16, u16) {
@@ -158,6 +167,7 @@ fn help(c: &mut Canvas) {
         ("+ / -", "Interval +1s / -1s (1 to 60 seconds)"),
         ("Click", "Select a tile or use a control"),
         ("Double-click", "Open details or return to grid"),
+        ("Right-click", "Go back one level, like Esc"),
         ("Wheel", "Page through hosts or processes"),
         ("Space", "Freeze display while sampling continues"),
         ("r", "Reconnect the selected machine"),

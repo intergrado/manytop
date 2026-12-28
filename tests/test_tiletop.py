@@ -350,8 +350,8 @@ def mouse_report(x, y, button=0, end="M"):
     return f"\033[<{button};{x};{y}{end}".encode()
 
 
-def click(x, y):
-    return mouse_report(x, y) + mouse_report(x, y, end="m")
+def click(x, y, button=0):
+    return mouse_report(x, y, button=button) + mouse_report(x, y, button=button, end="m")
 
 
 class Interactive(Terminal, MockSSH):
@@ -432,6 +432,35 @@ class Interactive(Terminal, MockSSH):
             live = self.frame(m, click(*self.locate(frozen, "resume")))
             self.assertNotIn("FROZEN", live)
 
+    def test_mouse_right_click_goes_back(self):
+        with self.tty("--demo", "--ascii") as (m, _, _proc):
+            help_view = self.frame(m, b"\x1b[C\r?")
+            self.assertIn("Close help", help_view)
+            right_click = click(*self.locate(help_view, "[+]"), button=2)
+
+            details = self.frame(m, right_click)
+            self.assertNotIn("Close help", details)
+            self.assertIn("birch-02", details)
+            self.assertIn("PROCESSES", details)
+            self.assertIn(" 1s ", details.splitlines()[0])
+
+            grid = self.frame(m, right_click)
+            self.assertNotIn("PROCESSES", grid)
+            self.assertIn("+> 02 birch-02", grid)
+            self.assertIn(" 1s ", grid.splitlines()[0])
+
+            grid = self.frame(m, click(*self.locate(grid, "atlas-01"), button=2))
+            self.assertIn("+> 02 birch-02", grid)
+            self.assertNotIn("PROCESSES", grid)
+
+    def test_mouse_legacy_right_click_goes_back(self):
+        with self.tty("--demo", "--ascii") as (m, _, _proc):
+            self.assertIn("PROCESSES", self.frame(m, b"\r"))
+            # Legacy X10 button bytes are 32 + 2 for right press and 32 + 3 for release.
+            grid = self.frame(m, b"\x1b[M\x22&&\x1b[M\x23&&")
+            self.assertNotIn("PROCESSES", grid)
+            self.assertIn("+> 01 atlas-01", grid)
+
     def test_mouse_timing_and_legacy_coordinates(self):
         with self.tty("--demo", "--ascii", w=120, h=32) as (m, _, _proc):
             # A legacy X10 event with the character 'q' as its column byte.
@@ -447,7 +476,7 @@ class Interactive(Terminal, MockSSH):
             x, y = self.locate(self.frame(m), "birch-02")
             malformed = f"\033[<0;{x};{y};1M".encode()
             malformed += b"\033[<0;bad;43M\033[<0;0;1M\033[<0;999999999999999999999999999999999999999;1M"
-            ignored = self.frame(m, mouse_report(x, y, button=2) + malformed)
+            ignored = self.frame(m, mouse_report(x, y, button=1) + malformed)
             self.assertIn("+> 01 atlas-01", ignored)
 
             report = click(x, y)

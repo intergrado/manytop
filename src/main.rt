@@ -128,10 +128,7 @@ fn watch(options: &mut Options, feeds: &mut [Feed], panels: &mut [Panel]) -> u8 
         }
         if keys.expire(now) {
             pointer = Pointer::new();
-            if view.help { view.help = false; } else {
-                view.zoom = false;
-                view.process_page = 0;
-            }
+            view.back();
             dirty = true;
         }
         let (w, h) = size(false);

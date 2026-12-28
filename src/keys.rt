@@ -14,8 +14,6 @@ pub fn act(view: &mut View, key: u8, grid: Grid, count: usize) -> Action {
     match key {
         b'q' | b'Q' | 3 | 4 => return Action::Quit,
         b'?' => view.help = !view.help,
-        27 if view.help => view.help = false,
-        27 => view.zoom = false,
         12 => return Action::Redraw,
         _ if view.help => {}
         b'+' | b'=' => return Action::Interval(true),
@@ -67,10 +65,14 @@ impl Pointer {
         };
         let previous = self.last.take();
         if x >= grid.width || y >= grid.height { return Action::None; }
+        if button == 2 {
+            view.back();
+            return Action::None;
+        }
         if button == 64 || button == 65 {
             return act(view, if button == 64 { b'[' } else { b']' }, grid, count);
         }
-        // Ignore motion, modified clicks and non-primary buttons.
+        // Only a plain left press activates controls or selects a tile.
         if button != 0 { return Action::None; }
         if let Some(key) = scene.and_then(|frame| frame.key_at(x, y)) {
             return act(view, key, grid, count);

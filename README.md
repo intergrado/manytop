@@ -36,6 +36,7 @@ Each remote machine needs a Linux `/proc` filesystem, a shell that can run a quo
 | --- | --- |
 | Click a tile | Select that machine, including when you click its title or border |
 | Double-click a tile | Open the machine's details. Double-click again to return to the grid. |
+| Right-click anywhere | Go back one level, like `Esc`. Close help first, then return from details to the grid. On the grid, the selection stays put. |
 | Click `[+]` / `[-]` | Add or subtract one second from the sampling interval for all hosts |
 | Scroll up or down | Page through processes in details or machines in the grid |
 | Click a footer shortcut | Use the displayed action, including freeze, retry, help and quit |

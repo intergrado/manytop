@@ -31,6 +31,7 @@ Keys     arrows / Tab select   Enter details   Space freeze   r reconnect
          ? help                Esc back        q quit
 
 Mouse    click to select, double-click for details or to return
+         right-click to go back one level, like Esc
          [+] / [-] adjust the interval, scroll to change pages
 
 Examples
@@ -135,7 +136,7 @@ pub fn parse(tty: bool) -> Result<Option<Options>, String> {
                 return Ok(None);
             }
             "-V" | "--version" => {
-                println!("tiletop 0.3.1");
+                println!("tiletop 0.3.2");
                 return Ok(None);
             }
             "--once" => opts.once = true,

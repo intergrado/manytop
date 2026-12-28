@@ -150,6 +150,34 @@ class Cli(MockSSH):
         path.write_text("a" * 65537)
         self.cli("--once", "-f", path, status=2)
 
+    def test_local_hostname_argument(self):
+        hostname = os.uname().nodename
+        text = self.cli("--once", hostname, HOSTNAME=f"other-{hostname}")
+        self.assertTrue(text.startswith(f"{hostname}  CPU "))
+        self.assertFalse((self.directory / "hosts").exists())
+
+    def test_local_short_name_and_loopback(self):
+        short = os.uname().nodename.split(".", 1)[0]
+        entries = [short, "localhost", "127.0.0.1", "::1", "[::1]"]
+        text = self.cli("--once", "--", *entries)
+        self.assertEqual([line.split("  CPU ", 1)[0] for line in text.splitlines()], entries)
+        self.assertFalse((self.directory / "hosts").exists())
+
+    def test_local_hostname_in_host_file(self):
+        hostname = os.uname().nodename.rstrip(".")
+        alias = f"other-{hostname}"
+        lookalike = f"{hostname}-worker"
+        qualified = f"{hostname}.example.invalid"
+        entries = [hostname.swapcase(), alias, f"{hostname}.", lookalike,
+                   f"ops@{hostname}", qualified]
+        path = self.directory / "hosts.txt"
+        path.write_text("\n".join(entries) + "\n")
+
+        text = self.cli("--once", "-f", path, HOSTNAME=alias)
+        self.assertEqual([line.split("  CPU ", 1)[0] for line in text.splitlines()], entries)
+        self.assertCountEqual((self.directory / "hosts").read_text().splitlines(),
+                              [alias, lookalike, qualified])
+
     def test_embedded_script(self):
         text = self.cli("--once", "local-script", "--local")
         self.assertEqual(text.count("%"), 4)

@@ -14,7 +14,11 @@ The bundled executable runs on **x86-64 Linux with AVX2 and glibc 2.34 or newer*
 ./tiletop --local ops@buildbox workstation
 ```
 
-Replace the example names with destinations you already use with `ssh machine`. Running `tiletop` without arguments monitors just this machine. Try `tiletop --demo 6` to explore a different grid without opening any connections.
+Replace the example names with your own machines. Running `tiletop` without arguments monitors just this machine. Try `tiletop --demo 6` to explore a different grid without opening any connections.
+
+**Local detection.** You can use the same host list on every machine. Tiletop reads the local hostname from Linux and samples matching entries directly, including process details. This works for arguments and host files. The label stays exactly as entered. A username on a matching entry affects the label only. Local sampling runs as the user who launched Tiletop.
+
+Names match the full kernel hostname or its short form, ignoring case and a trailing dot. `localhost`, `127.0.0.1`, `::1` and `[::1]` also use local counters. Other names go to SSH, including aliases and names in other domains. Tiletop does no DNS lookups to decide whether to skip SSH. Use `--local` to include this machine explicitly.
 
 Use an 80×24 or larger terminal. A UTF-8 font with Braille and box drawing characters gives the best result. Use `--ascii` for a limited font. `--no-color` and a nonempty `NO_COLOR` disable colors. `--color` switches them back on.
 
@@ -22,7 +26,7 @@ Use an 80×24 or larger terminal. A UTF-8 font with Braille and box drawing char
 
 Verify each host's identity with a normal SSH login first. Tiletop needs noninteractive authentication, typically a key or a running SSH agent. A quick check is `ssh -o BatchMode=yes atlas true`. Put custom ports, usernames, identity files and jump hosts in `~/.ssh/config` and pass the aliases to Tiletop.
 
-Each destination gets its own persistent `ssh` process. The client requests strict host key checking and disables prompts, agent forwarding, X11 forwarding, configured port forwards and connection sharing. Your SSH config still controls routing and credentials. A failure affects only that tile. Retries start after two seconds and back off to thirty seconds. Hit `r` to retry now.
+Each remote destination gets its own persistent `ssh` process. The client requests strict host key checking and disables prompts, agent forwarding, X11 forwarding, configured port forwards and connection sharing. Your SSH config still controls routing and credentials. A failure affects only that tile. Retries start after two seconds and back off to thirty seconds. Hit `r` to retry now.
 
 Each remote machine needs a Linux `/proc` filesystem, a shell that can run a quoted command, `sh` and `awk`. The process view also uses `getconf` for the clock frequency and memory page size. The client sends an embedded shell loop in the remote command. It reads the counters with normal user permissions. It installs no remote software, creates no remote files and needs no root access. The remote CPU architecture can differ from the client's.
 

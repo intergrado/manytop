@@ -11,7 +11,7 @@ Usage    tiletop [options] [user@host ...]
          tiletop --demo [N]
 
   -l, --local         Include this machine (default if no hosts are given)
-  -f, --file FILE     Add SSH destinations from FILE, one per line
+  -f, --file FILE     Add machines from FILE, one per line
   -i, --interval N    Sample every N seconds (1–60, default 1)
   -d, --demo [N]      Simulate N machines, 4 by default. Never connects.
       --once          Print one line per machine and exit
@@ -22,8 +22,9 @@ Usage    tiletop [options] [user@host ...]
   -h, --help          Show this help
   -V, --version       Show the version
 
-Up to 64 Linux hosts. Use SSH aliases for ports, keys and jump hosts.
-Verify each host first with ssh. Tiletop never prompts for passwords.
+This machine's hostname and localhost are sampled locally, without SSH.
+Use SSH aliases for remote ports, keys and jump hosts. Up to 64 hosts.
+Verify remote hosts first with ssh. Tiletop never prompts for passwords.
 
 Keys     arrows / Tab select   Enter details   Space freeze   r reconnect
          + / - interval (slower / faster)      [ ] page through processes
@@ -38,6 +39,20 @@ Examples
 pub struct Target {
     pub name: String,
     pub local: bool,
+}
+
+// Compare the host part only. Keep the original destination as the label.
+// A short local name must not match an unrelated, fully qualified host.
+fn is_local(destination: &str, hostname: &str) -> bool {
+    let host = destination.split_once('@').map(|(_, host)| host).unwrap_or(destination);
+    let host = host.strip_suffix('.').unwrap_or(host);
+    if host.is_empty() { return false; }
+    if host.eq_ignore_ascii_case("localhost") || matches!(host, "127.0.0.1" | "::1" | "[::1]") {
+        return true;
+    }
+    let full = hostname.strip_suffix('.').unwrap_or(hostname);
+    let short = full.split_once('.').map(|(name, _)| name).unwrap_or(full);
+    host.eq_ignore_ascii_case(full) || host.eq_ignore_ascii_case(short)
 }
 
 #[derive(Drop)]
@@ -117,7 +132,7 @@ pub fn parse(tty: bool) -> Result<Option<Options>, String> {
                 return Ok(None);
             }
             "-V" | "--version" => {
-                println!("tiletop 0.2.0");
+                println!("tiletop 0.2.1");
                 return Ok(None);
             }
             "--once" => opts.once = true,
@@ -161,6 +176,12 @@ pub fn parse(tty: bool) -> Result<Option<Options>, String> {
     if !tty && !opts.once { opts.snapshot = true; }
     if opts.targets.is_empty() && opts.demo == 0 {
         append(&mut opts.targets, "local", true)?;
+    }
+    if opts.targets.iter().any(|target| !target.local) {
+        let hostname = crate::os::hostname().unwrap_or_default();
+        for target in &mut opts.targets {
+            target.local = target.local || is_local(&target.name, &hostname);
+        }
     }
     Ok(Some(opts))
 }

@@ -226,9 +226,8 @@ class Cli(MockSSH):
         self.assertEqual(self.cli("--demo", "64", "--once").count("CPU "), 64)
         self.assertFalse((self.directory / "hosts").exists())
 
-    def test_chart_fill_has_only_the_row_gradient(self):
-        # Both demo plots have rows containing their upper edge and interior at this size.
-        snapshot = self.cli("--demo", "1", "--snapshot", "--color",
+    def chart_colors(self, *hosts):
+        snapshot = self.cli(*hosts, "--snapshot", "--color",
                             COLUMNS="90", LINES="38")
         plots = {"CPU": [], "MEM": []}
         metric = None
@@ -249,15 +248,42 @@ class Cli(MockSSH):
                     colors.add(foreground)
             if colors:
                 plots[metric].append(colors)
-        for metric, rows in plots.items():
+        return plots
+
+    def test_chart_gradient_peaks_at_the_highest_occupied_row(self):
+        # Both demo plots have rows containing their upper edge and interior at this size.
+        brightest = {"CPU": "41;158;158", "MEM": "133;106;186"}
+        for metric, rows in self.chart_colors("--demo", "1").items():
             with self.subTest(metric=metric):
                 self.assertGreater(len(rows), 1)
                 for colors in rows:
                     self.assertEqual(len(colors), 1, colors)
                     self.assertNotIn(None, colors)
+                self.assertEqual(rows[0], {brightest[metric]})
                 brightness = [sum(map(int, next(iter(colors)).split(";"))) for colors in rows]
                 self.assertEqual(brightness, sorted(brightness, reverse=True))
                 self.assertGreater(brightness[0], brightness[-1])
+
+    def test_chart_gradient_range_tracks_each_metric(self):
+        # Deliver all three readings atomically so a one-shot renderer sees
+        # two measured intervals before it closes the connection.
+        (self.directory / "ssh").write_text(r"""#!/usr/bin/env python3
+import os, sys
+assert os.read(0, 2) == b"g\n"
+idle, free = (50, 0) if sys.argv[-2] == "half-cpu" else (0, 500)
+batch = "".join(f"TT1 {100*i} {idle*(i-1)} 1000 {free} 1 {100*i} {idle*(i-1)}\n" for i in (1, 2, 3))
+os.write(1, batch.encode())
+""")
+        half_cpu = self.chart_colors("half-cpu")
+        half_mem = self.chart_colors("half-mem")
+        for metric, half, full, middle, darkest in [
+            ("CPU", half_cpu, half_mem, "29;101;109", "25;64;74"),
+            ("MEM", half_mem, half_cpu, "85;68;121", "48;41;75"),
+        ]:
+            with self.subTest(metric=metric):
+                self.assertEqual(half[metric][0], full[metric][0])
+                self.assertEqual(half[metric][-1], {middle})
+                self.assertEqual(full[metric][-1], {darkest})
 
     def test_multi_page_snapshot(self):
         text = self.cli("--demo", "13", "--snapshot", COLUMNS="56", LINES="15")

@@ -34,36 +34,40 @@ fn dots(distance: usize, right: bool) -> u32 {
     else { [64, 4, 2, 1][distance] }
 }
 
-fn shade(cpu: bool, height: usize, row: usize) -> u32 {
-    let level = (row * 4 / height).min(3);
-    if cpu { [0x19404a, 0x19555e, 0x20747c, 0x299e9e][level] }
-    else { [0x30294b, 0x473b66, 0x624d8c, 0x856aba][level] }
+fn channel(a: u32, b: u32, weight: u32) -> u32 {
+    ((a & 255) * (1000 - weight) + (b & 255) * weight + 500) / 1000
+}
+
+// One palette for the whole plot. The highest occupied row gets the bright
+// endpoint. At a 50% peak the floor starts halfway along the same ramp.
+fn gradient(cpu: bool, peak: usize, top: usize) -> Vec<u32> {
+    let stops = if cpu { [0x19404a, 0x19555e, 0x20747c, 0x299e9e] }
+        else { [0x30294b, 0x473b66, 0x624d8c, 0x856aba] };
+    let mut colors = Vec::with_capacity(top + 1);
+    for row in 0..=top {
+        let depth = (peak * (top - row) + top / 2) / top.max(1);
+        let position = (1000 - depth) * 3;
+        let i = (position / 1000).min(2);
+        let weight = (position - i * 1000) as u32;
+        let (a, b) = (stops[i], stops[i + 1]);
+        let red = channel(a >> 16, b >> 16, weight);
+        let green = channel(a >> 8, b >> 8, weight);
+        colors.push((red << 16) | (green << 8) | channel(a, b, weight));
+    }
+    colors
 }
 
 fn value(p: &Point, cpu: bool) -> u16 {
     if cpu { p.cpu } else { p.mem }
 }
 
-pub fn chart(c: &mut Canvas, r: Rect, points: &[Point], cpu: bool) {
-    if r.w < 2 || r.h == 0 || points.len() < 2 { return; }
-    let points = &points[points.len().saturating_sub(r.w)..];
+fn resample(points: &[Point], width: usize, cpu: bool) -> Vec<u16> {
+    let mut columns = Vec::with_capacity(width);
     let start = points[0].at;
     let span = points[points.len() - 1].at.saturating_sub(start);
     let mut next = 1;
-    let floor = r.y + r.h - 1;
-    let scale = r.h * 4 - 1;
-    let mut previous = None;
-    for x in 0..r.w {
-        let age = r.w - x - 1;
-        let col = r.x + x;
-        if age % 10 == 0 {
-            for y in 0..r.h {
-                if c.color || (y + 1 == r.h && r.h > 2) {
-                    c.put(col, r.y + y, '·', GUIDE);
-                }
-            }
-        }
-        let time = start + span * x as u64 / (r.w - 1) as u64;
+    for x in 0..width {
+        let time = start + span * x as u64 / (width - 1) as u64;
         while next + 1 < points.len() && points[next].at <= time { next += 1; }
         let left = points[next - 1];
         let right = points[next];
@@ -73,14 +77,40 @@ pub fn chart(c: &mut Canvas, r: Rect, points: &[Point], cpu: bool) {
             let n = value(&left, cpu) as u64 * (duration - elapsed) + value(&right, cpu) as u64 * elapsed;
             ((n + duration / 2) / duration) as u16
         };
-        if r.h == 1 || c.ascii {
-            let at = ((r.h - 1) * v as usize + 500) / 1000;
-            // A single-row sparkline encodes height within each glyph.
-            let color = if r.h == 1 { shade(cpu, 1000, v as usize) } else { shade(cpu, r.h, at) };
-            c.put(col, floor - at, bar(v, c.ascii), color);
-            continue;
+        columns.push(v);
+    }
+    columns
+}
+
+pub fn chart(c: &mut Canvas, r: Rect, points: &[Point], cpu: bool) {
+    if r.w < 2 || r.h == 0 || points.len() < 2 { return; }
+    let points = &points[points.len().saturating_sub(r.w)..];
+    let columns = resample(points, r.w, cpu);
+    let floor = r.y + r.h - 1;
+    let dots_per_row = if c.ascii || r.h == 1 { 1 } else { 4 };
+    let scale = r.h * dots_per_row - 1;
+    // Irregular sample times can put a peak between two terminal columns.
+    // Use the measured peak for the range and the drawn peak for alignment.
+    let peak = points.iter().map(|p| value(p, cpu)).max().unwrap_or(0);
+    let drawn = columns.iter().copied().max().unwrap_or(0);
+    let highest = ((drawn as usize * scale + 500) / 1000) / dots_per_row;
+    let colors = gradient(cpu, peak as usize, highest);
+    let mut previous = None;
+    for (x, &v) in columns.iter().enumerate() {
+        let age = r.w - x - 1;
+        let col = r.x + x;
+        if age % 10 == 0 {
+            for y in 0..r.h {
+                if c.color || (y + 1 == r.h && r.h > 2) {
+                    c.put(col, r.y + y, '·', GUIDE);
+                }
+            }
         }
         let b = (v as usize * scale + 500) / 1000;
+        if dots_per_row == 1 {
+            c.put(col, floor - b, bar(v, c.ascii), colors[b]);
+            continue;
+        }
         let old = previous.unwrap_or(b);
         let a = (old + b + 1) / 2;
         previous = Some(b);
@@ -95,7 +125,7 @@ pub fn chart(c: &mut Canvas, r: Rect, points: &[Point], cpu: bool) {
                 if join_b || (c.color && h < b) { mask |= dots(dy, true); }
             }
             if mask == 0 { continue; }
-            c.put(col, floor - row, char::from_u32(0x2800 + mask).unwrap_or(' '), shade(cpu, r.h, row));
+            c.put(col, floor - row, char::from_u32(0x2800 + mask).unwrap_or(' '), colors[row]);
         }
     }
 }

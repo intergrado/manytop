@@ -1,17 +1,29 @@
-# ManyTop
+# ManyTop — Monitor multiple servers over SSH
 
-ManyTop is a terminal system monitor for multiple machines. Watch **Linux, Windows and macOS** hosts over SSH in one grid. Four machines get a 2×2 grid with CPU and memory history. Double-click a tile or press **Enter** to inspect individual CPUs and processes ranked by their current CPU usage.
+ManyTop is a **multi-host system monitor** for **Linux, macOS and Windows**. Compare live CPU and memory (RAM) usage across up to 64 machines in one terminal dashboard. Double-click a host or press **Enter** to see per-core activity and processes ranked by current CPU usage.
 
-![ManyTop dashboard showing four simulated machines](docs/preview.png)
+[Download the latest release](https://github.com/intergrado/manytop/releases/latest) · [Linux](#linux) · [macOS](#macos) · [Windows](#windows) · [SSH setup](#connect-to-remote-machines) · [Controls](#controls)
 
-**One executable per platform runs both the dashboard and the native collector.** Mix operating systems and CPU types in the same grid. ManyTop reads local counters directly and keeps one SSH connection open per remote host. There is no background service or extra listening port.
+![ManyTop terminal dashboard with CPU and memory history for four simulated hosts in a 2×2 grid](docs/preview.png)
+
+## Quick start
+
+After installing ManyTop, run `manytop --demo` to try the interactive terminal UI (TUI) with four simulated hosts. Demo mode works offline.
 
 ```sh
-manytop --demo             # Try the controls without connecting anywhere
-manytop                    # Watch this computer
-manytop atlas birch cinder delta
-manytop --local -i 3 ops@buildbox
+manytop                          # Watch this computer
+manytop --local web db build     # This computer and three SSH hosts
+manytop -i 3 ops@buildbox db     # Refresh every three seconds
+manytop --once web db build      # Print one CPU and memory report per host
 ```
+
+Use the same hostnames and aliases you use with `ssh`. For example, `manytop --local web db build` puts your workstation, web server, database server and build machine in a 2×2 grid. Press **Tab** to select a host, **Enter** for its process list and **Esc** to return to the grid.
+
+### How remote monitoring works
+
+- **One connection per host.** ManyTop reads local counters directly and keeps an SSH session open for each remote machine. It requests process lists only while you have a host open in detail view.
+- **Agentless Linux monitoring.** ManyTop can read Linux `/proc` counters over SSH with `sh` and `awk`. You can try it on an existing homelab or VPS without installing a remote agent.
+- **Native collectors for all three operating systems.** The same executable runs the dashboard and the collector. Your grid can mix x86 and ARM machines. SSH starts the collector on demand, with no background service or extra listening port.
 
 ## Install ManyTop 0.7.0
 
@@ -120,7 +132,9 @@ The refresh interval defaults to **1 second**. Start at a different interval wit
 
 ## Reading the dashboard
 
-![ManyTop detail view with simulated processes sorted by interval CPU usage](docs/details.png)
+![ManyTop process monitor showing per-core activity, RAM usage and processes sorted by CPU usage](docs/details.png)
+
+If you use `top`, `htop` or `btop` on individual servers, the grid helps you decide which machine to investigate first. Open the busiest host and press **Space** to freeze the process list while you read it. Sampling continues in the background.
 
 - **CPU** shows the share of busy time across logical CPUs between two readings. Idle time counts as inactive, as does Linux I/O wait. Individual CPU bars cover up to 128 CPUs. When space is tight, each group shows its busiest CPU.
 - **MEM** shows used physical memory out of total RAM. Linux uses `MemTotal − MemAvailable` when available. Windows reports total minus available physical RAM. macOS estimates use from nonpurgeable application, wired and compressed memory. These host counters can differ from container limits.

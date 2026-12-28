@@ -3,3 +3,6 @@
 *.rt text eol=lf
 tools/* text eol=lf
 *.png binary
+
+# Exclude the cross-platform test harness from GitHub's language statistics.
+tests/** -linguist-detectable

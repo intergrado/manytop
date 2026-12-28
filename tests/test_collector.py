@@ -102,6 +102,11 @@ class Collector(Terminal, MockSSH):
         self.program.symlink_to(APP)
         self.assertIn(b", native)", self.run_app("--backend", "native", "--once", "local-script"))
 
+    def test_discovery_can_use_legacy_collector_during_upgrade(self):
+        old = self.installed.with_name("rackfinch")
+        old.symlink_to(APP)
+        self.assertIn(b", native)", self.run_app("--backend", "native", "--once", "local-script"))
+
     def test_native_first_command_needs_no_posix_shell(self):
         # A Windows OpenSSH server can execute this command from cmd.exe or
         # PowerShell. No POSIX script or shell metacharacter reaches it.

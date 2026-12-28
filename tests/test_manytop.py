@@ -576,8 +576,12 @@ class Interactive(Terminal, MockSSH):
 
     def test_recent_cpu_sort_and_demand(self):
         with self.tty("ranked", "-i", "20") as (m, _, _proc):
-            time.sleep(0.25)
             path = self.directory / "requests"
+            deadline = time.monotonic() + 4
+            while not path.exists() or not path.stat().st_size:
+                if time.monotonic() >= deadline:
+                    self.fail(f"SSH fixture did not receive its first request\n{self.frame(m)}")
+                time.sleep(0.02)
             self.assertEqual(path.read_text().split(), ["g"])
             self.assertIn("PROCESSES", self.frame(m, b"\r"))
             time.sleep(1.35)

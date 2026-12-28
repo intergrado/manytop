@@ -1,11 +1,11 @@
 #!/bin/sh
 
-case "${1-}" in
-    [1-9]|[1-5][0-9]|60) ;;
-    *) exit 2 ;;
-esac
-
-while :; do
+while IFS= read -r mode; do
+    case "$mode" in
+        p) sample_processes; continue ;;
+        g) ;;
+        *) exit 2 ;;
+    esac
     LC_ALL=C awk '
         BEGIN {
             # Stay within the exact integer range of double-precision awk.
@@ -58,5 +58,4 @@ while :; do
                 aggregate_total, aggregate_idle, mem_total, available, cpus, pairs
         }
     ' /proc/stat /proc/meminfo || exit 1
-    sleep "$1" || exit
 done

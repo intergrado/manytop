@@ -57,6 +57,7 @@ pub struct Panel {
     pub sampled_at: u64,
     pub retry_at: u64,
     pub error: String,
+    pub processes: crate::process::List,
 }
 
 impl Panel {
@@ -64,6 +65,7 @@ impl Panel {
         Self {
             target, state: State::Connecting, stats: None, history: Vec::new(),
             sampled_at: 0, retry_at: 0, error: String::new(),
+            processes: crate::process::List::new(),
         }
     }
 
@@ -89,7 +91,7 @@ impl Panel {
     }
 }
 
-fn counter(field: &str) -> Option<u64> {
+pub fn counter(field: &str) -> Option<u64> {
     if field.is_empty() || field.len() > 16 || !field.bytes().all(|c| c.is_ascii_digit()) {
         return None;
     }

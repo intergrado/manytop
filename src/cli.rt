@@ -25,8 +25,9 @@ Usage    tiletop [options] [user@host ...]
 Up to 64 Linux hosts. Use SSH aliases for ports, keys and jump hosts.
 Verify each host first with ssh. Tiletop never prompts for passwords.
 
-Keys     arrows / Tab select   Enter zoom   Space freeze   r reconnect
-         [ ] page              ? help       Esc back       q quit
+Keys     arrows / Tab select   Enter details   Space freeze   r reconnect
+         + / - interval (slower / faster)      [ ] page through processes
+         ? help                Esc back        q quit
 
 Examples
   tiletop atlas boreal coral delta
@@ -116,7 +117,7 @@ pub fn parse(tty: bool) -> Result<Option<Options>, String> {
                 return Ok(None);
             }
             "-V" | "--version" => {
-                println!("tiletop 0.1.0");
+                println!("tiletop 0.2.0");
                 return Ok(None);
             }
             "--once" => opts.once = true,

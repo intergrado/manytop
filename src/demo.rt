@@ -2,6 +2,32 @@
 //! Each workload has a distinct rhythm, with a slowly changing working set.
 use crate::cli::Target;
 use crate::metrics::{Panel, Stats, HISTORY};
+use crate::process::Row;
+
+fn processes(panel: &mut Panel, tick: usize, now: u64) {
+    let names = ["renderer", "compiler", "indexer", "preview", "worker", "encoder",
+                 "sync", "scheduler", "database", "shell", "logger", "queue"];
+    let mut total = 0u64;
+    if let Some(stats) = &panel.stats {
+        total = stats.cpu.unwrap_or(0) as u64 * stats.cpus as u64;
+    }
+    let mut rows = Vec::new();
+    for i in 0..48 {
+        let weight = if i == 47 { 100 } else { (wave(tick + i * 5, 37) / 3 + 8) as u64 };
+        let cpu = total * weight / 100;
+        total -= cpu;
+        rows.push(Row {
+            pid: (710 + i * 13) as u64,
+            name: format!("{}-{}", names[i % names.len()], i / names.len() + 1),
+            state: if cpu > 500 { "R" } else { "S" }.to_string(),
+            threads: cpu / 1000 + 1, rss_kib: 1_872_000 / (i + 1) as u64, cpu: Some(cpu),
+        });
+    }
+    rows.sort_unstable_by_key(|r| (u64::MAX - r.cpu.unwrap_or(0), r.pid));
+    panel.processes.rows = rows;
+    panel.processes.message.clear();
+    panel.processes.updated = now;
+}
 
 fn wave(t: usize, period: usize) -> i32 {
     let phase = (t % period) * 200 / period;
@@ -53,6 +79,7 @@ pub fn seed(count: usize, now: u64, interval: u64) -> Vec<Panel> {
             panel.update(stats(index, i), i as u64 * interval * 1000);
         }
         panel.sampled_at = now;
+        processes(&mut panel, index * 13, now);
         panels.push(panel);
     }
     panels
@@ -61,7 +88,9 @@ pub fn seed(count: usize, now: u64, interval: u64) -> Vec<Panel> {
 pub fn advance(panels: &mut [Panel], tick: usize, now: u64, interval: u64) {
     for (index, panel) in panels.iter_mut().enumerate() {
         let i = tick + HISTORY - 1;
-        panel.update(stats(index, i), i as u64 * interval * 1000);
+        let stamp = panel.history.last().map(|p| p.at).unwrap_or(0) + interval * 1000;
+        panel.update(stats(index, i), stamp);
         panel.sampled_at = now;
+        processes(panel, tick + index * 13, now);
     }
 }

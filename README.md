@@ -1,6 +1,6 @@
 # Tiletop
 
-Watch CPU and memory on several Linux machines in one terminal. Four machines get a 2×2 grid. Each tile has live readings, two history plots and a connection indicator. Zoom into a machine for a closer look at individual CPUs.
+Watch CPU and memory on several Linux machines in one terminal. Four machines get a 2×2 grid. Each tile has live readings, two history plots and a connection indicator. Press `Enter` to see individual CPUs and the processes using the most CPU right now.
 
 ![Tiletop showing four simulated machines in a two-by-two terminal grid](docs/preview.png)
 
@@ -24,21 +24,36 @@ Verify each host's identity with a normal SSH login first. Tiletop needs noninte
 
 Each destination gets its own persistent `ssh` process. The client requests strict host key checking and disables prompts, agent forwarding, X11 forwarding, configured port forwards and connection sharing. Your SSH config still controls routing and credentials. A failure affects only that tile. Retries start after two seconds and back off to thirty seconds. Hit `r` to retry now.
 
-Each remote machine needs a Linux `/proc` filesystem, a shell that can run a quoted command, `sh`, `awk` and `sleep`. The client sends an embedded shell loop in the remote command. It reads the counters with normal user permissions. It installs no remote software, creates no remote files and needs no root access. The remote CPU architecture can differ from the client's.
+Each remote machine needs a Linux `/proc` filesystem, a shell that can run a quoted command, `sh` and `awk`. The process view also uses `getconf` for the clock frequency and memory page size. The client sends an embedded shell loop in the remote command. It reads the counters with normal user permissions. It installs no remote software, creates no remote files and needs no root access. The remote CPU architecture can differ from the client's.
 
 ### Keys
 
 | Key | Action |
 | --- | --- |
 | Arrow keys, `Tab`, `Shift+Tab` | Select another machine |
-| `Enter` | Zoom the selected tile or return to the grid |
+| `Enter` | Open CPU, memory and process details or return to the grid |
+| `+` / `-` | Increase the interval by one second (slower) or decrease it (faster) |
 | `Space` | Freeze the view or return to live data. Collection continues. |
 | `r` | Reconnect the selected host |
-| `[` / `]`, Page Up / Down | Previous or next page |
+| `[` / `]`, Page Up / Down | Previous or next page of processes in details, or hosts in the grid |
 | `1` through `9`, Home / End | Jump to a host, the first host or the last host |
 | `?` / `Esc` | Toggle help or go back |
 | `Ctrl-L` | Repaint the display |
 | `q` / `Ctrl-C` | Quit and restore the terminal |
+
+### Refresh and process details
+
+![Tiletop showing CPU and memory history alongside simulated processes ranked by current CPU use](docs/details.png)
+
+Start with `tiletop -i 3 atlas birch` to poll every three seconds. The upper right shows the current interval. Press `+` to change it to four seconds, or `-` to change it to two. The setting affects all hosts for the current session, keeps the SSH connections open and preserves chart history. The clock and keyboard remain responsive between samples.
+
+Select a machine and press **Enter**. In wide terminals the process list appears beside the charts. It moves below them in narrower windows. Use at least 12 lines of terminal height. Press `Tab` to inspect another machine or `Enter` again to return. To read a busy list without rows moving, press `Space` to freeze and page through it with `[` and `]`.
+
+- **CPU %** ranks processes highest first over the latest sampling interval. One fully busy logical CPU is 100%, so a multithreaded process can exceed 100%. The bars compare processes with the busiest one, with a minimum full scale of 100%. The first pair of process readings is taken one second apart. A new process shows `--` until two readings match both PID and start time.
+- **COMMAND** is the kernel process name. Tiletop reads no command-line arguments. **S** is the process state, **THREADS** the thread count, and **RSS** the resident memory in binary units.
+- Only the open machine returns process data. Returning to the grid stops these requests. The display is limited to 16,384 readable processes and marks truncated results as partial. If process counters are unavailable, host totals still work.
+
+The sampler reads [Linux process counters](https://man7.org/linux/man-pages/man5/proc_pid_stat.5.html) and [host uptime](https://man7.org/linux/man-pages/man5/proc_uptime.5.html). The client calculates changes in user and system CPU time across the elapsed uptime on the same host.
 
 ### Host lists and snapshots
 
@@ -90,4 +105,4 @@ make install
 - `make install` installs the executable in `~/.local/bin` and documentation under `~/.local/share/doc/tiletop` by default. Change `PREFIX` to choose another location. `make package` creates an archive and checksum under `dist/`.
 - `make proof` is optional. It downloads the pinned Bazel version and upstream proof sources into the local cache. Allow several minutes and several GiB for the first run. Rattle checks the exact [percentage arithmetic](src/rates.rt) independently, including its rounding, bounds and invalid-counter cases.
 
-**Verification scope.** The application links with `--unproved`. The arithmetic proof applies to the two functions in `src/rates.rt`. It does not cover the whole program, the foreign adapter, SSH or the shell sampler. Rattle is a research release. See the [upstream limitations](https://github.com/anthropics/rattle/blob/main/rattle/README.md#limitations). The archive includes the runtime and standard library notices in `THIRD-PARTY-NOTICES.txt`.
+**Verification scope.** The application links with `--unproved`. The arithmetic proof applies to the two host percentage functions in `src/rates.rt`. Process ranking and timing are covered by tests. It does not cover the whole program, the foreign adapter, SSH or the shell sampler. Rattle is a research release. See the [upstream limitations](https://github.com/anthropics/rattle/blob/main/rattle/README.md#limitations). The archive includes the runtime and standard library notices in `THIRD-PARTY-NOTICES.txt`.

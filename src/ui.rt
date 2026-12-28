@@ -10,11 +10,12 @@ pub struct View {
     pub zoom: bool,
     pub help: bool,
     pub frozen: bool,
+    pub process_page: usize,
 }
 
 impl View {
     pub fn new() -> Self {
-        Self { selected: 0, zoom: false, help: false, frozen: false }
+        Self { selected: 0, zoom: false, help: false, frozen: false, process_page: 0 }
     }
 }
 
@@ -52,9 +53,9 @@ fn header(c: &mut Canvas, panels: &[Panel], options: &Options, view: &View, now:
         c.right(right, 0, &local, SOFT);
         right -= 10;
     }
-    if c.w >= 46 {
+    if c.w >= 22 {
         let step = format!("{}s", options.interval);
-        c.right(right, 0, &step, DIM);
+        c.right(right, 0, &step, SKY | BOLD);
         right -= step.len() + 2;
     }
     if view.frozen {
@@ -99,9 +100,10 @@ fn footer(c: &mut Canvas, grid: Grid, options: &Options, view: &View) {
     let gap = if c.w >= 104 { 3 } else { 2 };
     let actions = [
         ("Tab", "select"),
-        ("Enter", if view.zoom { "grid" } else { "zoom" }),
+        ("Enter", if view.zoom { "grid" } else { "details" }),
         ("Space", if view.frozen { "resume" } else { "freeze" }),
-        ("[ ]", if grid.pages > 1 && !grid.zoom { "page" } else { "" }),
+        ("+/-", "interval"),
+        ("[ ]", if grid.zoom || grid.pages > 1 { "page" } else { "" }),
         ("r", if options.demo == 0 { "retry" } else { "" }),
         ("?", if view.help { "close" } else { "help" }),
         ("q", "quit"),
@@ -115,14 +117,14 @@ fn footer(c: &mut Canvas, grid: Grid, options: &Options, view: &View) {
         c.text(x + key.len() + 1, y, action, SOFT);
         x += len + gap;
     }
-    if !view.help && right > x + 17 {
+    if !view.zoom && !view.help && right > x + 17 {
         c.right(right, y, "scale 0–100%", DIM);
     }
 }
 
 fn help(c: &mut Canvas) {
     let w = c.w.saturating_sub(2).min(60);
-    let h = c.h.saturating_sub(2).min(17);
+    let h = c.h.saturating_sub(2).min(18);
     let x = (c.w - w) / 2;
     let y = (c.h - h) / 2;
     c.frame(Rect { x, y, w, h }, ACTIVE, SKY);
@@ -131,10 +133,11 @@ fn help(c: &mut Canvas) {
         ("? / Esc", "Close help"),
         ("q", "Quit"),
         ("Tab / arrows", "Select a machine"),
-        ("Enter", "Zoom or return to grid"),
+        ("Enter", "Show processes or return to grid"),
+        ("+ / -", "Interval +1s / -1s (1 to 60 seconds)"),
         ("Space", "Freeze display while sampling continues"),
         ("r", "Reconnect the selected machine"),
-        ("[ / ]", "Previous or next page"),
+        ("[ / ]", "Page through hosts or processes"),
         ("1 through 9", "Jump to a machine"),
         ("Home / End", "First or last machine"),
         ("Ctrl-L", "Repaint the terminal"),
@@ -145,10 +148,10 @@ fn help(c: &mut Canvas) {
         c.clipped(x + 2, y + 1 + i, col - 3, key, SKY | BOLD);
         c.clipped(x + col, y + 1 + i, w - col - 1, text, TEXT);
     }
-    if h >= 16 {
-        c.clipped(x + 2, y + 12, w - 4, "CPU   Busy time across all logical processors", CPU);
-        c.clipped(x + 2, y + 13, w - 4, "MEM   Total minus available memory", RAM);
-        c.clipped(x + 2, y + 14, w - 4, "Both plots run from 0 to 100%, newest at right.", SOFT);
+    if h >= 17 {
+        c.clipped(x + 2, y + 13, w - 4, "CPU   Host utilization across all logical processors", CPU);
+        c.clipped(x + 2, y + 14, w - 4, "MEM   Total minus available memory", RAM);
+        c.clipped(x + 2, y + 15, w - 4, "Processes   100% = one CPU. RSS = resident memory.", SOFT);
     }
 }
 
@@ -169,8 +172,13 @@ pub fn render(grid: Grid, panels: &[Panel], options: &Options, view: &View, now:
         let detail = grid.zoom || panels.len() == 1;
         let panel = &panels[index];
         let late = !options.snapshot && panel.late(now, options.interval);
-        tile::draw(&mut c, grid.tile(i), index, panel,
-            index == view.selected, detail, now, late, window);
+        let r = grid.tile(i);
+        let (card, processes) = if view.zoom { crate::table::split(r) } else { (r, None) };
+        tile::draw(&mut c, card, index, panel,
+            index == view.selected, detail, now, late, window.min(tile::plot_width(card)));
+        if let Some(area) = processes {
+            crate::table::draw(&mut c, area, &panel.processes, view.process_page, view.frozen);
+        }
     }
     footer(&mut c, grid, options, view);
     if view.help { help(&mut c); }

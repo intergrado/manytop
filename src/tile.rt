@@ -200,7 +200,7 @@ pub fn draw(c: &mut Canvas, r: Rect, index: usize, p: &Panel, selected: bool, de
     }
     let points = &p.history[p.history.len().saturating_sub(window)..];
     let columns = (w / 17).max(1).min(s.cores.len().max(1));
-    let table = if detail && inside >= 13 && w >= 34 && !s.cores.is_empty() {
+    let table = if detail && inside >= 9 && w >= 34 && !s.cores.is_empty() {
         (1 + (s.cores.len() + columns - 1) / columns).min(inside / 3)
     } else { 0 };
     let strip = table == 0 && inside >= 9 && w >= 32;

@@ -18,6 +18,7 @@ clean:
 
 test: all
 	sh tests/probe.sh
+	sh tests/processes.sh
 	python3 tests/test_tiletop.py
 
 test-ssh: all
@@ -35,3 +36,4 @@ install: all notices
 	install -Dm644 build/THIRD-PARTY-NOTICES.txt "$(DESTDIR)$(DOCDIR)/THIRD-PARTY-NOTICES.txt"
 	install -Dm644 README.md "$(DESTDIR)$(DOCDIR)/README.md"
 	install -Dm644 docs/preview.png "$(DESTDIR)$(DOCDIR)/docs/preview.png"
+	install -Dm644 docs/details.png "$(DESTDIR)$(DOCDIR)/docs/details.png"

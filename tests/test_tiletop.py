@@ -27,6 +27,28 @@ printf '%s\n' "$$" >> "$TT_TEST_DIR/children"
 first="TT1 1000 500 8388608 6291456 2 500 250 500 250"
 second="TT1 1200 650 8388608 5242880 2 600 300 600 350"
 case "$host" in
+    ranked|malformed)
+        polls=0
+        seq=0
+        while read -r mode; do
+            echo "$mode" >> "$TT_TEST_DIR/requests"
+            case "$mode" in
+                g) seq=$((seq+1)); echo "TT1 $((100*seq)) $((50*seq)) 8192 4096 1 $((100*seq)) $((50*seq))" ;;
+                p)
+                    if [ "$host" = malformed ]; then
+                        printf 'TP1 2111 100 4096\nTPR 123 0 0 0 1 S evil\033[2J\nTPE\n'
+                        continue
+                    fi
+                    polls=$((polls+1))
+                    echo "TP1 $((2000+200*polls)) 100 4096"
+                    echo "TPR 123 34 $((10000+10*polls)) 500 1 S ancient"
+                    echo "TPR 555 30 $((350*polls)) 77 5 R hot-worker"
+                    echo "TPR 432 30 $((100*polls)) 88 1 S current"
+                    echo "TPR 312 $((polls+100)) $((600*polls)) 77 5 S reused"
+                    echo TPE ;;
+            esac
+        done
+        exit ;;
     denied) printf '\033[2JPermission denied (publickey).\033[H\n' >&2; exit 255 ;;
     bogus) echo 'TT1 150 420 43 12 0'; exit ;;
     huge) printf 'TT1 %010000d\n' 1; exit ;;
@@ -260,6 +282,51 @@ class Terminal:
 
 
 class Interactive(Terminal, MockSSH):
+    def test_change_refresh(self):
+        with self.tty("--demo", "-i", "2") as (m, _, _proc):
+            self.assertIn(" 3s ", self.frame(m, b"+").splitlines()[0])
+            self.assertIn(" 1s ", self.frame(m, b"---").splitlines()[0])
+            self.assertIn(" 60s ", self.frame(m, b"+" * 64).splitlines()[0])
+
+    def test_recent_cpu_sort_and_demand(self):
+        with self.tty("ranked", "-i", "20") as (m, _, _proc):
+            time.sleep(0.25)
+            path = self.directory / "requests"
+            self.assertEqual(path.read_text().split(), ["g"])
+            self.assertIn("PROCESSES", self.frame(m, b"\r"))
+            time.sleep(1.35)
+            zoom = self.frame(m)
+            self.assertLess(zoom.index("hot-worker"), zoom.index("current"))
+            self.assertLess(zoom.index("current"), zoom.index("ancient"))
+            self.assertIn("175.0%", zoom)
+            self.assertIn("5.0%", zoom)
+            self.assertNotIn("300.0%", zoom)
+            grid = self.frame(m, b"\r" + b"-" * 19)
+            self.assertNotIn("PROCESSES", grid)
+            before = path.read_text().count("p")
+            time.sleep(1.3)
+            self.assertEqual(path.read_text().count("p"), before)
+            self.assertGreaterEqual(path.read_text().count("g"), 2)
+            self.assertEqual((self.directory / "hosts").read_text().split(), ["ranked"])
+
+    def test_details_page_and_reset(self):
+        with self.tty("--demo", w=80, h=24) as (m, _, _proc):
+            self.assertIn("1-8 of 48", self.frame(m, b"\r"))
+            self.assertIn("9-16 of 48", self.frame(m, b"\x1b[6~"))
+            switched = self.frame(m, b"\t")
+            self.assertIn("birch-02", switched)
+            self.assertIn("1-8 of 48", switched)
+            self.assertNotIn("PROCESSES", self.frame(m, b"\r"))
+
+    def test_malformed_processes_do_not_break_host_metrics(self):
+        with self.tty("malformed") as (m, _, _proc):
+            self.frame(m, b"\r")
+            time.sleep(1.25)
+            frame = self.frame(m)
+            self.assertIn("Process counters unavailable", frame)
+            self.assertIn("1/1 live", frame)
+            self.assertNotIn("evil", frame)
+
     def test_interactive_controls_and_resize(self):
         with self.tty("--demo") as (master, slave, proc):
             self.assertIn("atlas-01", self.frame(master))

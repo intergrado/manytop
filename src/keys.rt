@@ -4,7 +4,7 @@ use crate::ui::View;
 
 #[derive(Drop, Copy, Clone, PartialEq, Eq)]
 pub enum Action {
-    None, Quit, Retry, Redraw, Freeze,
+    None, Quit, Retry, Redraw, Freeze, Interval(bool),
 }
 
 #[derive(Drop)]
@@ -55,6 +55,7 @@ impl Keys {
 }
 
 pub fn act(view: &mut View, key: u8, grid: Grid, count: usize) -> Action {
+    let before = (view.selected, view.zoom);
     match key {
         b'q' | b'Q' | 3 | 4 => return Action::Quit,
         b'?' => view.help = !view.help,
@@ -62,6 +63,10 @@ pub fn act(view: &mut View, key: u8, grid: Grid, count: usize) -> Action {
         27 => view.zoom = false,
         12 => return Action::Redraw,
         _ if view.help => {}
+        b'+' | b'=' => return Action::Interval(true),
+        b'-' | b'_' => return Action::Interval(false),
+        b'[' if view.zoom => view.process_page = view.process_page.saturating_sub(1),
+        b']' if view.zoom => view.process_page = (view.process_page + 1).min(16383),
         b'\r' | b'\n' | b'z' => view.zoom = !view.zoom,
         b'\t' | b'l' => view.selected = (view.selected + 1) % count,
         b'h' => view.selected = (view.selected + count - 1) % count,
@@ -76,5 +81,6 @@ pub fn act(view: &mut View, key: u8, grid: Grid, count: usize) -> Action {
         b' ' | b'p' => return Action::Freeze,
         _ => {}
     }
+    if before != (view.selected, view.zoom) { view.process_page = 0; }
     Action::None
 }

@@ -1,5 +1,6 @@
 """Verify independent SSH sessions. Run only under ssh-loopback.sh."""
 import os
+import re
 from pathlib import Path
 import signal
 import time
@@ -30,6 +31,21 @@ class Stream(Terminal, unittest.TestCase):
             original = set(table.read_text().split())
             self.assertEqual(len(original), 4)
             self.wait_for(master, "peak ", 4)
+            self.assertEqual(set(table.read_text().split()), original)
+            self.frame(master, b"\r+")
+            zoom = self.wait_for(master, " of ", 5)
+            until = time.monotonic() + 6
+            while True:
+                body = zoom.partition("PROCESSES")[2]
+                rates = [float(v) for v in re.findall(r"(\d+\.\d+)%", body)]
+                if rates or time.monotonic() >= until:
+                    break
+                time.sleep(0.1)
+                zoom = self.frame(master)
+            self.assertTrue(rates, "missing measured CPU percentages over SSH")
+            self.assertEqual(rates, sorted(rates, reverse=True))
+            self.assertIn(" 2s ", zoom.splitlines()[0])
+            self.assertNotIn("PROCESSES", self.frame(master, b"\r-"))
             self.assertEqual(set(table.read_text().split()), original)
 
             # Interrupt only one of our direct children. The other three

@@ -8,7 +8,9 @@ mod layout;
 mod metrics;
 mod os;
 mod plot;
+mod process;
 mod rates;
+mod table;
 mod tile;
 mod ui;
 
@@ -60,7 +62,7 @@ fn snapshot(options: &Options, feeds: &mut [Feed], panels: &mut [Panel]) -> u8 {
     loop {
         let now = os::tt_now();
         for (f, p) in feeds.iter_mut().zip(panels.iter_mut()) {
-            f.tick(p, now, true);
+            f.tick(p, now, true, false);
         }
         if now >= deadline || panels.iter().all(|p| p.state == State::Live || p.state == State::Offline) {
             break;
@@ -92,7 +94,7 @@ fn snapshot(options: &Options, feeds: &mut [Feed], panels: &mut [Panel]) -> u8 {
 }
 
 #[unconfined]
-fn watch(options: &Options, feeds: &mut [Feed], panels: &mut [Panel]) -> u8 {
+fn watch(options: &mut Options, feeds: &mut [Feed], panels: &mut [Panel]) -> u8 {
     let mut keys = Keys::new();
     let mut view = View::new();
     let mut previous: Option<Canvas> = None;
@@ -113,16 +115,27 @@ fn watch(options: &Options, feeds: &mut [Feed], panels: &mut [Panel]) -> u8 {
             next_demo = now + options.interval * 1000;
             dirty = true;
         }
-        for (feed, panel) in feeds.iter_mut().zip(panels.iter_mut()) {
-            let old = (panel.state, panel.sampled_at);
-            feed.tick(panel, now, false);
-            changed |= old != (panel.state, panel.sampled_at);
+        let mut next = now + 150;
+        if options.demo > 0 { next = next.min(next_demo); }
+        for (i, (feed, panel)) in feeds.iter_mut().zip(panels.iter_mut()).enumerate() {
+            let old = (panel.state, panel.sampled_at, panel.processes.updated);
+            feed.tick(panel, now, false, view.zoom && i == view.selected);
+            changed |= old != (panel.state, panel.sampled_at, panel.processes.updated);
+            next = next.min(feed.next_due(panel));
         }
         if keys.expire(now) {
             if view.help { view.help = false; } else { view.zoom = false; }
             dirty = true;
         }
         let (w, h) = size(false);
+        if view.zoom && w >= 20 && h >= 7 {
+            let grid = Grid::new(w, h, panels.len(), view.selected, true);
+            if let Some(area) = table::split(grid.tile(0)).1 {
+                let shown = if view.frozen { &frozen[view.selected] } else { &panels[view.selected] };
+                let last = shown.processes.rows.len().saturating_sub(1) / (area.h - 3);
+                view.process_page = view.process_page.min(last);
+            }
+        }
         let clock = os::tt_clock();
         // Coalesce bursts from many hosts. Keystrokes and resizes remain
         // immediate even while a page of late hosts is reconnecting.
@@ -142,7 +155,8 @@ fn watch(options: &Options, feeds: &mut [Feed], panels: &mut [Panel]) -> u8 {
             draw_after = now + 75;
         }
         let mut input = [0u8; 128];
-        let timeout = if changed { draw_after.saturating_sub(now).min(75) as i32 } else { 150 };
+        if changed { next = next.min(draw_after); }
+        let timeout = next.saturating_sub(os::tt_now()).min(150) as i32;
         let count = os::tt_wait(timeout, &mut input);
         if count == -1 { break; }
         if count == -2 {
@@ -159,6 +173,12 @@ fn watch(options: &Options, feeds: &mut [Feed], panels: &mut [Panel]) -> u8 {
             match keys::act(&mut view, key, grid, panels.len()) {
                 Action::Quit => return 0,
                 Action::Redraw => previous = None,
+                Action::Interval(increase) => {
+                    let old = options.interval;
+                    options.interval = if increase { (old + 1).min(60) } else { (old - 1).max(1) };
+                    for feed in feeds.iter_mut() { feed.retime(options.interval); }
+                    next_demo = next_demo.saturating_sub(old * 1000) + options.interval * 1000;
+                }
                 Action::Retry => {
                     if let Some(feed) = feeds.get_mut(view.selected) {
                         feed.reconnect(&mut panels[view.selected]);
@@ -181,7 +201,7 @@ fn watch(options: &Options, feeds: &mut [Feed], panels: &mut [Panel]) -> u8 {
 }
 
 #[unconfined]
-fn run(options: Options) -> u8 {
+fn run(mut options: Options) -> u8 {
     let mut feeds = Vec::new();
     let mut panels = demo::seed(options.demo, os::tt_now(), options.interval);
     for target in &options.targets {
@@ -194,7 +214,7 @@ fn run(options: Options) -> u8 {
         return 1;
     }
     if single { snapshot(&options, &mut feeds, &mut panels) }
-    else { watch(&options, &mut feeds, &mut panels) }
+    else { watch(&mut options, &mut feeds, &mut panels) }
 }
 
 #[unconfined]

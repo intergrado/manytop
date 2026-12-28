@@ -29,7 +29,7 @@ compile() {
             "$compiler" interface "${opts[@]}" "${deps[@]}" "$source" --output "$dest.rti" --codegen-output "$dest.rtc"
         fi
     else
-        opts+=(--env "tiletop/PROBE=$(cat src/probe.sh)")
+        opts+=(--env "tiletop/PROBE=$(cat src/processes.sh src/probe.sh)")
         echo "  app  $source"
     fi
     if [[ $name == tiletop || ! -f $dest.rts ]]; then

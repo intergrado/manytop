@@ -1,0 +1,89 @@
+//! Process details share the zoom view with the host's plots.
+use crate::canvas::*;
+use crate::layout::Rect;
+use crate::process::List;
+
+pub fn split(r: Rect) -> (Rect, Option<Rect>) {
+    if r.w >= 132 && r.h >= 8 {
+        let w = (r.w - 1) / 2;
+        (Rect { w, ..r }, Some(Rect { x: r.x + w + 1, w: r.w - w - 1, ..r }))
+    } else if r.h >= 10 {
+        let h = (r.h / 2).max(5);
+        (Rect { h, ..r }, Some(Rect { y: r.y + h, h: r.h - h, ..r }))
+    } else {
+        (r, None)
+    }
+}
+
+fn size(kib: u64) -> String {
+    if kib < 1024 { return format!("{kib}K"); }
+    let (unit, suffix) = if kib >= 1048576 { (1048576, "G") } else { (1024, "M") };
+    let tenths = ((kib as u128 * 10 + unit / 2) / unit).min(9999999);
+    format!("{}.{}{suffix}", tenths / 10, tenths % 10)
+}
+
+pub fn draw(c: &mut Canvas, r: Rect, list: &List, page: usize, frozen: bool) {
+    c.frame(r, SURFACE, EDGE);
+    let x = r.x + 2;
+    let end = r.x + r.w - 2;
+    let width = end - x;
+    let capacity = r.h - 3;
+    let count = list.rows.len();
+    let pages = (count + capacity - 1) / capacity;
+    let start = page.min(pages.saturating_sub(1)) * capacity;
+    let limit = (start + capacity).min(count);
+    c.text(x, r.y, " PROCESSES ", SKY | BOLD);
+    if count > 0 {
+        let extra = if list.message.is_empty() { String::new() } else { format!("  {}", list.message) };
+        let label = format!(" {}-{limit} of {count}{extra} ", start + 1);
+        if label.len() + 12 <= width { c.right(end, r.y, &label, SOFT); }
+    }
+    let y = r.y + 1;
+    let pid = width >= 32;
+    let rss = width >= 44;
+    let threads = width >= 55;
+    let state = width >= 61;
+    let meter = if width >= 76 { (width / 5).min(28) } else { 0 };
+    let cpu_end = if meter == 0 { end } else { end - meter - 2 };
+    let rss_end = cpu_end.saturating_sub(13);
+    let thread_end = rss_end.saturating_sub(11);
+    let state_at = thread_end.saturating_sub(10);
+    let name = x + if pid { 9 } else { 0 };
+    let name_end = if state { state_at - 2 } else if threads { thread_end - 9 }
+        else if rss { rss_end - 11 } else { cpu_end - 12 };
+    if pid { c.right(x + 7, y, "PID", DIM | BOLD); }
+    c.clipped(name, y, name_end - name, "COMMAND", SOFT | BOLD);
+    if state { c.put(state_at, y, 'S', DIM | BOLD); }
+    if threads { c.right(thread_end, y, "THREADS", DIM | BOLD); }
+    if rss { c.right(rss_end, y, "RSS", RAM | BOLD); }
+    c.right(cpu_end, y, "CPU % ↓", CPU | BOLD);
+    if meter > 0 { c.text(end - meter, y, "100% = 1 CPU", DIM); }
+    if count == 0 {
+        let message = if frozen { "Resume to sample processes" } else { &list.message };
+        c.clipped(x, y + 1, width, message, DIM);
+        return;
+    }
+    let top = list.rows[0].cpu.unwrap_or(0).max(1000);
+    for (i, row) in list.rows[start..limit].iter().enumerate() {
+        let line = y + 1 + i;
+        if i % 2 == 0 {
+            c.fill(Rect { x: x - 1, y: line, w: width + 2, h: 1 }, ACTIVE);
+        }
+        let busy = row.cpu.unwrap_or(0);
+        let shade = if busy >= 1000 { WARN } else if busy > 0 { CPU } else { DIM };
+        if pid { c.right(x + 7, line, &row.pid.to_string(), DIM); }
+        c.clipped(name, line, name_end - name, &row.name, if busy > 0 { TEXT | BOLD } else { SOFT });
+        if state {
+            c.text(state_at, line, &row.state, if row.state == "R" { GOOD } else { DIM });
+        }
+        if threads { c.right(thread_end, line, &row.threads.to_string(), SOFT); }
+        if rss { c.right(rss_end, line, &size(row.rss_kib), RAM); }
+        let label = if row.cpu.is_some() { format!("{}.{}%", busy / 10, busy % 10) }
+            else { "--".to_string() };
+        c.right(cpu_end, line, &label, shade | BOLD);
+        if meter > 0 && busy > 0 {
+            let filled = ((busy * meter as u64 + top / 2) / top).max(1) as usize;
+            c.line(end - meter, line, filled, '━', shade);
+        }
+    }
+}

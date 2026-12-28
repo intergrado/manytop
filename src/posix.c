@@ -17,7 +17,7 @@
 #include <unistd.h>
 
 enum { SLOTS = 64, MAX_ARGS = 48 };
-struct child { pid_t pid; int fd[2]; };
+struct child { pid_t pid; int fd[2]; int requests; };
 static struct child children[SLOTS];
 static struct termios saved;
 static volatile sig_atomic_t stopping, suspending;
@@ -57,6 +57,7 @@ void tt_stop(size_t slot) {
     struct child *p = &children[slot];
     // The child is group leader. No PID reuse is possible before waitpid.
     kill(-p->pid, SIGKILL);
+    close(p->requests);
     for (int i = 0; i < 2; i++) if (p->fd[i] >= 0) close(p->fd[i]);
     while (waitpid(p->pid, NULL, 0) < 0 && errno == EINTR) {}
     p->pid = 0;
@@ -77,6 +78,8 @@ int tt_setup(int interactive) {
     struct sigaction child = { .sa_handler = SIG_DFL };
     sigemptyset(&child.sa_mask);
     if (sigaction(SIGCHLD, &child, NULL) < 0) return -1;
+    child.sa_handler = SIG_IGN;
+    if (sigaction(SIGPIPE, &child, NULL) < 0) return -1;
     struct sigaction action = { .sa_handler = on_signal };
     sigemptyset(&action.sa_mask);
     const int signals[] = { SIGINT, SIGTERM, SIGHUP, SIGQUIT, SIGWINCH, SIGTSTP };
@@ -137,7 +140,10 @@ int tt_start(size_t slot, const char *args, size_t length) {
     err = posix_spawnattr_setsigdefault(&attr, &defaults);
     if (!err) err = posix_spawnattr_setpgroup(&attr, 0);
     if (!err) err = posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGDEF);
-    if (!err) err = posix_spawn_file_actions_addopen(&files, 0, "/dev/null", O_RDONLY, 0);
+    int input[2] = {-1, -1};
+    if (!err && (pipe2(input, O_CLOEXEC) < 0 || fcntl(input[1], F_SETFL, O_NONBLOCK) < 0))
+        err = errno;
+    if (!err) err = posix_spawn_file_actions_adddup2(&files, input[0], 0);
     for (int i = 0; !err && i < 2; i++) {
         if (pipe2(pipes[i], O_CLOEXEC) < 0 || fcntl(pipes[i][0], F_SETFL, O_NONBLOCK) < 0)
             err = errno;
@@ -153,8 +159,20 @@ int tt_start(size_t slot, const char *args, size_t length) {
         if (pipes[i][1] >= 0) close(pipes[i][1]);
         if (err && pipes[i][0] >= 0) close(pipes[i][0]);
     }
-    if (!err) *p = (struct child){ pid, { pipes[0][0], pipes[1][0] } };
+    if (input[0] >= 0) close(input[0]);
+    if (err && input[1] >= 0) close(input[1]);
+    if (!err) *p = (struct child){ pid, { pipes[0][0], pipes[1][0] }, input[1] };
     return err;
+}
+
+// A two-byte record fits in PIPE_BUF, so the nonblocking write is atomic.
+int tt_request(size_t slot, int processes) {
+    if (slot >= SLOTS || !children[slot].pid) return -1;
+    ssize_t n;
+    do {
+        n = write(children[slot].requests, processes ? "p\n" : "g\n", 2);
+    } while (n < 0 && errno == EINTR);
+    return n == 2 ? 0 : -1;
 }
 
 // Zero means "would block". A negative result ends this stream.

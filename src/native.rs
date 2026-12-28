@@ -14,44 +14,30 @@ const PROBE: &str = concat!(
 
 include!(concat!(env!("OUT_DIR"), "/modules.rs"));
 mod scripts;
-mod stdio;
 
 #[cfg(target_os = "linux")]
 use linux_cpu as platform;
 
 #[cfg(target_os = "macos")]
-mod macos_api;
+mod macos_native;
 #[cfg(target_os = "macos")]
 use macos as platform;
 
 #[cfg(windows)]
-mod windows_api;
-#[cfg(windows)]
 use windows as platform;
 
 #[cfg(not(target_os = "linux"))]
-mod host_stats {
-    pub fn sample(out: &mut String) -> Result<(), &'static str> {
-        crate::counters::host_record(crate::platform::host()?, out)
-    }
-}
-
-#[cfg(not(target_os = "linux"))]
-mod process_stats {
-    pub fn sample(out: &mut String, _: u64, _: u64) -> Result<(), &'static str> {
-        crate::counters::process_records(crate::platform::processes()?, out)
-    }
-}
+use sampler::{host_stats, process_stats};
 
 #[cfg(unix)]
-#[path = "unix_terminal.rs"]
-mod terminal;
+mod unix_api;
+#[cfg(unix)]
+use unix_terminal as terminal;
 #[cfg(windows)]
-#[path = "windows_terminal.rs"]
-mod terminal;
+use win_input as terminal;
 
-#[path = "runtime.rs"]
-mod os;
+mod driver;
+use runtime as os;
 
 fn main() -> ExitCode {
     let args = std::env::args_os()

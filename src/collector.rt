@@ -3,7 +3,7 @@
 use crate::stdio as io;
 use crate::{cpu, delta, host_stats, os, platform, process_stats};
 
-pub const VERSION: &str = "manytop 0.10.0";
+pub const VERSION: &str = "manytop 0.11.0";
 // Keep the existing wire identifier so pre-rename consoles can find this collector.
 pub const PROTOCOL: &str = "rackfinch/1";
 pub const USAGE: &str = "Usage: manytop --collector [--once | --hardware | --protocol | --help]";

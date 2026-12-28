@@ -1,0 +1,56 @@
+//! Type-check the Darwin calls from a Linux build. No Darwin code is
+//! linked here. These stand-ins need only the fields read by the sampler.
+pub const HOST_VM_INFO64: i32 = 4;
+pub const HOST_VM_INFO64_COUNT: u32 = 4;
+pub const PROCESSOR_CPU_LOAD_INFO: i32 = 2;
+pub const PROC_PIDTASKALLINFO: i32 = 2;
+pub const RTLD_LAZY: i32 = 1;
+pub const RTLD_LOCAL: i32 = 4;
+pub const _SC_PAGESIZE: i32 = 29;
+pub const APPLE_SILICON: bool = true;
+pub const STATES: usize = 4;
+pub const IDLE: usize = 2;
+pub const SIDL: u32 = 1;
+pub const SRUN: u32 = 2;
+pub const SSLEEP: u32 = 3;
+pub const SSTOP: u32 = 4;
+pub const SZOMB: u32 = 5;
+
+pub fn task_self() -> u32 { 0 }
+
+#[derive(Drop)]
+#[repr(C)]
+pub struct vm_statistics64 {
+    pub wire_count: u32,
+    pub purgeable_count: u32,
+    pub compressor_page_count: u32,
+    pub internal_page_count: u32,
+}
+
+#[derive(Drop)]
+#[repr(C)]
+pub struct proc_taskallinfo {
+    pub pbsd: BsdInfo,
+    pub ptinfo: TaskInfo,
+}
+
+#[derive(Drop)]
+#[repr(C)]
+pub struct BsdInfo {
+    pub pbi_pid: u32,
+    pub pbi_status: u32,
+    pub pbi_name: [i8; 32],
+    pub pbi_comm: [i8; 16],
+    pub pbi_start_tvsec: u64,
+    pub pbi_start_tvusec: u64,
+}
+
+#[derive(Drop)]
+#[repr(C)]
+pub struct TaskInfo {
+    pub pti_total_user: u64,
+    pub pti_total_system: u64,
+    pub pti_resident_size: u64,
+    pub pti_threadnum: i32,
+    pub pti_numrunning: i32,
+}

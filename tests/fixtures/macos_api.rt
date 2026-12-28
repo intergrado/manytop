@@ -92,14 +92,37 @@ fn check_frequency() {
     assert_eq!(macos::active_state("V1P3", 1), Some(true));
     assert_eq!(macos::active_state("V2P3", 1), None);
     assert_eq!(macos::active_state("unknown", 1), None);
+    let mut intel = macos::IntelCounters::new();
+    intel.record("other channel", &|| -1).unwrap();
+    intel.record("MSR_IA32_MCNT 2", &|| 11).unwrap();
+    intel.record("MSR_IA32_ACNT 1", &|| 21).unwrap();
+    intel.record("MSR_IA32_ACNT 2", &|| 12).unwrap();
+    intel.record("MSR_IA32_MCNT 1", &|| 22).unwrap();
+    assert_eq!(intel.finish(2_400_000).unwrap(), vec![(2_400_000, 21, 22), (2_400_000, 12, 11)]);
+    let mut bad = macos::IntelCounters::new();
+    assert!(bad.record("MSR_IA32_ACNT ?", &|| 3).is_none());
+    assert!(bad.record("MSR_IA32_MCNT 1", &|| -1).is_none());
+    bad.record("MSR_IA32_ACNT 1", &|| 10).unwrap();
+    assert!(bad.record("MSR_IA32_ACNT 1", &|| 20).is_none());
+    assert!(bad.finish(2_400_000).is_none());
     let before = vec![(2_400_000, 130, 80)];
     assert_eq!(macos::clock_delta(&before, &vec![(2_400_000, 280, 180)]), Some(3600));
     assert_eq!(macos::clock_delta(&before, &before), None);
     assert_eq!(macos::clock_delta(&before, &vec![(2_400_000, 1, 200)]), None);
     assert_eq!(macos::clock_delta(&before, &vec![(2_300_000, 280, 180)]), None);
     assert_eq!(macos::clock_delta(&before, &vec![]), None);
-    assert_eq!(macos::table_khz(&[900_000_000, 1_200_000_000]).unwrap(), vec![900_000, 1_200_000]);
-    assert_eq!(macos::table_khz(&[900_000, 1_200_000]).unwrap(), vec![900_000, 1_200_000]);
-    assert!(macos::table_khz(&[900_000, 0]).is_none());
+    let values = vec![900_000, 1_200_000];
+    for scale in [1u32, 1000] {
+        let mut bytes = Vec::new();
+        for khz in [900_000, 1_200_000] {
+            bytes.extend_from_slice(&(khz * scale).to_le_bytes());
+            bytes.extend_from_slice(&0xdead_beefu32.to_le_bytes());
+        }
+        assert_eq!(macos::table_khz(&bytes).unwrap(), values);
+        assert!(macos::table_khz(&bytes[..15]).is_none());
+        bytes.extend_from_slice(&[0; 8]);
+        assert!(macos::table_khz(&bytes).is_none());
+    }
+    assert!(macos::table_khz(&[0; 1032]).is_none());
     assert!(macos::table_khz(&[]).is_none());
 }

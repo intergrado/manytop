@@ -1,0 +1,46 @@
+//! Type stand-ins for Rattle object generation. Never linked. The native
+//! executable takes its layouts and constants from the target libc crate.
+use std::io;
+pub type nfds_t = usize;
+
+#[repr(C)]
+#[derive(Drop, Copy, Clone)]
+pub struct termios {
+    pub c_iflag: u32,
+    pub c_lflag: u32,
+    pub c_cc: [u8; 32],
+}
+#[repr(C)]
+#[derive(Drop)]
+pub struct pollfd { pub fd: i32, pub events: i16, pub revents: i16 }
+#[repr(C)]
+#[derive(Drop)]
+pub struct winsize { pub ws_row: u16, pub ws_col: u16 }
+#[repr(C)]
+#[derive(Drop)]
+pub struct tm { pub tm_hour: i32, pub tm_min: i32, pub tm_sec: i32 }
+
+pub const SIGTSTP: i32 = 20;
+pub const SIGWINCH: i32 = 28;
+pub const SIGSTOP: i32 = 19;
+pub const TCSANOW: i32 = 0;
+pub const TIOCGWINSZ: u32 = 0x5413;
+pub const ECHO: u32 = 8;
+pub const ICANON: u32 = 2;
+pub const IEXTEN: u32 = 32768;
+pub const IXON: u32 = 1024;
+pub const ICRNL: u32 = 256;
+pub const VMIN: usize = 6;
+pub const VTIME: usize = 5;
+pub const POLLIN: i16 = 1;
+pub const POLLERR: i16 = 8;
+pub const POLLHUP: i16 = 16;
+pub const POLLNVAL: i16 = 32;
+
+unsafe extern "C" {
+    pub fn time(out: *mut i64) -> i64;
+    pub fn localtime_r(time: &i64, out: *mut tm) -> *mut tm;
+    pub fn ioctl(fd: i32, code: u32, data: *mut winsize) -> i32;
+}
+pub fn last_error() -> io::Error { io::ErrorKind::Other.into() }
+pub fn install_signals(_: extern "C" fn(i32)) -> io::Result<()> { Ok(()) }

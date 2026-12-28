@@ -1,0 +1,72 @@
+//! Exercise the portable thread/channel code with the actual Rattle compiler.
+//! Only the process launcher, clock settings and terminal are stand-ins.
+mod runtime;
+use crate::runtime as os;
+mod collector;
+mod cpu;
+mod delta;
+mod host_stats;
+mod process_stats;
+mod linux_cpu;
+use crate::linux_cpu as platform;
+mod rates;
+mod records;
+mod stdio;
+
+mod driver {
+    use std::io;
+    #[derive(Drop)]
+    pub struct Child {}
+    pub fn rf_clock_ticks() -> i64 { 100 }
+    pub fn rf_page_bytes() -> i64 { 4096 }
+    pub fn launch<'a>(name: &str, _: impl Iterator<Item = &'a str> + Drop) -> io::Result<(Child, io::Sink, io::Empty, io::Empty)> {
+        assert_eq!(name, "ssh");
+        Ok((Child {}, io::sink(), io::empty(), io::empty()))
+    }
+}
+
+mod terminal {
+    use std::sync::Arc;
+    #[derive(Drop)]
+    pub struct Terminal {}
+    #[derive(Drop)]
+    pub struct Wake {}
+    pub fn clock() -> i32 { 0 }
+    pub fn hostname() -> Option<String> { None }
+    pub fn size(_: &mut i32, _: &mut i32) {}
+    impl Wake { pub fn notify(&self) {} }
+    impl Terminal {
+        pub fn open(_: bool) -> std::io::Result<Self> { Ok(Self {}) }
+        pub fn waker(&self) -> Arc<Wake> { Arc::new(Wake {}) }
+        pub fn wait(&mut self, timeout: i32, _: &mut [u8]) -> i32 { timeout }
+    }
+}
+
+#[unconfined]
+fn main() -> u8 {
+    assert_eq!(os::rf_setup(0), 0);
+    assert_eq!(os::rf_start(64, b"ssh\0"), -1);
+    assert_ne!(os::rf_start(0, b"other\0"), 0);
+    assert_ne!(os::rf_start(0, b"ssh"), 0);
+    assert_eq!(os::rf_start(0, b"/proc/self/exe\0--collector\0--hardware\0"), 0);
+    assert_eq!(os::rf_start(0, b"ssh\0"), -1);
+    assert_eq!(os::rf_request(0, b'g'), 0);
+    let mut record = Vec::new();
+    let mut block = [0u8; 11];
+    let deadline = os::rf_now() + 5000;
+    while !record.ends_with(b"\n") && os::rf_now() < deadline {
+        let n = os::rf_read(0, 0, &mut block);
+        assert!(n >= 0);
+        if n == 0 { std::thread::yield_now(); }
+        record.extend_from_slice(&block[..n as usize]);
+    }
+    assert!(record.starts_with(b"TT1 ") && record.ends_with(b"\n"));
+    assert_eq!(os::rf_wait(42, &mut block), 0);
+    assert_eq!(os::rf_wait(42, &mut block), 42);
+    os::rf_stop(0);
+    assert_eq!(os::rf_request(0, b'g'), -1);
+    assert_eq!(os::rf_start(0, b"ssh\0"), 0);
+    os::shutdown();
+    assert_eq!(os::rf_read(0, 0, &mut block), -1);
+    0
+}

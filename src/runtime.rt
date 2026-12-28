@@ -4,11 +4,9 @@ use crate::collector::Collector;
 use crate::terminal::{Terminal, Wake};
 use std::cell::RefCell;
 use std::io::{self, IsTerminal, Read, Write};
-use std::process::{Child, Command, Stdio};
-use std::sync::{
-    Arc,
-    mpsc::{self, Receiver, SyncSender, TryRecvError},
-};
+use crate::driver::{self, Child};
+use std::sync::Arc;
+use std::lang::rust::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
 use std::thread;
 use std::time::Instant;
 
@@ -31,32 +29,16 @@ pub fn rf_interactive() -> i32 {
     i32::from(io::stdin().is_terminal() && io::stdout().is_terminal())
 }
 
-#[cfg(target_os = "linux")]
-pub fn rf_clock_ticks() -> i64 {
-    // SAFETY: sysconf reads a constant OS setting and takes no pointers.
-    unsafe { libc::sysconf(libc::_SC_CLK_TCK) as i64 }
-}
-#[cfg(target_os = "linux")]
-pub fn rf_page_bytes() -> i64 {
-    // SAFETY: sysconf reads a constant OS setting and takes no pointers.
-    unsafe { libc::sysconf(libc::_SC_PAGESIZE) as i64 }
-}
+pub use crate::driver::{rf_clock_ticks, rf_page_bytes};
 
-#[cfg(not(target_os = "linux"))]
-pub fn rf_clock_ticks() -> i64 {
-    1_000_000
-}
-#[cfg(not(target_os = "linux"))]
-pub fn rf_page_bytes() -> i64 {
-    1024
-}
-
+#[derive(Drop)]
 struct Session {
     terminal: Terminal,
     slots: Vec<Option<Peer>>,
     consumed: bool,
 }
 
+#[derive(Drop)]
 struct Reader {
     queue: Receiver<Vec<u8>>,
     pending: Vec<u8>,
@@ -94,7 +76,7 @@ impl Reader {
     }
 }
 
-fn worker(f: impl FnOnce() + Send + 'static) -> io::Result<()> {
+fn worker(f: impl FnOnce() + Send + Drop + 'static) -> io::Result<()> {
     // Reader threads have no recursion. Bound stack reservations on 32-bit hosts.
     thread::Builder::new()
         .stack_size(512 * 1024)
@@ -103,7 +85,7 @@ fn worker(f: impl FnOnce() + Send + 'static) -> io::Result<()> {
 }
 
 fn pump(
-    mut pipe: impl Read + Send + 'static,
+    mut pipe: impl Read + Send + Drop + 'static,
     send: SyncSender<Vec<u8>>,
     wake: Arc<Wake>,
 ) -> io::Result<()> {
@@ -125,6 +107,7 @@ fn pump(
     })
 }
 
+#[derive(Drop)]
 struct Peer {
     child: Option<Child>,
     requests: SyncSender<u8>,
@@ -176,38 +159,10 @@ impl Peer {
         if program != "ssh" && program != "sh" {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        #[cfg(not(target_os = "linux"))]
-        if program == "sh" {
-            return Err(io::ErrorKind::Unsupported.into());
-        }
-        let mut command = Command::new(program);
-        command
-            .args(args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        #[cfg(unix)]
-        {
-            use std::os::unix::process::CommandExt;
-            command.process_group(0);
-        }
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
-        }
-        let child = peer.child.insert(command.spawn()?);
-        let mut input = child.stdin.take().ok_or(io::ErrorKind::BrokenPipe)?;
-        pump(
-            child.stderr.take().ok_or(io::ErrorKind::BrokenPipe)?,
-            err,
-            wake.clone(),
-        )?;
-        pump(
-            child.stdout.take().ok_or(io::ErrorKind::BrokenPipe)?,
-            out,
-            wake,
-        )?;
+        let (child, mut input, stdout, stderr) = driver::launch(program, args)?;
+        peer.child = Some(child);
+        pump(stderr, err, wake.clone())?;
+        pump(stdout, out, wake)?;
         worker(move || {
             for op in receive {
                 if input.write_all(&[op, b'\n']).is_err() {
@@ -216,24 +171,6 @@ impl Peer {
             }
         })?;
         Ok(peer)
-    }
-}
-
-impl Drop for Peer {
-    fn drop(&mut self) {
-        if let Some(child) = self.child.as_mut() {
-            #[cfg(unix)]
-            {
-                // SAFETY: process_group(0) made this child leader. We still own
-                // its unreaped PID, so the group cannot have been recycled.
-                unsafe {
-                    libc::kill(-(child.id() as i32), libc::SIGKILL);
-                }
-            }
-            // The child can have exited on its own before disconnection.
-            let _ = child.kill();
-            let _ = child.wait();
-        }
     }
 }
 

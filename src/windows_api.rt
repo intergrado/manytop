@@ -1,0 +1,438 @@
+//! Direct Win32 collector bindings. The Windows build selects the system
+//! calling convention for both the imports and the optional ntdll function.
+use crate::windows::ProcessReading;
+use std::cell::Cell;
+use std::ffi::c_void;
+use std::mem::offset_of;
+use std::ptr::{null, null_mut};
+
+type Handle = *mut c_void;
+const ALL_PROCESSOR_GROUPS: u16 = u16::MAX;
+const SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION: i32 = 8;
+const PROCESSOR_INFORMATION: i32 = 11;
+const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+const TH32CS_SNAPPROCESS: u32 = 2;
+const ERROR_NO_MORE_FILES: u32 = 18;
+const STILL_ACTIVE: u32 = 259;
+
+#[repr(C)]
+#[derive(Drop, Default)]
+struct Memory {
+    length: u32,
+    load: u32,
+    total: u64,
+    available: u64,
+    pagefile_and_virtual: [u64; 5],
+}
+
+#[repr(C)]
+#[derive(Drop, Copy, Clone, Default)]
+pub struct Cpu {
+    pub idle: i64,
+    pub kernel: i64,
+    pub user: i64,
+    reserved: [i64; 2],
+    interrupts: u32,
+}
+
+#[repr(C)]
+#[derive(Drop, Copy, Clone, Default)]
+pub struct Power {
+    number: u32,
+    pub max_mhz: u32,
+    pub current_mhz: u32,
+    limit_and_idle_states: [u32; 3],
+}
+
+// PDH_FMT_DOUBLE selects the double member of the counter value union.
+#[repr(C)]
+#[derive(Drop, Default)]
+struct CounterValue {
+    status: u32,
+    value: f64,
+}
+
+#[repr(C)]
+#[derive(Drop, Default)]
+struct FileTime {
+    low: u32,
+    high: u32,
+}
+
+#[repr(C)]
+#[derive(Drop, Default)]
+struct ProcessMemory {
+    size: u32,
+    faults: u32,
+    peak: usize,
+    working_set: usize,
+    quotas_and_pagefile: [usize; 6],
+}
+
+#[repr(C)]
+#[derive(Drop)]
+struct Entry {
+    size: u32,
+    usage: u32,
+    pid: u32,
+    heap: usize,
+    module: u32,
+    threads: u32,
+    parent: u32,
+    priority: i32,
+    flags: u32,
+    name: [u16; 260],
+}
+
+// Check the Win32 layouts, including the padding around pointer-sized fields
+// in PROCESSENTRY32W on x64 and ARM64. These also run when cross-compiling.
+const _: () = {
+    assert!(size_of::<Memory>() == 64 && offset_of!(Memory, available) == 16);
+    assert!(size_of::<Cpu>() == 48 && offset_of!(Cpu, user) == 16);
+    assert!(size_of::<Power>() == 24 && offset_of!(Power, current_mhz) == 8);
+    assert!(size_of::<CounterValue>() == 16 && offset_of!(CounterValue, value) == 8);
+    assert!(size_of::<FileTime>() == 8);
+    assert!(size_of::<ProcessMemory>() == 8 + size_of::<[usize; 8]>());
+    assert!(offset_of!(ProcessMemory, working_set) == 8 + size_of::<usize>());
+    assert!(offset_of!(Entry, pid) == 8);
+    if size_of::<usize>() == 4 {
+        assert!(size_of::<Entry>() == 556);
+        assert!(offset_of!(Entry, threads) == 20 && offset_of!(Entry, name) == 36);
+    } else {
+        assert!(size_of::<Entry>() == 568);
+        assert!(offset_of!(Entry, threads) == 28 && offset_of!(Entry, name) == 44);
+    }
+};
+
+// GetProcAddress is used only for NtQuerySystemInformationEx. The nullable
+// function pointer gives its exact signature without an unchecked cast.
+type QueryGroup = unsafe extern "C" fn(i32, *const u16, u32, *mut Cpu, u32, *mut u32) -> i32;
+
+unsafe extern "C" {
+    fn GetModuleHandleA(name: *const u8) -> Handle;
+    fn GetProcAddress(module: Handle, name: *const u8) -> Option<QueryGroup>;
+    fn NtQuerySystemInformation(class: i32, out: *mut Cpu, size: u32, written: *mut u32) -> i32;
+    fn GlobalMemoryStatusEx(memory: *mut Memory) -> i32;
+    fn GetActiveProcessorGroupCount() -> u16;
+    fn GetActiveProcessorCount(group: u16) -> u32;
+    fn GetTickCount64() -> u64;
+    fn RegGetValueW(key: Handle, subkey: *const u16, value: *const u16, flags: u32,
+        kind: *mut u32, out: *mut u16, size: *mut u32) -> u32;
+    fn CallNtPowerInformation(class: i32, input: *const c_void, input_size: u32,
+        out: *mut Power, size: u32) -> i32;
+    fn PdhOpenQueryW(source: *const u16, data: usize, query: *mut Handle) -> u32;
+    fn PdhAddEnglishCounterW(query: Handle, name: *const u16, data: usize, counter: *mut Handle) -> u32;
+    fn PdhCollectQueryData(query: Handle) -> u32;
+    fn PdhGetFormattedCounterValue(counter: Handle, flags: u32, kind: *mut u32, value: *mut CounterValue) -> u32;
+    fn PdhCloseQuery(query: Handle) -> u32;
+    fn CreateToolhelp32Snapshot(flags: u32, pid: u32) -> Handle;
+    fn Process32FirstW(snapshot: Handle, entry: *mut Entry) -> i32;
+    fn Process32NextW(snapshot: Handle, entry: *mut Entry) -> i32;
+    fn GetLastError() -> u32;
+    fn OpenProcess(access: u32, inherit: i32, pid: u32) -> Handle;
+    fn GetProcessTimes(handle: Handle, created: *mut FileTime, exited: *mut FileTime,
+        kernel: *mut FileTime, user: *mut FileTime) -> i32;
+    fn K32GetProcessMemoryInfo(handle: Handle, counters: *mut ProcessMemory, size: u32) -> i32;
+    fn GetExitCodeProcess(handle: Handle, status: *mut u32) -> i32;
+    fn CloseHandle(handle: Handle) -> i32;
+}
+
+fn wide(text: &str) -> Vec<u16> {
+    let mut result: Vec<u16> = text.encode_utf16().collect();
+    result.push(0);
+    result
+}
+
+fn name_from_buffer(name: &[u16]) -> String {
+    let end = name.iter().position(|&c| c == 0).unwrap_or(name.len());
+    String::from_utf16_lossy(&name[..end])
+}
+
+pub fn processor_name() -> String {
+    const RRF_RT_REG_SZ: u32 = 2;
+    // The predefined HKEY_LOCAL_MACHINE pseudo-handle is sign-extended.
+    let key = -2147483646isize as Handle;
+    let subkey = wide(r"HARDWARE\DESCRIPTION\System\CentralProcessor\0");
+    let value = wide("ProcessorNameString");
+    let mut name = [0u16; 256];
+    let mut bytes = size_of_val(&name) as u32;
+    // SAFETY: both UTF-16 names are terminated and the output size is in bytes.
+    let status = unsafe {
+        RegGetValueW(key, subkey.as_ptr(), value.as_ptr(), RRF_RT_REG_SZ,
+            null_mut(), name.as_mut_ptr(), &mut bytes)
+    };
+    if status == 0 { name_from_buffer(&name) } else { String::new() }
+}
+
+pub fn processor_power() -> Option<Vec<Power>> {
+    // SAFETY: the sentinel selects all processor groups.
+    let n = unsafe { GetActiveProcessorCount(ALL_PROCESSOR_GROUPS) } as usize;
+    if !(1..=65_536).contains(&n) { return None; }
+    let mut power = vec![Power::default(); n];
+    // SAFETY: no input buffer. One record per logical processor, bounded in bytes.
+    let status = unsafe {
+        CallNtPowerInformation(PROCESSOR_INFORMATION, null(), 0, power.as_mut_ptr(),
+            (size_of::<Power>() * n) as u32)
+    };
+    (status == 0).then_some(power)
+}
+
+struct Performance {
+    query: Handle,
+    counter: Handle,
+    primed: Cell<bool>,
+}
+
+impl Drop for Performance {
+    fn drop(&mut self) {
+        // SAFETY: one owner. Closing the query also releases its counter.
+        unsafe { PdhCloseQuery(self.query); }
+    }
+}
+
+impl Performance {
+    fn open() -> Option<Self> {
+        let mut query = null_mut();
+        // SAFETY: a null source selects the local machine. On success we own the query.
+        if unsafe { PdhOpenQueryW(null(), 0, &mut query) } != 0 { return None; }
+        let mut perf = Self { query, counter: null_mut(), primed: Cell::new(false) };
+        let path = wide(r"\Processor Information(_Total)\% Processor Performance");
+        // SAFETY: the query is open and the English path is NUL-terminated.
+        let status = unsafe { PdhAddEnglishCounterW(query, path.as_ptr(), 0, &mut perf.counter) };
+        (status == 0).then_some(perf)
+    }
+
+    fn sample(&self) -> Option<f64> {
+        const PDH_FMT_DOUBLE: u32 = 0x0200;
+        const PDH_FMT_NOCAP100: u32 = 0x8000;
+        let mut value = CounterValue::default();
+        // SAFETY: the open query owns the counter. Only use the selected
+        // double value when both the call and its data status are successful.
+        unsafe {
+            if PdhCollectQueryData(self.query) != 0 {
+                self.primed.set(false);
+                return None;
+            }
+            if !self.primed.replace(true) { return None; }
+            let flags = PDH_FMT_DOUBLE | PDH_FMT_NOCAP100;
+            let status = PdhGetFormattedCounterValue(self.counter, flags, null_mut(), &mut value);
+            // PDH_CSTATUS_VALID_DATA (0) or PDH_CSTATUS_NEW_DATA (1).
+            if status != 0 || value.status > 1 { return None; }
+        }
+        Some(value.value)
+    }
+}
+
+std::thread_local! {
+    static PERFORMANCE: Option<Performance> = Performance::open();
+}
+
+pub fn performance_percent() -> Option<f64> {
+    // Keep a previous sample per collector thread. Never sleep to prime a query.
+    PERFORMANCE.with(|query| query.as_ref()?.sample())
+}
+
+pub fn memory_bytes() -> Option<(u64, u64)> {
+    let mut memory = Memory { length: size_of::<Memory>() as u32, ..Default::default() };
+    // SAFETY: the output structure carries its exact byte size.
+    if unsafe { GlobalMemoryStatusEx(&mut memory) } == 0 { return None; }
+    Some((memory.total, memory.available))
+}
+
+pub fn group_count() -> u16 {
+    // SAFETY: no arguments or resource ownership.
+    unsafe { GetActiveProcessorGroupCount() }
+}
+
+fn group_query() -> Option<QueryGroup> {
+    // SAFETY: ntdll lives as long as the process, both names are terminated,
+    // and the sole requested function matches the declared return type.
+    unsafe {
+        let module = GetModuleHandleA(c"ntdll.dll".as_ptr().cast());
+        if module.is_null() { return None; }
+        GetProcAddress(module, c"NtQuerySystemInformationEx".as_ptr().cast())
+    }
+}
+
+// Each processor group contains at most 64 logical processors. The ordinary
+// call covers the caller's group. The extended call takes a u16 group index.
+#[derive(Drop)]
+pub struct CpuQuery {
+    extended: Option<QueryGroup>,
+    records: [Cpu; 64],
+}
+
+impl CpuQuery {
+    pub fn new(extended: bool) -> Option<Self> {
+        Some(Self {
+            extended: if extended { Some(group_query()?) } else { None },
+            records: [Cpu::default(); 64],
+        })
+    }
+
+    pub fn read(&mut self, group: u16) -> Option<&[Cpu]> {
+        let mut bytes = 0;
+        let class = SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION;
+        let buffer = self.records.as_mut_ptr();
+        let capacity = size_of_val(&self.records) as u32;
+        // SAFETY: the aligned output array, group index and returned byte
+        // count remain live throughout the call. All sizes are in bytes.
+        let status = unsafe {
+            if let Some(query) = self.extended {
+                query(class, &group, size_of::<u16>() as u32, buffer, capacity, &mut bytes)
+            } else {
+                NtQuerySystemInformation(class, buffer, capacity, &mut bytes)
+            }
+        };
+        let count = bytes as usize / size_of::<Cpu>();
+        if status != 0 || bytes > capacity || count * size_of::<Cpu>() != bytes as usize {
+            return None;
+        }
+        self.records.get(..count)
+    }
+}
+
+pub fn uptime_ms() -> u64 {
+    // SAFETY: no arguments.
+    unsafe { GetTickCount64() }
+}
+
+fn ticks(time: FileTime) -> u64 {
+    (u64::from(time.high) << 32) | u64::from(time.low)
+}
+
+struct OwnedHandle(Handle);
+
+impl Drop for OwnedHandle {
+    fn drop(&mut self) {
+        // SAFETY: only successful snapshot and process opens construct this owner.
+        unsafe { CloseHandle(self.0); }
+    }
+}
+
+pub fn read_process(pid: u32) -> Option<ProcessReading> {
+    // SAFETY: metadata access only. Success returns one non-inheritable handle.
+    let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if raw.is_null() { return None; }
+    let handle = OwnedHandle(raw);
+    let mut created = FileTime::default();
+    let mut exited = FileTime::default();
+    let mut kernel = FileTime::default();
+    let mut user = FileTime::default();
+    let size = size_of::<ProcessMemory>() as u32;
+    let mut counters = ProcessMemory { size, ..Default::default() };
+    let mut status = 0;
+    // SAFETY: all buffers are correctly sized. Keep the same handle so a
+    // recycled PID cannot combine times and memory from different processes.
+    unsafe {
+        if GetProcessTimes(handle.0, &mut created, &mut exited, &mut kernel, &mut user) == 0
+            || K32GetProcessMemoryInfo(handle.0, &mut counters, size) == 0
+            || GetExitCodeProcess(handle.0, &mut status) == 0
+        {
+            return None;
+        }
+    }
+    Some(ProcessReading {
+        created: ticks(created),
+        kernel: ticks(kernel),
+        user: ticks(user),
+        working_set: counters.working_set as u64,
+        active: status == STILL_ACTIVE,
+    })
+}
+
+#[derive(Drop)]
+pub struct Snapshot {
+    handle: OwnedHandle,
+    entry: Entry,
+    first: bool,
+}
+
+impl Snapshot {
+    pub fn open() -> Option<Self> {
+        // SAFETY: a process snapshot requires no target PID. Its failure
+        // sentinel is INVALID_HANDLE_VALUE, unlike OpenProcess's null.
+        let raw = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+        if raw == -1isize as Handle { return None; }
+        let entry = Entry {
+            size: size_of::<Entry>() as u32,
+            usage: 0, pid: 0, heap: 0, module: 0, threads: 0,
+            parent: 0, priority: 0, flags: 0, name: [0; 260],
+        };
+        Some(Self { handle: OwnedHandle(raw), entry, first: true })
+    }
+
+    pub fn next(&mut self) -> Result<Option<(u32, u32)>, ()> {
+        // SAFETY: the snapshot stays open and the entry is correctly sized.
+        let ok = unsafe {
+            if self.first {
+                self.first = false;
+                Process32FirstW(self.handle.0, &mut self.entry)
+            } else {
+                Process32NextW(self.handle.0, &mut self.entry)
+            }
+        };
+        if ok != 0 { return Ok(Some((self.entry.pid, self.entry.threads))); }
+        // SAFETY: read the thread's last error before another system call.
+        if unsafe { GetLastError() } == ERROR_NO_MORE_FILES { Ok(None) } else { Err(()) }
+    }
+
+    pub fn name(&self) -> String {
+        name_from_buffer(&self.entry.name)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::windows::{cpu_ticks, host, processes};
+
+    #[test]
+    fn native_model_and_frequency_are_bounded() {
+        let model = crate::windows::cpu_model();
+        assert_eq!(model.trim(), model);
+        assert!(!model.contains('\0'));
+        for _ in 0..2 {
+            if let Some(mhz) = crate::windows::frequency_mhz() {
+                assert!((1..=100_000).contains(&mhz));
+            }
+        }
+    }
+
+    #[test]
+    fn idle_is_part_of_kernel_time() {
+        let mut cpu = Cpu {
+            idle: 30_000,
+            kernel: 40_000,
+            user: 20_000,
+            ..Default::default()
+        };
+        assert_eq!(cpu_ticks(&cpu), Ok((6, 3)));
+        cpu.idle = -1;
+        assert!(cpu_ticks(&cpu).is_err());
+    }
+
+    #[test]
+    fn native_host_and_current_process() {
+        let counters = host().unwrap();
+        // SAFETY: ALL_PROCESSOR_GROUPS asks for the system-wide count.
+        let count = unsafe { GetActiveProcessorCount(ALL_PROCESSOR_GROUPS) };
+        assert_eq!(counters.cores.len(), count as usize);
+        assert!(counters.memory_kib > 0 && counters.available_kib <= counters.memory_kib);
+        assert!(counters.cores.iter().all(|&(total, idle)| total >= idle));
+
+        let current = || {
+            let list = processes().unwrap();
+            list.rows
+                .into_iter()
+                .find(|r| r.pid == std::process::id())
+                .unwrap()
+        };
+        let first = current();
+        let second = current();
+        assert_eq!(first.started_us, second.started_us);
+        assert!(first.started_us > 0 && first.started_us < (1 << 53));
+        assert!(second.cpu_us >= first.cpu_us);
+        assert!(first.rss_kib > 0 && first.threads > 0 && !first.name.is_empty());
+    }
+}

@@ -1,0 +1,25 @@
+//! Kernel32 imports. The native build selects the system ABI (stdcall on x86).
+//! Fixed array references pass one pointer. Handles are opaque pointer-sized values.
+use crate::win_input::Record;
+use std::ffi::c_void;
+use std::io::{self, Write};
+
+unsafe extern "C" {
+    pub fn GetComputerNameExW(kind: i32, name: &mut [u16; 256], length: &mut u32) -> i32;
+    pub fn GetLocalTime(time: &mut [u16; 8]);
+    pub fn GetStdHandle(which: u32) -> usize;
+    pub fn GetConsoleScreenBufferInfo(handle: usize, info: &mut [i16; 11]) -> i32;
+    pub fn GetConsoleMode(handle: usize, flags: &mut u32) -> i32;
+    pub fn SetConsoleMode(handle: usize, flags: u32) -> i32;
+    pub fn ReadConsoleInputW(handle: usize, records: &mut [Record; 32], size: u32, read: &mut u32) -> i32;
+    pub fn CreateEventW(attributes: *const c_void, manual: i32, set: i32, name: *const u16) -> usize;
+    pub fn CloseHandle(handle: *mut c_void) -> i32;
+    pub fn SetEvent(handle: usize) -> i32;
+    pub fn WaitForMultipleObjects(count: u32, handles: &[usize; 2], all: i32, timeout: u32) -> u32;
+}
+
+pub fn write_console(bytes: &[u8]) -> Result<(), ()> {
+    let mut output = io::stdout().lock();
+    output.write_all(bytes).map_err(|_| ())?;
+    output.flush().map_err(|_| ())
+}

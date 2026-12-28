@@ -7,6 +7,9 @@ mod counters;
 mod macos;
 mod macos_api;
 mod windows;
+mod win_input;
+mod win_input_checks;
+mod win_console_api;
 mod windows_api;
 mod delta;
 mod delta_checks;
@@ -143,6 +146,7 @@ fn main() -> u8 {
     linux_cpu_checks::check();
     macos_api::check();
     windows_api::check();
+    win_input_checks::check();
     delta_checks::run();
     let mut out = String::new();
     assert!(host_stats::sample(&mut out).is_ok());

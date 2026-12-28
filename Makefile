@@ -23,6 +23,9 @@ clean:
 
 test: all
 	bash tests/host_stats.sh
+	bash tests/runtime.sh
+	bash tests/mac_bindings.sh
+	bash tests/win_api.sh
 	bash tests/process_stats.sh
 	sh tests/probe.sh
 	sh tests/processes.sh

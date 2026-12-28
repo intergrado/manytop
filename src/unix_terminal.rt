@@ -1,7 +1,20 @@
 //! Terminal and wakeup bridge for portable Unix builds.
-use std::io::{self, Read, Write};
-use std::os::fd::AsRawFd;
+use std::io;
+use std::ffi::c_void;
+use crate::unix_api as api;
 use std::os::unix::net::UnixStream;
+use std::os::fd::AsRawFd;
+
+unsafe extern "C" {
+    fn gethostname(buf: *mut u8, size: usize) -> i32;
+    fn tcgetattr(fd: i32, saved: *mut api::termios) -> i32;
+    fn tcsetattr(fd: i32, when: i32, settings: *const api::termios) -> i32;
+    fn poll(fds: *mut api::pollfd, count: api::nfds_t, timeout: i32) -> i32;
+    fn read(fd: i32, buf: *mut c_void, size: usize) -> isize;
+    fn write(fd: i32, buf: *const c_void, size: usize) -> isize;
+    fn raise(sig: i32) -> i32;
+}
+
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -12,8 +25,8 @@ static SUSPEND: AtomicBool = AtomicBool::new(false);
 
 extern "C" fn signal(sig: i32) {
     match sig {
-        libc::SIGTSTP => SUSPEND.store(true, Ordering::Relaxed),
-        libc::SIGWINCH => {}
+        api::SIGTSTP => SUSPEND.store(true, Ordering::Relaxed),
+        api::SIGWINCH => {}
         _ => STOP.store(true, Ordering::Relaxed),
     }
 }
@@ -21,19 +34,19 @@ extern "C" fn signal(sig: i32) {
 pub fn hostname() -> Option<String> {
     let mut name = [0u8; 256];
     // SAFETY: name is writable for exactly the requested buffer length.
-    if unsafe { libc::gethostname(name.as_mut_ptr().cast(), name.len()) } != 0 {
+    if unsafe { gethostname(name.as_mut_ptr(), name.len()) } != 0 {
         return None;
     }
     let end = name.iter().position(|&b| b == 0)?;
-    std::str::from_utf8(&name[..end]).ok().map(str::to_owned)
+    Some(std::str::from_utf8(&name[..end]).ok()?.to_string())
 }
 
 pub fn clock() -> i32 {
     // SAFETY: time() accepts a null output and localtime_r initializes tm on success.
     unsafe {
-        let now = libc::time(std::ptr::null_mut());
+        let now = api::time(std::ptr::null_mut());
         let mut tm = std::mem::MaybeUninit::uninit();
-        if libc::localtime_r(&now, tm.as_mut_ptr()).is_null() {
+        if api::localtime_r(&now, tm.as_mut_ptr()).is_null() {
             return 0;
         }
         let t = tm.assume_init();
@@ -43,8 +56,8 @@ pub fn clock() -> i32 {
 
 pub fn size(w: &mut i32, h: &mut i32) {
     // SAFETY: TIOCGWINSZ writes a winsize into the supplied storage on success.
-    let mut size = std::mem::MaybeUninit::<libc::winsize>::uninit();
-    if unsafe { libc::ioctl(1, libc::TIOCGWINSZ, size.as_mut_ptr()) } == 0 {
+    let mut size = std::mem::MaybeUninit::<api::winsize>::uninit();
+    if unsafe { api::ioctl(1, api::TIOCGWINSZ, size.as_mut_ptr()) } == 0 {
         // SAFETY: successful ioctl above initialized the output.
         let size = unsafe { size.assume_init() };
         if size.ws_col > 0 && size.ws_row > 0 {
@@ -54,20 +67,22 @@ pub fn size(w: &mut i32, h: &mut i32) {
     }
 }
 
+#[derive(Drop)]
 pub struct Wake(UnixStream);
 
 impl Wake {
     pub fn notify(&self) {
         // The socket is nonblocking. If it is full, an earlier notification
         // is already waiting. When the main loop leaves, the peer is closed.
-        let _ = (&self.0).write(&[1]);
+        // SAFETY: the socket stays owned during the one-byte write.
+        let _ = unsafe { write(self.0.as_raw_fd(), [1u8].as_ptr().cast(), 1) };
     }
 }
 
 pub struct Terminal {
     wake: Arc<Wake>,
     read: UnixStream,
-    saved: Option<libc::termios>,
+    saved: Option<api::termios>,
 }
 
 impl Terminal {
@@ -80,25 +95,7 @@ impl Terminal {
             read,
             saved: None,
         };
-        // SAFETY: the handler only stores lock-free flags and the OS copies
-        // this initialized action. No pointer to a stack value is retained.
-        unsafe {
-            let mut action: libc::sigaction = std::mem::zeroed();
-            action.sa_sigaction = signal as *const () as libc::sighandler_t;
-            libc::sigemptyset(&mut action.sa_mask);
-            for sig in [
-                libc::SIGHUP,
-                libc::SIGINT,
-                libc::SIGTERM,
-                libc::SIGQUIT,
-                libc::SIGWINCH,
-                libc::SIGTSTP,
-            ] {
-                if libc::sigaction(sig, &action, std::ptr::null_mut()) != 0 {
-                    return Err(io::Error::last_os_error());
-                }
-            }
-        }
+        api::install_signals(signal)?;
         if interactive {
             terminal.enter()?;
         }
@@ -114,17 +111,17 @@ impl Terminal {
         // copied by tcsetattr. Read and modify only after successful return.
         unsafe {
             let mut raw = std::mem::MaybeUninit::uninit();
-            if libc::tcgetattr(0, raw.as_mut_ptr()) != 0 {
-                return Err(io::Error::last_os_error());
+            if tcgetattr(0, raw.as_mut_ptr()) != 0 {
+                return Err(api::last_error());
             }
             let mut current = raw.assume_init();
             self.saved = Some(current);
-            current.c_lflag &= !(libc::ECHO | libc::ICANON | libc::IEXTEN);
-            current.c_iflag &= !(libc::IXON | libc::ICRNL);
-            current.c_cc[libc::VMIN] = 0;
-            current.c_cc[libc::VTIME] = 0;
-            if libc::tcsetattr(0, libc::TCSANOW, &current) != 0 {
-                return Err(io::Error::last_os_error());
+            current.c_lflag &= !(api::ECHO | api::ICANON | api::IEXTEN);
+            current.c_iflag &= !(api::IXON | api::ICRNL);
+            current.c_cc[api::VMIN] = 0;
+            current.c_cc[api::VTIME] = 0;
+            if tcsetattr(0, api::TCSANOW, &current) != 0 {
+                return Err(api::last_error());
             }
         }
         crate::stdio::write_all(
@@ -141,8 +138,8 @@ impl Terminal {
                 b"\x1b[?1000l\x1b[?1006l\x1b[0m\x1b[?7h\x1b[?25h\x1b[?1049l",
             );
             // SAFETY: these are the exact attributes obtained for this descriptor.
-            while unsafe { libc::tcsetattr(0, libc::TCSANOW, &saved) } != 0 {
-                if io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+            while unsafe { tcsetattr(0, api::TCSANOW, &saved) } != 0 {
+                if api::last_error().kind() != io::ErrorKind::Interrupted {
                     break;
                 }
             }
@@ -158,7 +155,7 @@ impl Terminal {
             self.leave();
             // SAFETY: only suspend our own process, with the terminal restored.
             unsafe {
-                libc::raise(libc::SIGSTOP);
+                raise(api::SIGSTOP);
             }
             if resume && self.enter().is_err() {
                 return -1;
@@ -166,39 +163,41 @@ impl Terminal {
             return -2;
         }
         let mut fds = [
-            libc::pollfd {
+            api::pollfd {
                 fd: self.read.as_raw_fd(),
-                events: libc::POLLIN,
+                events: api::POLLIN,
                 revents: 0,
             },
-            libc::pollfd {
+            api::pollfd {
                 fd: if self.saved.is_some() { 0 } else { -1 },
-                events: libc::POLLIN,
+                events: api::POLLIN,
                 revents: 0,
             },
         ];
         // SAFETY: the array has exactly the advertised number of writable entries.
-        if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, timeout_ms) } < 0 {
-            return if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+        if unsafe { poll(fds.as_mut_ptr(), fds.len() as api::nfds_t, timeout_ms) } < 0 {
+            return if api::last_error().kind() == io::ErrorKind::Interrupted {
                 0
             } else {
                 -1
             };
         }
-        if fds[0].revents & libc::POLLIN != 0 {
+        if fds[0].revents & api::POLLIN != 0 {
             // Drain one batch of notifications. More bytes keep poll readable.
-            let _ = self.read.read(&mut [0u8; 256]);
+            let mut bytes = [0u8; 256];
+            // SAFETY: read cannot write beyond this local buffer.
+            let _ = unsafe { read(self.read.as_raw_fd(), bytes.as_mut_ptr().cast(), bytes.len()) };
         }
-        if fds[1].revents & (libc::POLLHUP | libc::POLLNVAL | libc::POLLERR) != 0 {
+        if fds[1].revents & (api::POLLHUP | api::POLLNVAL | api::POLLERR) != 0 {
             return -1;
         }
-        if fds[1].revents & libc::POLLIN == 0 {
+        if fds[1].revents & api::POLLIN == 0 {
             return 0;
         }
         // SAFETY: the buffer is writable for the supplied length and borrowed
         // only for this call. No buffered stdin reads compete with the console.
-        let n = unsafe { libc::read(0, keys.as_mut_ptr().cast(), keys.len()) };
-        if n < 0 && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+        let n = unsafe { read(0, keys.as_mut_ptr().cast(), keys.len()) };
+        if n < 0 && api::last_error().kind() == io::ErrorKind::Interrupted {
             0
         } else {
             n as i32

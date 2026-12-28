@@ -1,0 +1,13 @@
+//! Darwin and Win32 return structured counters. Keep the adapters to Linux's
+//! host/process sampling interfaces in one place for the stream and local UI.
+pub mod host_stats {
+    pub fn sample(out: &mut String) -> Result<(), &'static str> {
+        crate::counters::host_record(crate::platform::host()?, out)
+    }
+}
+
+pub mod process_stats {
+    pub fn sample(out: &mut String, _: u64, _: u64) -> Result<(), &'static str> {
+        crate::counters::process_records(crate::platform::processes()?, out)
+    }
+}

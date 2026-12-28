@@ -2,6 +2,18 @@
 
 Start at the repository root. [Build from source](../README.md#build-from-source) describes the native Cargo build for Windows, Linux and macOS. Use an ordinary user account.
 
+## Choosing a compiler
+
+The [upstream Rattle compiler](https://github.com/anthropics/rattle/blob/main/rattle/README.md) targets Linux. Its [code generator assumes x86-64-v3](https://github.com/anthropics/rattle/blob/main/rattle/compiler/backend/codegen/optimizing/passes/README.md). Compiling on a newer machine alone will not make that code run on a pre-AVX2 CPU.
+
+| Target | ManyTop build path |
+| --- | --- |
+| Linux x86-64 | Run `make` on a v3 host. The baseline dispatcher checks CPU features before entering Rattle. Both implementations use the same `src/os.rt` declarations. |
+| Older x86-64 Linux | Use that same package, or run `cargo build --release --locked` locally for just the portable path. Avoid `target-cpu=native` when distributing to older CPUs. |
+| Windows, macOS, Linux ARM and 32-bit Linux | Build with Cargo on the target or use the [native workflow](../.github/workflows/native.yml) and the distribution steps below. |
+
+For compiler experiments, [Rattle MPE](https://github.com/punnerud/rattle-mpe) provides `rattle-mac hello.rt -o hello` on Apple silicon. [Qubitpage's Windows fork](https://github.com/qubitpage/rattle-windows) documents `.\build examples\hello.rt` in its Windows kit or `./build.sh examples/hello.rt` from x86-64 Linux. Its Windows target requires AVX2. These commands build the forks' examples. ManyTop releases use the pinned toolchain and the portable build above. Neither fork covers the full set of supported machines.
+
 ## Build the x86-64 Linux distribution
 
 The distribution includes the Rattle runtime plus a baseline x86-64 build in one static executable. Use an x86-64-v3 Linux build host with Bash, GNU Make, GCC, GNU binutils, coreutils, curl, tar and Rust with the 2024 edition.
@@ -30,7 +42,7 @@ The following additional targets apply to the x86-64 Linux distribution.
 | `make test-portable` | Python 3 and `qemu-x86_64`. Runs the release executable with an emulated Westmere CPU, including the interactive dashboard, local sampling and incremental collector protocol. |
 | `make benchmark` | The same tools as `make test-ssh`. Compares shell sampling, full native snapshots and incremental snapshots over loopback SSH. Rendering is excluded. |
 
-The Windows and macOS Rattle tests use deterministic API fixtures from `tests/fixtures/` on Linux. They check the same sampling code that runs with Win32 and Darwin bindings on the native builds. The native tests also compare measured process CPU time with a controlled workload on each OS.
+The Rattle tests run deterministic sampler and console fixtures and exercise the threaded runtime with a live local collector. They also generate objects for the production macOS and Windows modules and check the imported symbols. Linux cannot run those OS calls. Native tests exercise the real system libraries, compare process CPU time with a controlled workload and verify console controls.
 
 `make proof` is optional. It downloads the pinned Bazel version and upstream proof sources into the local cache. Allow several minutes and several GiB for the first run. Rattle checks bounded counter addition, the two host percentage functions and the bounds for copying unchanged rows in [rates.rt](../src/rates.rt). The application links with `--unproved`. The remaining code, including timing, the POSIX adapter and SSH handling, is covered by tests. See [Rattle's limitations](https://github.com/anthropics/rattle/blob/main/rattle/README.md#limitations).
 
@@ -80,7 +92,7 @@ podman pull docker.io/library/alpine:latest
 make test-packages
 ```
 
-This rebuilds the release, installs via DNF, APT and pacman, and extracts the portable archive on Alpine. Each test checks the installed binary and license hashes, bundled notices, version, local CPU and memory report, demo and collector protocol. It also compares each installed completion script with the executable's output. Package tests then remove ManyTop and check that the executable, license and scripts are gone. Run `tests/packages.sh dist 0.10.0` to test the existing artifacts without rebuilding.
+This rebuilds the release, installs via DNF, APT and pacman, and extracts the portable archive on Alpine. Each test checks the installed binary and license hashes, bundled notices, version, local CPU and memory report, demo and collector protocol. It also compares each installed completion script with the executable's output. Package tests then remove ManyTop and check that the executable, license and scripts are gone. Run `tests/packages.sh dist 0.11.0` to test the existing artifacts without rebuilding.
 
 ## Build the complete release
 

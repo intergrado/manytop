@@ -1,0 +1,33 @@
+//! Exercise the real console state machine against the Kernel32 fixture.
+use crate::win_input::{self, Terminal};
+
+pub fn check() {
+    assert_eq!(win_input::hostname().unwrap().as_str(), "téa");
+    assert_eq!(win_input::clock(), 170305);
+    let (mut width, mut height) = (0, 0);
+    win_input::size(&mut width, &mut height);
+    assert_eq!(width, 397);
+    assert_eq!(height, 40);
+
+    let mut keys = [0u8; 256];
+    let mut terminal = Terminal::open(false).unwrap();
+    let wake = terminal.waker();
+    assert_eq!(terminal.wait(-10, &mut keys), 0);
+    drop(terminal);
+    wake.notify();
+    drop(wake);
+
+    let mut terminal = Terminal::open(true).unwrap();
+    let expected = format!("\x1b[A\x1b[Z\x03+++c\x1b[<0;298;1M\x1b[<0;298;1M\x1b[<2;298;1M\x1b[<64;298;1M\x1b[<65;298;1M{}", "x".repeat(64));
+    // Split a keyboard sequence across reads. Queued bytes come before a wait.
+    assert_eq!(terminal.wait(0, &mut keys[..1]), 1);
+    let rest = terminal.wait(0, &mut keys[1..]);
+    assert_eq!(rest + 1, expected.len() as i32);
+    assert_eq!(&keys[..expected.len()], expected.as_bytes());
+    assert_eq!(terminal.wait(0, &mut keys), 0); // Peer wake.
+    assert_eq!(terminal.wait(0, &mut keys), 0); // Timeout.
+    assert_eq!(terminal.wait(0, &mut keys), -1); // Failed wait.
+    drop(terminal);
+    assert!(Terminal::open(true).is_err());
+    crate::win_console_api::check_cleanup();
+}

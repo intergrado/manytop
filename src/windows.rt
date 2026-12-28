@@ -26,10 +26,10 @@ pub fn clock_mhz(power: &[api::Power], performance: Option<f64>) -> Option<u64> 
     let mut live = 0u64;
     for cpu in power {
         // An absent entry (e.g. after CPU hotplug) would bias the average.
-        if cpu.MaxMhz == 0 || cpu.MaxMhz > 100_000 { calibrated = false; }
-        nominal += cpu.MaxMhz as u64;
-        if cpu.CurrentMhz > 0 && cpu.CurrentMhz <= 100_000 {
-            current += cpu.CurrentMhz as u64;
+        if cpu.max_mhz == 0 || cpu.max_mhz > 100_000 { calibrated = false; }
+        nominal += cpu.max_mhz as u64;
+        if cpu.current_mhz > 0 && cpu.current_mhz <= 100_000 {
+            current += cpu.current_mhz as u64;
             live += 1;
         }
     }
@@ -38,7 +38,7 @@ pub fn clock_mhz(power: &[api::Power], performance: Option<f64>) -> Option<u64> 
         if (1.0..=100_000.0).contains(&mhz) { return Some((mhz + 0.5) as u64); }
     }
     // Before the second reading, or when PDH is unavailable, use only
-    // CurrentMhz. A nominal frequency by itself is never a live reading.
+    // current_mhz. A nominal frequency by itself is never a live reading.
     (current + live / 2).checked_div(live)
 }
 
@@ -54,11 +54,11 @@ pub struct ProcessReading {
 }
 
 pub fn cpu_ticks(cpu: &api::Cpu) -> Result<(u64, u64), &'static str> {
-    // Windows includes idle time in KernelTime. Scale to milliseconds
+    // Windows includes idle time in kernel time. Scale to milliseconds
     // before summing cores so long uptimes fit the protocol's 53-bit limit.
-    let kernel = u64::try_from(cpu.KernelTime).map_err(|_| CPU_ERROR)?;
-    let user = u64::try_from(cpu.UserTime).map_err(|_| CPU_ERROR)?;
-    let idle = u64::try_from(cpu.IdleTime).map_err(|_| CPU_ERROR)?;
+    let kernel = u64::try_from(cpu.kernel).map_err(|_| CPU_ERROR)?;
+    let user = u64::try_from(cpu.user).map_err(|_| CPU_ERROR)?;
+    let idle = u64::try_from(cpu.idle).map_err(|_| CPU_ERROR)?;
     let total = kernel + user; // Both inputs were non-negative i64s.
     if idle > total { return Err(CPU_ERROR); }
     Ok((total / 10_000, idle / 10_000))

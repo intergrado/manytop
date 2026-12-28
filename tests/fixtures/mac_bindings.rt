@@ -1,0 +1,37 @@
+//! Compile the sampler and its native tests with Darwin imports unresolved.
+mod counters;
+mod sampler;
+use macos as platform;
+mod records;
+mod rates;
+mod process;
+mod metrics;
+mod cpu;
+mod macos;
+mod macos_api;
+mod macos_frequency;
+mod macos_native;
+mod stdio;
+mod unix_terminal;
+mod unix_api;
+
+mod cli {
+    #[derive(Drop, Clone)]
+    pub struct Target {}
+}
+
+fn main() {
+    let (mut width, mut height) = (0, 0);
+    unix_terminal::size(&mut width, &mut height);
+    println!("{:?} {} {width} {height}", unix_terminal::hostname(), unix_terminal::clock());
+    if let Ok(mut terminal) = unix_terminal::Terminal::open(true) {
+        terminal.waker().notify();
+        terminal.wait(0, &mut [0u8; 64]);
+    }
+    let mut out = String::new();
+    drop(sampler::host_stats::sample(&mut out));
+    drop(sampler::process_stats::sample(&mut out, 0, 0));
+    println!("{}", out);
+    drop(platform::cpu_model());
+    drop(platform::frequency_mhz());
+}

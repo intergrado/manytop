@@ -1,0 +1,281 @@
+//! Native Windows console events feed the dashboard's xterm input decoder.
+use crate::win_console_api::*;
+use std::collections::VecDeque;
+use std::ffi::c_void;
+use std::mem::offset_of;
+use std::ptr::null;
+use std::sync::Arc;
+
+pub fn hostname() -> Option<String> {
+    for kind in [3, 1, 0] { // Fully qualified DNS, short DNS, NetBIOS.
+        let mut name = [0u16; 256];
+        let mut length = name.len() as u32;
+        // SAFETY: length counts writable UTF-16 elements, including space for NUL.
+        if unsafe { GetComputerNameExW(kind, &mut name, &mut length) } != 0 && length != 0 {
+            return String::from_utf16(name.get(..length as usize)?).ok();
+        }
+    }
+    None
+}
+
+pub fn clock() -> i32 {
+    let mut time = [0u16; 8];
+    // SAFETY: SYSTEMTIME is eight WORDs, with hour, minute and second at 4..7.
+    unsafe { GetLocalTime(&mut time) };
+    i32::from(time[4]) * 10000 + i32::from(time[5]) * 100 + i32::from(time[6])
+}
+
+// The standard handles are borrowed. A redirected handle simply fails console queries.
+fn stdin() -> usize { unsafe { GetStdHandle(-10i32 as u32) } }
+fn stdout() -> usize { unsafe { GetStdHandle(-11i32 as u32) } }
+
+fn window() -> Option<[i16; 4]> {
+    // SAFETY: CONSOLE_SCREEN_BUFFER_INFO consists of eleven 16-bit fields.
+    let mut info = [0i16; 11];
+    let ok = unsafe { GetConsoleScreenBufferInfo(stdout(), &mut info) };
+    (ok != 0).then_some([info[5], info[6], info[7], info[8]])
+}
+
+pub fn size(w: &mut i32, h: &mut i32) {
+    if let Some([left, top, right, bottom]) = window() {
+        *w = i32::from(right) - i32::from(left) + 1;
+        *h = i32::from(bottom) - i32::from(top) + 1;
+    }
+}
+
+// One auto-reset event coalesces notifications. The last reader or the
+// dashboard can exit first without invalidating the other side's handle.
+pub struct Wake(usize);
+
+impl Wake {
+    fn new() -> Result<Self, ()> {
+        // SAFETY: unnamed, non-inheritable, auto-reset event, initially clear.
+        let handle = unsafe { CreateEventW(null(), 0, 0, null()) };
+        if handle == 0 { Err(()) } else { Ok(Self(handle)) }
+    }
+
+    pub fn notify(&self) {
+        // SAFETY: the Arc keeps the event open. The timer also wakes the dashboard.
+        unsafe { SetEvent(self.0) };
+    }
+
+    fn wait(&self, interactive: bool, timeout_ms: i32) -> u32 {
+        // Put input first so busy peers cannot starve navigation. Redirected
+        // sessions wait only on the auto-reset event and never consume stdin.
+        let (handles, count) = if interactive { ([stdin(), self.0], 2) } else { ([self.0, 0], 1) };
+        // SAFETY: the borrowed handles and array outlive the wait.
+        unsafe { WaitForMultipleObjects(count, &handles, 0, timeout_ms.max(0) as u32) }
+    }
+}
+
+impl Drop for Wake {
+    fn drop(&mut self) {
+        // SAFETY: the final Arc releases exactly one successful CreateEventW.
+        unsafe { CloseHandle(self.0 as *mut c_void) };
+    }
+}
+
+fn mode(handle: usize) -> Result<u32, ()> {
+    let mut flags = 0;
+    // SAFETY: handle is borrowed and flags is a writable DWORD.
+    if unsafe { GetConsoleMode(handle, &mut flags) } == 0 { Err(()) } else { Ok(flags) }
+}
+
+fn set_mode(handle: usize, flags: u32) -> Result<(), ()> {
+    // SAFETY: the borrowed standard handle stays alive for the call.
+    if unsafe { SetConsoleMode(handle, flags) } == 0 { Err(()) } else { Ok(()) }
+}
+
+// INPUT_RECORD has a WORD tag and a DWORD-aligned, 16-byte event union.
+// All Windows targets are little-endian. Read only the fields for this tag.
+#[repr(C)]
+#[derive(Drop, Copy, Clone)]
+pub struct Record {
+    pub kind: u16,
+    pub data: [u32; 4],
+}
+
+const _: () = {
+    assert!(size_of::<Record>() == 20 && offset_of!(Record, data) == 4);
+};
+
+struct Console {
+    input: u32,
+    output: u32,
+    entered: bool,
+    buttons: u32,
+}
+
+impl Console {
+    fn open() -> Result<Self, ()> {
+        let mut console = Self {
+            input: mode(stdin())?,
+            output: mode(stdout())?,
+            entered: false,
+            buttons: 0,
+        };
+        // Keep native events, including Ctrl-C for an orderly shutdown.
+        // Disable echo, line, processed, quick-edit and virtual terminal input.
+        let clear = 0x04 | 0x02 | 0x01 | 0x40 | 0x200;
+        let enable = 0x80 | 0x10 | 0x08; // Extended, mouse and window events.
+        set_mode(stdin(), (console.input & !clear) | enable)?;
+        set_mode(stdout(), console.output | 0x01 | 0x04)?; // Processed output, VT.
+        console.entered = true;
+        write_console(b"\x1b[?1049h\x1b[?25l\x1b[?7l\x1b[?1006h\x1b[?1000h\x1b[2J")?;
+        Ok(console)
+    }
+
+    fn read(&mut self, pending: &mut VecDeque<u8>) -> Result<(), ()> {
+        let mut events = [Record { kind: 0, data: [0; 4] }; 32];
+        let capacity = events.len() as u32;
+        let mut count = 0;
+        // SAFETY: capacity is in records. Only the dashboard reads the console.
+        let ok = unsafe { ReadConsoleInputW(stdin(), &mut events, capacity, &mut count) };
+        if ok == 0 || count == 0 { return Err(()); }
+        let view = window();
+        for record in events.iter().take(count as usize) {
+            match record.kind {
+                1 => key(record.data, pending),
+                2 => if let Some(rect) = view {
+                    mouse(record.data, rect, &mut self.buttons, pending);
+                },
+                _ => {} // A resize just wakes the dashboard.
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Console {
+    fn drop(&mut self) {
+        // Setup may have failed partway through. Always try both restores.
+        if self.entered {
+            let _ = write_console(b"\x1b[?1000l\x1b[?1006l\x1b[0m\x1b[?7h\x1b[?25h\x1b[?1049l");
+        }
+        let _ = set_mode(stdout(), self.output);
+        let _ = set_mode(stdin(), self.input);
+    }
+}
+
+const CTRL: u32 = 0x0c;
+const ALT: u32 = 0x03;
+const SHIFT: u32 = 0x10;
+
+fn key(data: [u32; 4], bytes: &mut VecDeque<u8>) {
+    let [down, key_repeat, char_scan, modifiers] = data;
+    if down == 0 { return; }
+    let control = modifiers & CTRL != 0 && modifiers & ALT == 0;
+    let unicode = char_scan >> 16;
+    let ascii = [unicode as u8];
+    let sequence: &[u8] = match key_repeat >> 16 {
+        0x43 if control => b"\x03",
+        0x44 if control => b"\x04",
+        0x4c if control => b"\x0c",
+        0x09 if modifiers & SHIFT != 0 => b"\x1b[Z",
+        0x09 => b"\t",
+        0x1b => b"\x1b",
+        0x0d => b"\r",
+        0x26 => b"\x1b[A", // Up, down, right, left.
+        0x28 => b"\x1b[B",
+        0x27 => b"\x1b[C",
+        0x25 => b"\x1b[D",
+        0x24 => b"\x1b[H", // Home, end, page up, page down.
+        0x23 => b"\x1b[F",
+        0x21 => b"\x1b[5~",
+        0x22 => b"\x1b[6~",
+        0x6b => b"+",
+        0x6d => b"-",
+        _ if (1..=127).contains(&unicode) => &ascii,
+        _ => return,
+    };
+    // Bound a single coalesced key event, including synthesized console input.
+    for _ in 0..(key_repeat & 0xffff).clamp(1, 64) {
+        bytes.extend(sequence);
+    }
+}
+
+fn mouse(data: [u32; 4], view: [i16; 4], held: &mut u32, bytes: &mut VecDeque<u8>) {
+    let [point, state, modifiers, flags] = data;
+    let [left, top, right, bottom] = view;
+    let (x, y) = (point as i16, (point >> 16) as i16);
+    let buttons = state & 0xffff;
+    // Double-click is the second press even if focus changed and a release was lost.
+    let pressed = if flags == 2 { buttons } else { buttons & !*held };
+    *held = buttons;
+    if !(left..=right).contains(&x) || !(top..=bottom).contains(&y)
+        || modifiers & (SHIFT | CTRL | ALT) != 0
+    {
+        return;
+    }
+    let button = match flags {
+        4 => { // The high WORD is a signed vertical wheel delta.
+            if state >> 16 == 0 { return; }
+            if state & 0x8000_0000 == 0 { 64 } else { 65 }
+        }
+        0 | 2 => match pressed {
+            1 => 0,
+            2 => 2,
+            _ => return,
+        },
+        _ => return, // Dragging or horizontal scroll.
+    };
+    let col = i32::from(x) - i32::from(left) + 1;
+    let row = i32::from(y) - i32::from(top) + 1;
+    bytes.extend(format!("\x1b[<{button};{col};{row}M").bytes());
+}
+
+#[derive(Drop)]
+pub struct Terminal {
+    console: Option<Console>,
+    wake: Arc<Wake>,
+    pending: VecDeque<u8>,
+}
+
+impl Terminal {
+    pub fn open(interactive: bool) -> Result<Self, ()> {
+        Ok(Self {
+            wake: Arc::new(Wake::new()?),
+            console: interactive.then(Console::open).transpose()?,
+            pending: VecDeque::new(),
+        })
+    }
+
+    pub fn waker(&self) -> Arc<Wake> { Arc::clone(&self.wake) }
+
+    pub fn wait(&mut self, timeout_ms: i32, keys: &mut [u8]) -> i32 {
+        if self.pending.is_empty() {
+            let status = self.wake.wait(self.console.is_some(), timeout_ms);
+            // WAIT_TIMEOUT or WAIT_OBJECT_0 plus the event's index.
+            if status == 258 || status == u32::from(self.console.is_some()) { return 0; }
+            let Some(console) = &mut self.console else { return -1; };
+            if status != 0 || console.read(&mut self.pending).is_err() { return -1; }
+        }
+        let count = self.pending.len().min(keys.len());
+        for (byte, dest) in self.pending.drain(..count).zip(keys) {
+            *dest = byte;
+        }
+        count as i32
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn redirected_wait_drains_one_worker_notification() {
+        let mut terminal = Terminal::open(false).unwrap();
+        let wake = terminal.waker();
+        // Check the actual notification after the worker finishes.
+        let _ = std::thread::spawn(move || wake.notify()).join();
+        let worker = terminal.waker();
+        assert_eq!(worker.wait(false, 0), 0); // WAIT_OBJECT_0
+        worker.notify();
+        assert_eq!(terminal.wait(10, &mut [0; 8]), 0);
+        assert_eq!(worker.wait(false, 0), 258); // WAIT_TIMEOUT
+        drop(terminal);
+        worker.notify();
+        assert_eq!(worker.wait(false, 0), 0);
+        assert_eq!(worker.wait(false, 0), 258);
+    }
+}

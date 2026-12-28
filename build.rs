@@ -1,5 +1,5 @@
 //! Use the same application modules for the Rattle image, its baseline CPU
-//! path and the native ports. Only compiler-specific annotations are removed.
+//! path and the native ports. Adapt the annotations, library names and target ABI only.
 //! The proof inputs and all executable statements stay in their .rt files.
 use std::env;
 use std::fs;
@@ -69,7 +69,7 @@ fn main() -> io::Result<()> {
         .clone()
         .or_else(|| env::var_os("OUT_DIR"))
         .ok_or_else(|| io::Error::other("expected an output directory"))?;
-    let out = PathBuf::from(output);
+    let out = PathBuf::from(output).canonicalize()?;
     fs::create_dir_all(&out)?;
     let mut modules = String::new();
     // The Rattle-linked static library always targets Linux. Cargo may be
@@ -80,13 +80,31 @@ fn main() -> io::Result<()> {
         env::var("CARGO_CFG_TARGET_OS").map_err(io::Error::other)?
     };
     let mut names = MODULES.to_vec();
+    names.push("stdio");
     if system == "linux" {
         names.extend(["host_stats", "process_stats", "linux_cpu"]);
-    } else if matches!(system.as_str(), "macos" | "windows") {
-        names.push(&system);
+    } else if system == "macos" {
+        names.extend(["sampler", "macos", "macos_api", "macos_frequency"]);
+    } else if system == "windows" {
+        names.extend([
+            "sampler",
+            "windows",
+            "windows_api",
+            "win_input",
+            "win_console_api",
+        ]);
+        for lib in ["ntdll", "powrprof", "advapi32", "pdh", "kernel32"] {
+            println!("cargo:rustc-link-lib={lib}");
+        }
     }
     if standalone.is_none() {
-        names.push("counters");
+        names.extend(["counters", "runtime"]);
+        if system != "windows" {
+            names.push("unix_terminal");
+        }
+    } else {
+        names.push("os");
+        modules.push_str("use linux_cpu as platform;\n");
     }
     for name in names {
         let path = format!("src/{name}.rt");
@@ -94,19 +112,30 @@ fn main() -> io::Result<()> {
             println!("cargo:rerun-if-changed={path}");
         }
         let target = out.join(format!("{name}.rs"));
-        fs::write(&target, portable(&fs::read_to_string(path)?)?)?;
+        let mut source = portable(&fs::read_to_string(path)?)?;
+        // Rattle has only the C ABI. Win32 uses stdcall on 32-bit x86,
+        // including callbacks and function pointers resolved at run time.
+        if matches!(name, "windows_api" | "win_console_api") {
+            source = source.replace(r#"extern "C""#, r#"extern "system""#);
+        }
+        if name == "runtime" {
+            source = source
+                .replace("std::lang::rust::sync::mpsc", "std::sync::mpsc")
+                .replace(" + Send + Drop + 'static", " + Send + 'static");
+        }
+        fs::write(&target, source)?;
         if name == "counters" && system == "linux" {
             modules.push_str("#[cfg(test)]\n");
         }
         modules.push_str(&format!("#[path = {target:?}]\nmod {name};\n"));
     }
     if standalone.is_some() {
-        for name in ["portable", "stdio", "scripts"] {
+        for name in ["portable", "scripts"] {
             fs::copy(format!("src/{name}.rs"), out.join(format!("{name}.rs")))?;
         }
     } else {
         println!("cargo:rerun-if-changed=build.rs");
-        fs::write(out.join("modules.rs"), modules)?;
     }
+    fs::write(out.join("modules.rs"), modules)?;
     Ok(())
 }

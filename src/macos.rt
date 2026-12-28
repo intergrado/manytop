@@ -1,4 +1,4 @@
-//! Interpret Mach and libproc counters. Only macos_api touches OS handles.
+//! Interpret Mach, libproc and IOReport counters without holding OS handles.
 use crate::counters::{Host, Process, Processes};
 use crate::macos_api as api;
 
@@ -143,14 +143,48 @@ pub fn clock_delta(previous: &Frequencies, current: &Frequencies) -> Option<u64>
     Some(mhz as u64)
 }
 
+// Intel's actual and reference cycle channels may be interleaved. Read
+// only recognized MSRs and emit one complete pair per core in core order.
+#[derive(Drop)]
+pub struct IntelCounters {
+    cores: std::collections::BTreeMap<u32, (Option<u64>, Option<u64>)>,
+}
+
+impl IntelCounters {
+    pub fn new() -> Self {
+        Self { cores: std::collections::BTreeMap::new() }
+    }
+
+    pub fn record(&mut self, key: &str, read: &impl Fn() -> i64) -> Option<()> {
+        let Some((kind, core)) = key.rsplit_once(' ') else { return Some(()); };
+        if !matches!(kind, "MSR_IA32_ACNT" | "MSR_IA32_MCNT") { return Some(()); }
+        let pair = self.cores.entry(core.parse::<u32>().ok()?).or_insert((None, None));
+        let slot = if kind == "MSR_IA32_ACNT" { &mut pair.0 } else { &mut pair.1 };
+        if slot.is_some() { return None; }
+        *slot = Some(u64::try_from(read()).ok()?);
+        Some(())
+    }
+
+    pub fn finish(self, khz: u64) -> Option<Frequencies> {
+        if self.cores.is_empty() { return None; }
+        let mut counters = Vec::with_capacity(self.cores.len());
+        for (actual, reference) in self.cores.into_values() {
+            counters.push((khz, actual?, reference?));
+        }
+        Some(counters)
+    }
+}
+
 // The first word of each pmgr voltage-state entry is a frequency in
 // Hz or kHz, depending on the SoC. Reject unknown or nonmonotone tables.
-pub fn table_khz(raw: &[u32]) -> Option<Vec<u64>> {
-    if raw.is_empty() || raw.len() > 128 { return None; }
-    let divisor = if raw[0] >= 100_000_000 { 1000 } else { 1 };
-    let mut table = Vec::new();
+pub fn table_khz(bytes: &[u8]) -> Option<Vec<u64>> {
+    if !(8..=1024).contains(&bytes.len()) || bytes.len() % 8 != 0 { return None; }
+    let mut table = Vec::with_capacity(bytes.len() / 8);
+    let mut divisor = 1;
     let mut last = 0;
-    for &value in raw {
+    for row in bytes.chunks(8) {
+        let value = u32::from_le_bytes([row[0], row[1], row[2], row[3]]);
+        if table.is_empty() && value >= 100_000_000 { divisor = 1000; }
         let khz = value as u64 / divisor;
         if khz <= last || !(100_000..=10_000_000).contains(&khz) { return None; }
         last = khz;

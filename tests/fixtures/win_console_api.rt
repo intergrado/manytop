@@ -1,0 +1,116 @@
+//! Deterministic Kernel32 calls for the Windows terminal, including cleanup.
+use crate::win_input::Record;
+use std::ffi::c_void;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+static MODES: AtomicU32 = AtomicU32::new(0);
+static WRITES: AtomicU32 = AtomicU32::new(0);
+static CLOSES: AtomicU32 = AtomicU32::new(0);
+static WAITS: AtomicU32 = AtomicU32::new(0);
+
+pub fn GetComputerNameExW(kind: i32, name: &mut [u16; 256], length: &mut u32) -> i32 {
+    assert_eq!(*length, 256);
+    if kind == 3 { *length = 300; return 0; }
+    assert_eq!(kind, 1);
+    name[..3].copy_from_slice(&[0x74, 0xe9, 0x61]);
+    *length = 3;
+    1
+}
+
+pub fn GetLocalTime(time: &mut [u16; 8]) {
+    *time = [2026, 12, 1, 28, 17, 3, 5, 987];
+}
+
+pub fn GetStdHandle(which: u32) -> usize {
+    if which == 0xfffffff6 { 10 } else { assert_eq!(which, 0xfffffff5); 11 }
+}
+
+pub fn GetConsoleScreenBufferInfo(handle: usize, info: &mut [i16; 11]) -> i32 {
+    assert_eq!(handle, 11);
+    info[5..9].copy_from_slice(&[4, 200, 400, 239]);
+    1
+}
+
+pub fn GetConsoleMode(handle: usize, flags: &mut u32) -> i32 {
+    *flags = if handle == 10 { 0x267 } else { 2 };
+    1
+}
+
+pub fn SetConsoleMode(handle: usize, flags: u32) -> i32 {
+    let mode = MODES.fetch_add(1, Ordering::SeqCst);
+    match mode % 4 {
+        0 => { assert_eq!(handle, 10); assert_eq!(flags, 0xb8); }
+        1 => { assert_eq!(handle, 11); assert_eq!(flags, 7); }
+        2 => { assert_eq!(handle, 11); assert_eq!(flags, 2); }
+        _ => { assert_eq!(handle, 10); assert_eq!(flags, 0x267); }
+    }
+    if mode == 5 { 0 } else { 1 } // Partial setup must roll back both modes.
+}
+
+fn key(code: u32, modifiers: u32, unicode: u32, repeat: u32) -> Record {
+    Record { kind: 1, data: [1, (code << 16) | repeat, (unicode << 16) | 42, modifiers] }
+}
+
+fn mouse(state: u32, flags: u32) -> Record {
+    Record { kind: 2, data: [(200 << 16) | 301, state, 0, flags] }
+}
+
+pub fn ReadConsoleInputW(handle: usize, events: &mut [Record; 32], capacity: u32, read: &mut u32) -> i32 {
+    assert_eq!(handle, 10);
+    assert_eq!(capacity, 32);
+    let batch = [
+        key(0x26, 0, 0, 1), key(9, 16, 0, 1), key(0x43, 4, 0, 1),
+        key(0, 0, 43, 3), key(0x43, 5, 99, 0), key(0, 0, 0xe9, 1),
+        Record { kind: 1, data: [0, 0, 43 << 16, 0] }, // Key up.
+        Record { kind: 4, data: [0; 4] }, // Window resize.
+        mouse(1, 0), mouse(1, 1), mouse(1, 2), mouse(0, 0),
+        mouse(2, 0), mouse(0, 0), mouse(120 << 16, 4), mouse(0xff88 << 16, 4),
+        mouse(0, 4), mouse(120 << 16, 8),
+        Record { kind: 2, data: [(200 << 16) | 3, 1, 0, 0] }, // Offscreen.
+        mouse(1, 0), mouse(0, 0), // Drag into view.
+        Record { kind: 2, data: [(200 << 16) | 301, 1, 16, 0] }, // Modified click.
+        key(0, 0, 120, 65535),
+    ];
+    events[..batch.len()].copy_from_slice(&batch);
+    *read = batch.len() as u32;
+    1
+}
+
+pub fn CreateEventW(_: *const c_void, manual: i32, set: i32, _: *const u16) -> usize {
+    assert_eq!(manual, 0);
+    assert_eq!(set, 0);
+    77
+}
+
+pub fn CloseHandle(handle: *mut c_void) -> i32 {
+    assert_eq!(handle as usize, 77);
+    CLOSES.fetch_add(1, Ordering::SeqCst);
+    1
+}
+
+pub fn SetEvent(handle: usize) -> i32 { assert_eq!(handle, 77); 1 }
+
+pub fn WaitForMultipleObjects(count: u32, handles: &[usize; 2], all: i32, timeout: u32) -> u32 {
+    assert_eq!(all, 0);
+    assert_eq!(timeout, 0);
+    if count == 1 { assert_eq!(handles[0], 77); return 0; }
+    assert_eq!(count, 2);
+    assert_eq!(handles[0], 10);
+    assert_eq!(handles[1], 77);
+    match WAITS.fetch_add(1, Ordering::SeqCst) {
+        0 => 0, 1 => 1, 2 => 258, _ => u32::MAX,
+    }
+}
+
+pub fn write_console(bytes: &[u8]) -> Result<(), ()> {
+    let write = WRITES.fetch_add(1, Ordering::SeqCst);
+    if write == 0 { assert!(bytes.starts_with(b"\x1b[?1049h")); }
+    else { assert!(bytes.ends_with(b"\x1b[?1049l")); }
+    Ok(())
+}
+
+pub fn check_cleanup() {
+    assert_eq!(MODES.load(Ordering::SeqCst), 8);
+    assert_eq!(WRITES.load(Ordering::SeqCst), 2);
+    assert_eq!(CLOSES.load(Ordering::SeqCst), 3);
+}

@@ -6,6 +6,42 @@ const CPU_ERROR: &str = "Cannot read Windows processor counters";
 const PROCESS_ERROR: &str = "Cannot enumerate Windows processes";
 const UNIX_EPOCH_100NS: u64 = 116_444_736_000_000_000;
 
+pub fn cpu_model() -> String {
+    api::processor_name().trim().to_string()
+}
+
+pub fn frequency_mhz() -> Option<u64> {
+    let power = api::processor_power()?;
+    clock_mhz(&power, api::performance_percent())
+}
+
+// Processor Performance measures the processor's speed relative to nominal
+// over the last sampling interval. Values above 100% reflect boost.
+pub fn clock_mhz(power: &[api::Power], performance: Option<f64>) -> Option<u64> {
+    let count = power.len() as u64;
+    if count == 0 || count > 65_536 { return None; }
+    let mut nominal = 0u64;
+    let mut calibrated = true;
+    let mut current = 0u64;
+    let mut live = 0u64;
+    for cpu in power {
+        // An absent entry (e.g. after CPU hotplug) would bias the average.
+        if cpu.MaxMhz == 0 || cpu.MaxMhz > 100_000 { calibrated = false; }
+        nominal += cpu.MaxMhz as u64;
+        if cpu.CurrentMhz > 0 && cpu.CurrentMhz <= 100_000 {
+            current += cpu.CurrentMhz as u64;
+            live += 1;
+        }
+    }
+    if let Some(percent) = performance.filter(|_| calibrated) {
+        let mhz = nominal as f64 * percent / (count as f64 * 100.0);
+        if (1.0..=100_000.0).contains(&mhz) { return Some((mhz + 0.5) as u64); }
+    }
+    // Before the second reading, or when PDH is unavailable, use only
+    // CurrentMhz. A nominal frequency by itself is never a live reading.
+    (current + live / 2).checked_div(live)
+}
+
 // Raw FILETIME values count 100 ns units. Creation is absolute, CPU time
 // cumulative. Keep them separate until both are normalized for a process row.
 #[derive(Drop)]

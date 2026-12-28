@@ -1,0 +1,31 @@
+use crate::linux_cpu::{parse_frequency, parse_model, sysfs_mhz};
+
+fn current_khz(cpu: &str) -> Option<u64> {
+    match cpu {
+        "cpu0" => Some(800_000),
+        "cpu2" => Some(0),
+        "cpu7" => Some(2_401_000),
+        "cpu8" => Some(u64::MAX),
+        _ => None,
+    }
+}
+
+pub fn check() {
+    let x86 = "processor\t: 0\nmodel\t: 142\nmodel name\t: Example CPU @ 3.40GHz  \n\
+               cpu MHz\t\t: 801.999\nprocessor\t: 1\ncpu MHz : 3201.001\n";
+    assert_eq!(parse_model(x86), Some("Example CPU @ 3.40GHz"));
+    assert_eq!(parse_frequency(x86), Some(2002));
+    assert_eq!(parse_frequency("cpu MHz : 800.5\ncpu MHz : 801.49"), Some(801));
+    assert_eq!(parse_frequency("cpu MHz: 2000\ncpu MHz: 0.000\ncpu MHz: bad"), Some(2000));
+    assert_eq!(parse_frequency("cpu MHz : 3500.500"), Some(3501));
+    assert_eq!(parse_frequency("cpu MHz: 18446744073709551615\ncpu MHz: -100\ncpu MHz: NaN"), None);
+    let arm = "processor: 0\nCPU part: 0xd08\nHardware: BCM2835\nModel: Raspberry Pi 4\nBogoMIPS: 108.0";
+    assert_eq!(parse_model(arm), Some("BCM2835"));
+    assert_eq!(parse_model("Processor : ARMv7 Processor rev 3 (v7l)"), Some("ARMv7 Processor rev 3 (v7l)"));
+    assert_eq!(parse_model("processor: 1\nmodel: 142\nmodel name:   "), None);
+    assert_eq!(parse_frequency(arm), None);
+    assert_eq!(parse_frequency("model name: Example @ 2.40GHz\ncpu MHz max: 3456"), None);
+    let stats = "cpu 0 0\ncpu0 0 0\ncpu2 0 0\ncpu3 0 0\ncpu7 0 0\ncpu8 0 0\nintr 1\n";
+    assert_eq!(sysfs_mhz(stats, current_khz), Some(1601));
+    assert_eq!(sysfs_mhz("cpu 0 0\ncpu2 0 0\ncpu3 0 0", current_khz), None);
+}

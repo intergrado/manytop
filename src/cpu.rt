@@ -1,0 +1,63 @@
+//! CPU identity and clock are optional. Older collectors only send the count.
+#[derive(Drop, Clone)]
+pub struct Hardware {
+    pub model: String,
+    pub mhz: Option<u64>,
+}
+
+pub const MODEL_LIMIT: usize = 96;
+
+// Keep a single printable line on the wire even for firmware-supplied names.
+pub fn clean(raw: &str) -> String {
+    let mut name = String::new();
+    for byte in raw.bytes() {
+        if name.len() == MODEL_LIMIT { break; }
+        if byte.is_ascii_graphic() {
+            name.push(byte as char);
+        } else if !name.is_empty() && !name.ends_with(' ') {
+            name.push(' ');
+        }
+    }
+    if name.ends_with(' ') { name.pop(); }
+    name
+}
+
+impl Hardware {
+    pub fn new(raw: &str, mhz: u64) -> Self {
+        // Remove the advertised clock, trademark marks and redundant core
+        // count so there is only one frequency and one logical CPU count.
+        let mut model = String::new();
+        let name = raw.replace("(R)", "").replace("(TM)", "").replace("(tm)", "");
+        for word in name.split_ascii_whitespace() {
+            if word == "@" || word == "with" { break; }
+            if word == "CPU" || word == "Processor" || word.ends_with("-Core") { continue; }
+            if !model.is_empty() { model.push(' '); }
+            model.push_str(word);
+        }
+        Self { model, mhz: if mhz == 0 { None } else { Some(mhz) } }
+    }
+
+    pub fn short_model(&self) -> &str {
+        let name = self.model.as_str();
+        for prefix in ["AMD Ryzen ", "Intel Core ", "Intel Xeon ", "Intel ", "AMD ", "Apple "] {
+            if let Some(part) = name.strip_prefix(prefix) {
+                if prefix == "AMD Ryzen " {
+                    return part.split_once(' ').map(|(_, id)| id).unwrap_or(part);
+                }
+                return part;
+            }
+        }
+        name
+    }
+
+    pub fn clock(&self) -> String {
+        match self.mhz {
+            None => "-- GHz".to_string(),
+            Some(mhz) if mhz < 1000 => format!("{mhz} MHz"),
+            Some(mhz) => {
+                let hundredths = (mhz + 5) / 10;
+                format!("{}.{:02} GHz", hundredths / 100, hundredths % 100)
+            }
+        }
+    }
+}

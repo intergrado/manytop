@@ -32,6 +32,24 @@ Fields are space-separated unsigned decimal counters. Total ticks include busy a
 
 Compute host utilization across two compatible readings by dividing the change in active ticks by the change in total ticks. Discard the baseline if CPU count changes, counters decrease, total time stalls or the inactive delta exceeds the total delta. Memory usage is total minus available. The [Linux procfs guide](https://docs.kernel.org/filesystems/proc.html) describes the underlying counters.
 
+### CPU model and frequency
+
+Run `manytop --collector --hardware` to opt into extended host replies. Each `g` appends the following fields to the same line after all the per-CPU pairs.
+
+```text
+CPU frequency_mhz model name
+```
+
+Frequency is a whole number from 1 to 100000 MHz, or 0 if unavailable. The rest of the line is the processor name, up to 96 printable ASCII bytes. It can contain spaces or be empty. The console hides any rated clock embedded in the model name. The original `--collector` and `--collector --once` formats stay unchanged.
+
+| Platform | How the collector obtains a single clock for the host |
+| --- | --- |
+| Linux | Mean of valid `cpu MHz` readings in `/proc/cpuinfo`. The native collector can also average per-CPU [CPUFreq](https://docs.kernel.org/admin-guide/pm/cpufreq.html) readings. Some drivers report the requested speed through `scaling_cur_freq`. |
+| macOS | Mean over active core time between samples. Apple silicon uses time in each frequency state. Intel uses actual and reference cycle counters. The first reading sets a baseline. The optional IOReport interface is private and can vary by hardware or system version. |
+| Windows | The system's Processor Performance counter relative to nominal MHz, including boost. During warm-up or if the counter is unavailable, the collector uses the mean current MHz reported by the power API. |
+
+An unavailable clock leaves utilization, memory and process sampling intact. The console displays `-- GHz` for missing or stale clocks. Older collectors omit the entire extension.
+
 ## Process records
 
 ```text
@@ -53,7 +71,7 @@ For example, after a three-row snapshot, `TPK 1 2` reuses its second and third r
 
 ## Console negotiation
 
-The first remote command is `manytop --collector`. It works with POSIX shells, Windows Command Prompt and PowerShell. The dashboard sends `g` and accepts a valid `TT1` record as the first host sample. Native sessions need no launcher prefix. The parser accepts both LF and CRLF endings.
+The first remote command is `manytop --collector --hardware`. If an older collector rejects the flag with a usage message, the dashboard retries `manytop --collector`. Both commands work with POSIX shells, Windows Command Prompt and PowerShell. The dashboard sends `g` and accepts a valid `TT1` record as the first host sample. Native sessions need no launcher prefix. The parser accepts both LF and CRLF endings.
 
 If that command is missing or incompatible, the console can reconnect using a fixed POSIX launcher. The launcher checks candidates on `PATH` and in `$HOME/.local/bin`, plus `/opt/homebrew/bin` and `/usr/local/bin` on macOS. It runs `--collector --protocol` with stdin disconnected to preserve the first request. The launcher announces `RF1 native` or `RF1 shell` and stays on that connection. The Linux shell probe supports `g` and `p` and stops at EOF. Use `--backend native` to require the native protocol and `--backend shell` to force the Linux probe.
 

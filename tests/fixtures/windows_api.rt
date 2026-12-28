@@ -69,7 +69,41 @@ pub fn read_process(pid: u32) -> Option<ProcessReading> {
     })
 }
 
+pub fn processor_name() -> String { "  Example CPU   ".to_string() }
+
+#[derive(Drop)]
+pub struct Power {
+    pub MaxMhz: u32,
+    pub CurrentMhz: u32,
+}
+
+pub fn processor_power() -> Option<Vec<Power>> {
+    Some(vec![
+        Power { MaxMhz: 3000, CurrentMhz: 1700 },
+        Power { MaxMhz: 2000, CurrentMhz: 1001 },
+    ])
+}
+
+pub fn performance_percent() -> Option<f64> { Some(120.0) }
+
 pub fn check() {
+    assert_eq!(windows::cpu_model().as_str(), "Example CPU");
+    assert_eq!(windows::frequency_mhz(), Some(3000));
+    let power = processor_power().unwrap();
+    // Above-base, half-speed and first-sample behavior must stay distinct.
+    assert_eq!(windows::clock_mhz(&power, Some(50.0)), Some(1250));
+    assert_eq!(windows::clock_mhz(&power, None), Some(1351));
+    assert_eq!(windows::clock_mhz(&[], None), None);
+    let absent = [Power { MaxMhz: 2400, CurrentMhz: 0 }];
+    assert_eq!(windows::clock_mhz(&absent, None), None);
+    assert_eq!(windows::clock_mhz(&absent, Some(-1.0)), None);
+    assert_eq!(windows::clock_mhz(&absent, Some(10_000.0)), None);
+    let partial = [
+        Power { MaxMhz: 3000, CurrentMhz: 1900 },
+        Power { MaxMhz: 0, CurrentMhz: 0 },
+    ];
+    assert_eq!(windows::clock_mhz(&partial, Some(100.0)), Some(1900));
+
     let mut out = String::new();
     crate::counters::host_record(windows::host().unwrap(), &mut out).unwrap();
     assert_eq!(out.as_str(), "TT1 15 4 8192 4096 2 6 3 9 1\n");

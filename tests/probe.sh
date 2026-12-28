@@ -14,16 +14,17 @@ export MANYTOP_TEST_AWK MANYTOP_TEST_FIXTURES
 # Redirect the reads in the test's awk process. The probe still names /proc directly.
 cat > "$fixtures/bin/awk" <<'EOF'
 #!/bin/sh
-if [ "$#" -ne 3 ] || [ "$2" != /proc/stat ] || [ "$3" != /proc/meminfo ]; then
+if [ "$#" -ne 4 ] || [ "$2" != /proc/stat ] || [ "$3" != /proc/meminfo ] || [ "$4" != /proc/cpuinfo ]; then
     exit 97
 fi
-"$MANYTOP_TEST_AWK" "$1" "$MANYTOP_TEST_FIXTURES/stat" "$MANYTOP_TEST_FIXTURES/meminfo" || exit 1
+"$MANYTOP_TEST_AWK" "$1" "$MANYTOP_TEST_FIXTURES/stat" "$MANYTOP_TEST_FIXTURES/meminfo" "$MANYTOP_TEST_FIXTURES/cpuinfo" || exit 1
 if [ -f "$MANYTOP_TEST_FIXTURES/stat.next" ]; then
     /bin/mv -f "$MANYTOP_TEST_FIXTURES/stat.next" "$MANYTOP_TEST_FIXTURES/stat" &&
         /bin/mv -f "$MANYTOP_TEST_FIXTURES/meminfo.next" "$MANYTOP_TEST_FIXTURES/meminfo"
 fi
 EOF
 chmod +x "$fixtures/bin/awk"
+touch "$fixtures/cpuinfo"
 
 assert_probe() {
     name=$1
@@ -57,6 +58,9 @@ Buffers:          200 kB
 Cached:           300 kB
 EOF
 assert_probe 'large total, steal, guest, sparse CPUs, MemAvailable' 0 'TT1 4294967352 30 10000 5678 2 36 9 19 7'
+printf 'model name\t: Example 1200 @ 2.00GHz\ncpu MHz\t: 3200.9\ncpu MHz\t: 1800.9\ncpu MHz\t: 0\n' > "$fixtures/cpuinfo"
+assert_probe 'mean reported clock' 0 'TT1 4294967352 30 10000 5678 2 36 9 19 7 CPU 2501 Example 1200 @ 2.00GHz'
+: > "$fixtures/cpuinfo"
 
 printf 'cpu 0 0 0 10 0 0 0 0\ncpu9 0 0 0 10 0 0 0 0\n' > "$fixtures/stat.next"
 printf 'MemTotal: 20 kB\nMemAvailable: 0 kB\nMemFree: 12 kB\n' > "$fixtures/meminfo.next"
@@ -132,9 +136,11 @@ if [ -r /proc/stat ] && [ -r /proc/meminfo ]; then
     printf '%s\n' "$output" | awk '
         $1 != "TT1" || NF < 8 { exit 1 }
         {
-            for (field = 2; field <= NF; field++) if ($field !~ /^[0-9]+$/) exit 1
             pairs = ($6 > 128 ? 128 : $6)
-            if (NF != 6 + 2 * pairs || $3 > $2 || $5 > $4) exit 1
+            n = 6 + 2 * pairs
+            for (field = 2; field <= n; field++) if ($field !~ /^[0-9]+$/) exit 1
+            if ($3 > $2 || $5 > $4) exit 1
+            if (NF != n && ($(n+1) != "CPU" || $(n+2) !~ /^[0-9]+$/)) exit 1
         }
         END { if (NR != 1) exit 1 }
     '

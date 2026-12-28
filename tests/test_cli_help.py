@@ -81,6 +81,7 @@ class HelpAndCompletion(MockSSH):
         self.assertNotIn("--local", self.candidates("--demo", "4"))
         self.assertNotIn("--backend", self.candidates("--demo", current="--"))
         self.assertIn("--protocol", self.candidates("--collector"))
+        self.assertIn("--hardware", self.candidates("--collector"))
         self.assertNotIn("--local", self.candidates("--collector"))
         self.assertEqual(self.candidates("--collector", "--once"), [])
         self.assertEqual(self.candidates("-f"), ["@files"])

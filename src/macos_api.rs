@@ -170,6 +170,31 @@ pub fn pids(ids: &mut [i32]) -> Result<usize, &'static str> {
     Ok(count as usize)
 }
 
+#[path = "macos_frequency.rs"]
+mod frequency;
+pub use frequency::sample_frequency;
+
+pub fn brand() -> String {
+    let mut buffer = [0u8; 256];
+    let mut size = buffer.len();
+    // SAFETY: sysctl receives a writable buffer and its exact byte capacity.
+    let result = unsafe {
+        libc::sysctlbyname(
+            c"machdep.cpu.brand_string".as_ptr(),
+            buffer.as_mut_ptr().cast(),
+            &mut size,
+            ptr::null_mut(),
+            0,
+        )
+    };
+    if result != 0 || size > buffer.len() {
+        return String::new();
+    }
+    let bytes = &buffer[..size];
+    let end = bytes.iter().position(|v| *v == 0).unwrap_or(bytes.len());
+    String::from_utf8_lossy(&bytes[..end]).into_owned()
+}
+
 #[cfg(test)]
 mod tests {
     use crate::macos::{Timebase, host, processes};

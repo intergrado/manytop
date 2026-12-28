@@ -150,7 +150,7 @@ impl Peer {
         // on a worker even on systems without Linux's /proc/self/exe.
         if program == "/proc/self/exe" {
             worker(move || {
-                let mut collector = Collector::new();
+                let mut collector = Collector::new(true);
                 'requests: for op in receive {
                     match collector.response(op) {
                         Ok(data) => {

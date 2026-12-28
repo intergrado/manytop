@@ -63,7 +63,10 @@ fn stats(index: usize, tick: usize) -> Stats {
     }
     let mem = (ram + noise(t, 3) / 6).clamp(0, 1000) as u16;
     let total_kib: u64 = gib * 1_048_576;
+    let model = ["Apple M2", "Intel Core i3-7100", "AMD Ryzen 7 9700X", "Apple M4 Pro"][index % 4];
+    let mhz = (1800 + base * 3 + jitter).clamp(800, 5300) as u64;
     Stats {
+        hardware: Some(crate::cpu::Hardware::new(model, mhz)),
         cpu: Some((sum / cpus as u32) as u16), mem, cpus, total_kib,
         used_kib: total_kib * mem as u64 / 1000, cores,
     }

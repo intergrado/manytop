@@ -1,23 +1,24 @@
 //! Native stdin/stdout endpoint. No terminal setup, network listener or
 //! child processes. Each request is exactly one ASCII command on a line.
 use crate::stdio as io;
-use crate::{delta, host_stats, os, process_stats};
+use crate::{cpu, delta, host_stats, os, platform, process_stats};
 
-pub const VERSION: &str = "manytop 0.9.0";
+pub const VERSION: &str = "manytop 0.10.0";
 // Keep the existing wire identifier so pre-rename consoles can find this collector.
 pub const PROTOCOL: &str = "rackfinch/1";
-pub const USAGE: &str = "Usage: manytop --collector [--once | --protocol | --help]";
+pub const USAGE: &str = "Usage: manytop --collector [--once | --hardware | --protocol | --help]";
 pub const HELP: &str = "\
 ManyTop collector - serve local CPU, memory and process counters
 
-Usage: manytop --collector [--once | --protocol | --help]
+Usage: manytop --collector [--once | --hardware | --protocol | --help]
 
 Options:
   --once         Print one raw host sample (TT1) and exit.
+  --hardware     Append CPU MHz and model to streamed TT1 replies.
   --protocol     Print the protocol identifier and exit.
   -h, --help     Show this help and exit.
 
-Without options, send one request per line on stdin. Replies go to stdout.
+In streaming mode, send one request per line on stdin. Replies go to stdout.
   g   Host counters (TT1)
   p   Full process list (TP1, TPR records, TPE)
   d   Changes since the last p or d (also permits TPK references)
@@ -32,11 +33,12 @@ Use manytop --once for a human-readable report with percentages.
 Exits with 0 on success, 1 on request or I/O errors, 2 on invalid options.";
 
 #[derive(Drop)]
-pub enum Mode { Stream, Sample, Protocol, Help }
+pub enum Mode { Stream, Hardware, Sample, Protocol, Help }
 
 pub fn mode(arg: Option<&str>) -> Option<Mode> {
     match arg {
         None => Some(Mode::Stream),
+        Some("--hardware") => Some(Mode::Hardware),
         Some("--once") => Some(Mode::Sample),
         Some("--protocol") => Some(Mode::Protocol),
         Some("-h" | "--help") => Some(Mode::Help),
@@ -46,6 +48,7 @@ pub fn mode(arg: Option<&str>) -> Option<Mode> {
 
 #[derive(Drop)]
 pub struct Collector {
+    model: Option<String>,
     ticks: u64,
     page: u64,
     buffer: String,
@@ -54,8 +57,9 @@ pub struct Collector {
 }
 
 impl Collector {
-    pub fn new() -> Self {
+    pub fn new(hardware: bool) -> Self {
         Self {
+            model: if hardware { Some(cpu::clean(&platform::cpu_model())) } else { None },
             ticks: os::rf_clock_ticks().max(0) as u64,
             page: os::rf_page_bytes().max(0) as u64,
             buffer: String::new(), previous: String::new(), packed: String::new(),
@@ -69,6 +73,11 @@ impl Collector {
         let reply = match command {
             b'g' => {
                 host_stats::sample(&mut self.buffer)?;
+                if let Some(model) = &self.model {
+                    let mhz = platform::frequency_mhz().unwrap_or(0);
+                    self.buffer.pop();
+                    self.buffer.push_str(&format!(" CPU {mhz} {model}\n"));
+                }
                 self.buffer.as_bytes()
             }
             b'p' | b'd' => {
@@ -102,8 +111,8 @@ impl Collector {
     }
 }
 
-fn serve(once: bool) -> Result<(), &'static str> {
-    let mut collector = Collector::new();
+fn serve(once: bool, hardware: bool) -> Result<(), &'static str> {
+    let mut collector = Collector::new(hardware);
     if once { return collector.answer(b'g'); }
     if os::rf_interactive() != 0 { eprintln!("{HELP}"); }
 
@@ -138,15 +147,16 @@ fn serve(once: bool) -> Result<(), &'static str> {
 }
 
 pub fn run(mode: Mode) -> u8 {
-    let once = match mode {
-        Mode::Stream => false,
-        Mode::Sample => true,
+    let (once, hardware) = match mode {
+        Mode::Stream => (false, false),
+        Mode::Hardware => (false, true),
+        Mode::Sample => (true, false),
         Mode::Protocol | Mode::Help => {
             let text = if matches!(mode, Mode::Protocol) { PROTOCOL } else { HELP };
             return if io::write_all(1, format!("{text}\n").as_bytes()).is_ok() { 0 } else { 1 };
         }
     };
-    match serve(once) {
+    match serve(once, hardware) {
         Ok(()) => 0,
         Err(message) => {
             eprintln!("manytop collector: {message}");

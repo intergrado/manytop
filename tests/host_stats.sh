@@ -12,7 +12,7 @@ crates=()
 for crate in core os access global alloc heap std; do
     crates+=("$crate=$project/build/std/$crate.rti")
 done
-for module in host_stats metrics process rates records delta counters macos windows; do
+for module in host_stats cpu linux_cpu metrics process rates records delta counters macos windows; do
     ln -s "$project/src/$module.rt" "$scratch/$module.rt"
 done
 # Compile both non-Linux samplers as plain Rattle, substituting only their
@@ -21,6 +21,7 @@ for api in macos_api windows_api; do
     ln -s "$project/tests/fixtures/$api.rt" "$scratch/$api.rt"
 done
 ln -s "$project/tests/delta_checks.rt" "$scratch/delta_checks.rt"
+ln -s "$project/tests/fixtures/linux_cpu.rt" "$scratch/linux_cpu_checks.rt"
 /bin/cp -f "$project/tests/host_stats.rt" "$scratch/main.rt"
 cd "$scratch"
 "$compiler" build --threads "${JOBS:-6}" --unproved --crate-name host_stats_test \
@@ -30,5 +31,5 @@ cd "$scratch"
 native=$(./host_stats_test)
 probe=$(printf 'g\n' | sh "$project/src/probe.sh")
 # Memory size and CPU count are stable across reads. Ticks and free memory change.
-[[ $(awk '{ print $4, $6, NF }' <<< "$native") == $(awk '{ print $4, $6, NF }' <<< "$probe") ]]
+[[ $(awk '{ print $4, $6, NF }' <<< "$native") == $(awk '{ print $4, $6, NF }' <<< "${probe%% CPU *}") ]]
 printf 'Rattle Linux, macOS and Windows sampler and process delta tests passed\n'

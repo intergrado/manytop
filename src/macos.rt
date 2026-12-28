@@ -116,3 +116,60 @@ pub fn processes() -> Result<Processes, &'static str> {
     }
     Ok(sample)
 }
+
+pub fn cpu_model() -> String {
+    api::brand().trim().to_string()
+}
+
+// Each element holds a frequency in kHz and two cumulative counters.
+// Intel supplies actual cycles and reference cycles. For Apple Silicon
+// each active DVFS state contributes its residency to both counters.
+pub type Frequencies = Vec<(u64, u64, u64)>;
+
+pub fn clock_delta(previous: &Frequencies, current: &Frequencies) -> Option<u64> {
+    if previous.len() != current.len() { return None; }
+    let mut weighted = 0u128;
+    let mut elapsed = 0u128;
+    for (&(khz, actual, reference), &(old_khz, a, r)) in current.iter().zip(previous) {
+        if old_khz != khz || khz == 0 { return None; }
+        let cycles = actual.checked_sub(a)? as u128;
+        weighted = weighted.checked_add(cycles * khz as u128)?;
+        elapsed += reference.checked_sub(r)? as u128;
+    }
+    if elapsed == 0 { return None; }
+    let divisor = elapsed * 1000;
+    let mhz = weighted.checked_add(divisor / 2)? / divisor;
+    if mhz == 0 || mhz > 20_000 { return None; }
+    Some(mhz as u64)
+}
+
+// The first word of each pmgr voltage-state entry is a frequency in
+// Hz or kHz, depending on the SoC. Reject unknown or nonmonotone tables.
+pub fn table_khz(raw: &[u32]) -> Option<Vec<u64>> {
+    if raw.is_empty() || raw.len() > 128 { return None; }
+    let divisor = if raw[0] >= 100_000_000 { 1000 } else { 1 };
+    let mut table = Vec::new();
+    let mut last = 0;
+    for &value in raw {
+        let khz = value as u64 / divisor;
+        if khz <= last || !(100_000..=10_000_000).contains(&khz) { return None; }
+        last = khz;
+        table.push(khz);
+    }
+    Some(table)
+}
+
+// Only active residency contributes. Match the voltage index to the
+// hardware table rather than guessing how many sleep states come first.
+pub fn active_state(label: &str, index: usize) -> Option<bool> {
+    if matches!(label, "IDLE" | "DOWN" | "OFF") { return Some(false); }
+    let (voltage, perf) = label.strip_prefix('V')?.split_once('P')?;
+    if voltage.parse::<usize>().ok()? != index || perf.parse::<usize>().is_err() {
+        return None;
+    }
+    Some(true)
+}
+
+pub fn frequency_mhz() -> Option<u64> {
+    api::sample_frequency()
+}

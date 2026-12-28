@@ -80,7 +80,7 @@ podman pull docker.io/library/alpine:latest
 make test-packages
 ```
 
-This rebuilds the release, installs via DNF, APT and pacman, and extracts the portable archive on Alpine. Each test checks the installed binary and license hashes, bundled notices, version, local CPU and memory report, demo and collector protocol. It also compares each installed completion script with the executable's output. Package tests then remove ManyTop and check that the executable, license and scripts are gone. Run `tests/packages.sh dist 0.9.0` to test the existing artifacts without rebuilding.
+This rebuilds the release, installs via DNF, APT and pacman, and extracts the portable archive on Alpine. Each test checks the installed binary and license hashes, bundled notices, version, local CPU and memory report, demo and collector protocol. It also compares each installed completion script with the executable's output. Package tests then remove ManyTop and check that the executable, license and scripts are gone. Run `tests/packages.sh dist 0.10.0` to test the existing artifacts without rebuilding.
 
 ## Build the complete release
 

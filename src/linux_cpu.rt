@@ -1,0 +1,108 @@
+//! Linux CPU identity and mean clock across reporting logical CPUs.
+use std::fs::File;
+use std::io::Read;
+
+const CPUINFO_LIMIT: usize = 16 * 1024 * 1024;
+const SYSFS_CPU_LIMIT: usize = 8192;
+const MAX_KHZ: u64 = 100_000_000;
+
+fn read(path: &str, limit: usize) -> Option<String> {
+    let file = File::open(path).ok()?;
+    let mut text = String::new();
+    file.take(limit as u64 + 1).read_to_string(&mut text).ok()?;
+    if text.len() > limit { None } else { Some(text) }
+}
+
+pub fn parse_model(info: &str) -> Option<&str> {
+    let (mut processor, mut hardware, mut board) = (None, None, None);
+    for line in info.lines() {
+        let Some((key, raw)) = line.split_once(':') else { continue; };
+        let value = raw.trim();
+        if !value.bytes().any(|b| b.is_ascii_alphabetic()) { continue; }
+        // ARM systems may provide only a processor, SoC or board description.
+        // Lowercase "processor" and "model" are numeric indices on x86.
+        match key.trim() {
+            "model name" => return Some(value),
+            "Processor" => processor = Some(value),
+            "Hardware" => hardware = Some(value),
+            "Model" => board = Some(value),
+            _ => {}
+        }
+    }
+    processor.or(hardware).or(board)
+}
+
+pub fn cpu_model() -> String {
+    let info = read("/proc/cpuinfo", CPUINFO_LIMIT).unwrap_or_default();
+    if let Some(name) = parse_model(&info) { return name.to_string(); }
+    let name = read("/proc/device-tree/model", 4096).unwrap_or_default();
+    name.trim_end_matches('\0').trim().to_string()
+}
+
+// Keep the kernel's kHz precision until after averaging, including on x86
+// where /proc/cpuinfo writes decimal MHz.
+fn decimal_mhz(raw: &str) -> Option<u64> {
+    let (whole, fraction) = raw.split_once('.').unwrap_or((raw, "000"));
+    if !whole.bytes().all(|b| b.is_ascii_digit())
+        || !fraction.bytes().all(|b| b.is_ascii_digit()) { return None; }
+    let scale = match fraction.len() { 1 => 100, 2 => 10, 3 => 1, _ => return None };
+    let mhz = whole.parse::<u64>().ok()?;
+    if mhz > MAX_KHZ / 1000 { return None; }
+    Some(mhz * 1000 + fraction.parse::<u64>().ok()? * scale)
+}
+
+fn mean_mhz(khz: u64, count: u64) -> Option<u64> {
+    if count == 0 { return None; }
+    let mhz = (khz / count + 500) / 1000;
+    if mhz == 0 { None } else { Some(mhz) }
+}
+
+pub fn parse_frequency(info: &str) -> Option<u64> {
+    let (mut total, mut count) = (0, 0);
+    for line in info.lines() {
+        let Some(raw) = line.strip_prefix("cpu MHz") else { continue; };
+        let Some(value) = raw.trim().strip_prefix(':') else { continue; };
+        let Some(khz) = decimal_mhz(value.trim()) else { continue; };
+        if (1..=MAX_KHZ).contains(&khz) {
+            total += khz;
+            count += 1;
+        }
+    }
+    mean_mhz(total, count)
+}
+
+fn current_khz(cpu: &str) -> Option<u64> {
+    // Prefer hardware feedback. Some drivers only expose the current policy
+    // frequency, which can reflect the most recently requested clock.
+    for field in ["cpuinfo_cur_freq", "cpuinfo_avg_freq", "scaling_cur_freq"] {
+        let path = format!("/sys/devices/system/cpu/{cpu}/cpufreq/{field}");
+        let Some(text) = read(&path, 32) else { continue; };
+        let Ok(value) = text.trim().parse::<u64>() else { continue; };
+        if (1..=MAX_KHZ).contains(&value) { return Some(value); }
+    }
+    None
+}
+
+// /proc/stat lists online CPUs, including sparse IDs. Count each logical
+// CPU even when several share a single frequency policy.
+pub fn sysfs_mhz(stats: &str, sample: fn(&str) -> Option<u64>) -> Option<u64> {
+    let (mut total, mut count) = (0, 0);
+    for line in stats.lines().take(SYSFS_CPU_LIMIT + 1) {
+        let Some(cpu) = line.split_ascii_whitespace().next() else { continue; };
+        let Some(id) = cpu.strip_prefix("cpu") else { break; };
+        if id.is_empty() || id.len() > 7 || !id.bytes().all(|b| b.is_ascii_digit()) { continue; }
+        let Some(khz) = sample(cpu) else { continue; };
+        if (1..=MAX_KHZ).contains(&khz) {
+            total += khz;
+            count += 1;
+        }
+    }
+    mean_mhz(total, count)
+}
+
+pub fn frequency_mhz() -> Option<u64> {
+    let info = read("/proc/cpuinfo", CPUINFO_LIMIT).unwrap_or_default();
+    if let Some(mhz) = parse_frequency(&info) { return Some(mhz); }
+    let stats = read("/proc/stat", 4 * 1024 * 1024)?;
+    sysfs_mhz(&stats, current_khz)
+}

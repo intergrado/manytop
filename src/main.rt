@@ -3,6 +3,7 @@ const PROBE: &str = env!("PROBE");
 mod app;
 mod canvas;
 mod cli;
+mod cpu;
 mod completion;
 mod scripts {
     pub const BASH: &str = env!("BASH_SCRIPT");
@@ -18,6 +19,8 @@ mod delta;
 mod demo;
 mod feed;
 mod host_stats;
+mod linux_cpu;
+use crate::linux_cpu as platform;
 mod input;
 mod keys;
 mod layout;

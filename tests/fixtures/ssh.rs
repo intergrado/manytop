@@ -11,7 +11,7 @@ fn main() {
         .expect("missing SSH option boundary");
     assert_eq!(
         &args[boundary + 1..],
-        ["manytop-fixture.invalid", "manytop --collector"]
+        ["manytop-fixture.invalid", "manytop --collector --hardware"]
     );
     for required in [
         "StrictHostKeyChecking=yes",
@@ -40,15 +40,15 @@ fn main() {
         let mut emulated = Command::new(runner);
         emulated
             .arg(env::var_os("RF_TEST_EXE").unwrap())
-            .arg("--collector");
+            .args(["--collector", "--hardware"]);
         emulated
     } else if cfg!(windows) {
         let mut shell = Command::new(env::var_os("COMSPEC").unwrap());
-        shell.args(["/d", "/c", "manytop", "--collector"]);
+        shell.args(["/d", "/c", "manytop", "--collector", "--hardware"]);
         shell
     } else {
         let mut shell = Command::new("/bin/sh");
-        shell.args(["-c", "manytop --collector"]);
+        shell.args(["-c", "manytop --collector --hardware"]);
         shell
     };
     let status = serve.status().expect("launch collector");

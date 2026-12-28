@@ -1,9 +1,35 @@
 use crate::canvas::*;
+use crate::cpu::Hardware;
 use crate::layout::Rect;
 use crate::metrics::{available, memory, percent, Panel, Point, Source, State, Stats};
 use crate::plot::{bar, chart, gauge, load_color};
 
-fn title(c: &mut Canvas, r: Rect, index: usize, p: &Panel, selected: bool, stale: bool) {
+// A narrow grid gets a second line, reusing the top padding when possible.
+// Prefer a recognizable model ID over cutting off the clock or its units.
+fn hardware(c: &mut Canvas, r: Rect, info: &Hardware, count: &str, clock: &str) {
+    let tail = count.len() + 2 + clock.len();
+    if r.w < tail {
+        c.clipped(r.x, r.y, r.w, count, SOFT);
+        return;
+    }
+    let room = r.w.saturating_sub(tail + 2);
+    let name = if info.model.len() <= room { info.model.as_str() } else { info.short_model() };
+    let mut x = r.x;
+    if !name.is_empty() && room >= 3 {
+        if name.len() > room {
+            c.text(x, r.y, &format!("…{}", &name[name.len() + 1 - room..]), SOFT);
+        } else {
+            c.text(x, r.y, name, SOFT);
+        }
+        x += name.len().min(room);
+        c.text(x, r.y, "  ", SOFT);
+        x += 2;
+    }
+    c.text(x, r.y, &format!("{count}  "), TEXT);
+    c.text(x + count.len() + 2, r.y, clock, SKY);
+}
+
+fn title(c: &mut Canvas, r: Rect, index: usize, p: &Panel, selected: bool, stale: bool) -> bool {
     let edge = if p.state == State::Offline { 0x985456 }
         else if selected { SELECT } else { EDGE };
     c.frame(r, if selected { ACTIVE } else { SURFACE }, edge);
@@ -35,11 +61,31 @@ fn title(c: &mut Canvas, r: Rect, index: usize, p: &Panel, selected: bool, stale
             c.text(right, r.y, &label, if p.source == Source::Native { SKY } else { SOFT });
         }
     }
-    if let Some(s) = &p.stats {
-        let count = format!(" {} CPUs ", s.cpus);
-        if right >= left + p.target.name.len().min(24) + count.len() + 4 {
-            right -= count.len();
-            c.text(right, r.y, &count, SOFT);
+    let mut subtitle = false;
+    if let Some(s) = p.stats.as_ref().filter(|_| matches!(p.state, State::Live | State::Warming)) {
+        let count = s.cpu_count();
+        let room = right.saturating_sub(left + p.target.name.len().min(24) + 4);
+        if let Some(info) = &s.hardware {
+            let clock = if stale { "-- GHz".to_string() } else { info.clock() };
+            let tail = count.len() + 2 + clock.len();
+            let full = tail + if info.model.is_empty() { 0 } else { info.model.len() + 2 };
+            if (r.w < 74 || full + 8usize.saturating_sub(clock.len()) > room) && r.h >= 7 {
+                let w = plot_width(r);
+                hardware(c, Rect { x: r.x + (r.w - w) / 2, y: r.y + 1, w, h: 1 }, info, &count, &clock);
+                subtitle = true;
+            } else if room >= tail {
+                let w = full.min(room);
+                right -= w + 2;
+                c.put(right, r.y, ' ', edge);
+                hardware(c, Rect { x: right + 1, y: r.y, w, h: 1 }, info, &count, &clock);
+                c.put(right + w + 1, r.y, ' ', edge);
+            } else if room >= count.len() {
+                right -= count.len() + 2;
+                c.text(right, r.y, &format!(" {count} "), SOFT);
+            }
+        } else if room >= count.len() {
+            right -= count.len() + 2;
+            c.text(right, r.y, &format!(" {count} "), SOFT);
         }
     }
     let name = p.target.name.as_str();
@@ -54,6 +100,7 @@ fn title(c: &mut Canvas, r: Rect, index: usize, p: &Panel, selected: bool, stale
         c.clipped(left, r.y, n, name, TEXT | BOLD);
     }
     c.put(left + n, r.y, ' ', edge);
+    subtitle
 }
 
 fn metric(c: &mut Canvas, r: Rect, cpu: bool, value: Option<u16>, detail: &str) {
@@ -190,7 +237,7 @@ pub fn plot_width(r: Rect) -> usize {
 
 pub fn draw(c: &mut Canvas, r: Rect, index: usize, p: &Panel, selected: bool, detail: bool,
             now: u64, late: bool, window: usize) {
-    title(c, r, index, p, selected, late);
+    let subtitle = title(c, r, index, p, selected, late);
     if p.state == State::Connecting || p.state == State::Offline {
         message(c, r, p, now);
         return;
@@ -199,8 +246,9 @@ pub fn draw(c: &mut Canvas, r: Rect, index: usize, p: &Panel, selected: bool, de
     let w = plot_width(r);
     let x = r.x + (r.w - w) / 2;
     let inset = if r.h >= 15 { 1 } else { 0 };
-    let inside = r.h - 2 - 2 * inset;
-    let y = r.y + 1 + inset;
+    let top = inset.max(subtitle as usize);
+    let inside = r.h - 2 - inset - top;
+    let y = r.y + 1 + top;
     if p.history.len() < 2 {
         current(c, Rect { x, y, w, h: inside }, s);
         return;

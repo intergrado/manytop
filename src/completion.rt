@@ -144,6 +144,7 @@ pub fn suggest(words: &[String], out: &mut String) {
     if first == "--collector" {
         if previous.len() == 1 {
             offer(out, current, "", "--once", "Write one raw host sample");
+            offer(out, current, "", "--hardware", "Include CPU model and clock in host replies");
             offer(out, current, "", "--protocol", "Print the protocol identifier");
             offer(out, current, "", "--help", "Show collector help");
             offer(out, current, "", "-h", "Show collector help");

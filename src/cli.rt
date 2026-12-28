@@ -10,7 +10,7 @@ ManyTop - monitor CPU, memory and processes across machines over SSH
 Usage:
   manytop [--console] [OPTIONS] [--] [[USER@]HOST ...]
   manytop --demo [N] [OPTIONS]
-  manytop --collector [--once | --protocol | --help]
+  manytop --collector [--once | --hardware | --protocol | --help]
   manytop --completions SHELL
 
 Hosts and sampling:

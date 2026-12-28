@@ -2,6 +2,7 @@
 //! All percentages are in tenths of a percent. A missing CPU reading is
 //! different from an idle CPU, especially on startup and after a reboot.
 use crate::cli::Target;
+use crate::cpu::{Hardware, MODEL_LIMIT};
 use crate::rates;
 
 pub const HISTORY: usize = 480;
@@ -20,6 +21,7 @@ pub struct Sample {
     available_kib: u64,
     mem: u16,
     cpus: usize,
+    hardware: Option<Hardware>,
     cores: Vec<Ticks>,
 }
 
@@ -37,7 +39,14 @@ pub struct Stats {
     pub total_kib: u64,
     pub used_kib: u64,
     pub cpus: usize,
+    pub hardware: Option<Hardware>,
     pub cores: Vec<Option<u16>>,
+}
+
+impl Stats {
+    pub fn cpu_count(&self) -> String {
+        if self.cpus == 1 { "1 CPU".to_string() } else { format!("{} CPUs", self.cpus) }
+    }
 }
 
 #[derive(Drop, Copy, Clone, PartialEq, Eq)]
@@ -139,8 +148,23 @@ pub fn decode(line: &[u8]) -> Option<Sample> {
     for _ in 0..cpus.min(CORE_LIMIT) {
         cores.push(ticks(fields.next()?, fields.next()?)?);
     }
-    if fields.next().is_some() { return None; }
-    Some(Sample { aggregate, total_kib, available_kib, mem, cpus, cores })
+    let hardware = match fields.next() {
+        None => None,
+        Some("CPU") => {
+            let mhz = counter(fields.next()?)?;
+            if mhz > 100_000 { return None; }
+            let mut model = String::new();
+            for word in fields {
+                if !model.is_empty() { model.push(' '); }
+                if model.len() + word.len() > MODEL_LIMIT ||
+                    !word.bytes().all(|b| b.is_ascii_graphic()) { return None; }
+                model.push_str(word);
+            }
+            Some(Hardware::new(&model, mhz))
+        }
+        _ => return None,
+    };
+    Some(Sample { aggregate, total_kib, available_kib, mem, cpus, hardware, cores })
 }
 
 fn busy(old: Ticks, new: Ticks) -> Option<u16> {
@@ -152,7 +176,7 @@ impl Sample {
         let used_kib = self.total_kib - self.available_kib;
         let mut stats = Stats {
             cpu: None, mem: self.mem, total_kib: self.total_kib,
-            used_kib, cpus: self.cpus, cores: Vec::new(),
+            used_kib, cpus: self.cpus, hardware: self.hardware.clone(), cores: Vec::new(),
         };
         if let Some(old) = previous {
             if old.cpus == self.cpus {

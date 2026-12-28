@@ -12,6 +12,7 @@ const MODULES: &[&str] = &[
     "cli",
     "collector",
     "completion",
+    "cpu",
     "delta",
     "demo",
     "feed",
@@ -80,7 +81,7 @@ fn main() -> io::Result<()> {
     };
     let mut names = MODULES.to_vec();
     if system == "linux" {
-        names.extend(["host_stats", "process_stats"]);
+        names.extend(["host_stats", "process_stats", "linux_cpu"]);
     } else if matches!(system.as_str(), "macos" | "windows") {
         names.push(&system);
     }

@@ -25,6 +25,47 @@ class Collector(Terminal, MockSSH):
         self.assertNotIn(b"\x1b", result.stdout)
         return result.stdout
 
+    def test_hardware_header_and_clock_refresh(self):
+        self.program.write_text("""#!/bin/sh
+[ "$2" = "--hardware" ] || exit 1
+read -r request
+echo 'TT1 100 50 8192 4096 1 100 50 CPU 0 Intel(R) Core(TM) i9-9980HK CPU @ 2.40GHz'
+read -r request
+echo 'TT1 200 60 8192 4096 1 200 60 CPU 3199 Intel(R) Core(TM) i9-9980HK CPU @ 2.40GHz'
+read -r request
+""")
+        self.program.chmod(0o700)
+        expected = b"Intel Core i9-9980HK  1 CPU  3.20 GHz"
+        for flag in ("--once", "--snapshot"):
+            result = self.run_app(flag, "local-script")
+            self.assertIn(expected, result)
+            self.assertNotIn(b"2.40", result)
+
+    def test_legacy_direct_collector_retries_without_hardware(self):
+        self.program.write_text("""#!/bin/sh
+if [ "$2" = "--hardware" ]; then
+    echo 'Usage: manytop --collector [--once | --protocol | --help]' >&2
+    exit 2
+fi
+read -r request
+echo 'TT1 100 50 8192 4096 1 100 50'
+read -r request
+echo 'TT1 200 60 8192 4096 1 200 60'
+read -r request
+""")
+        self.program.chmod(0o700)
+        report = self.run_app("--once", "--backend", "native", "local-script")
+        self.assertIn(b"(1 CPU, native)", report)
+        self.assertEqual((self.directory / "hosts").read_text().splitlines(), ["local-script"] * 2)
+
+    def test_compact_hardware_and_expanded_title(self):
+        with self.tty("--demo", "--ascii", w=80, h=24) as (master, _, _proc):
+            grid = self.frame(master)
+            self.assertRegex(grid, r"9700X  16 CPUs  \d\.\d\d GHz")
+            self.assertEqual(grid.count(" GHz"), 4)
+            detail = self.frame(master, b"3\r")
+            self.assertRegex(detail, r"AMD Ryzen 7 9700X  16 CPUs  \d\.\d\d GHz")
+
     def test_collector_protocol_and_eof(self):
         self.assertEqual(self.run_app("--collector", "--protocol"), b"rackfinch/1\n")
         self.assertEqual(self.run_app("--collector"), b"")
@@ -113,7 +154,7 @@ class Collector(Terminal, MockSSH):
         self.program.symlink_to(APP)
         self.assertIn(b", native)", self.run_app("--once", "local-script"))
         args = (self.directory / "args").read_text().splitlines()
-        self.assertEqual(args[args.index("--") + 1:], ["local-script", "manytop --collector"])
+        self.assertEqual(args[args.index("--") + 1:], ["local-script", "manytop --collector --hardware"])
 
     def test_windows_missing_collector_has_an_actionable_message(self):
         output = self.run_app("--once", "win-missing", status=1)

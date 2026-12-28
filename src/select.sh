@@ -7,6 +7,9 @@ rf_try() {
     if protocol=$(ulimit -c 0; "$1" --collector --protocol </dev/null 2>/dev/null) &&
        [ "$protocol" = "rackfinch/1" ]; then
         printf 'RF1 native\n'
+        case $("$1" --collector --help </dev/null 2>/dev/null) in
+            *--hardware*) exec "$1" --collector --hardware ;;
+        esac
         exec "$1" --collector
     fi
 }

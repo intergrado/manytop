@@ -10,14 +10,16 @@ use crate::metrics::{Panel, State, memory, percent};
 use crate::ui::View;
 
 fn summary(p: &Panel) -> String {
-    if p.state == State::Live {
-        if let Some(stats) = &p.stats {
-            if let Some(cpu) = stats.cpu {
-                let source = p.source.label();
-                return format!("{}  CPU {}  MEM {}  {}  ({} CPUs, {source})",
-                    p.target.name, percent(cpu), percent(stats.mem), memory(stats), stats.cpus);
-            }
+    let live = p.stats.as_ref().filter(|_| p.state == State::Live);
+    if let Some((stats, cpu)) = live.and_then(|s| s.cpu.map(|cpu| (s, cpu))) {
+        let source = p.source.label();
+        let mut hardware = stats.cpu_count();
+        if let Some(info) = &stats.hardware {
+            if !info.model.is_empty() { hardware = format!("{}  {hardware}", info.model); }
+            hardware.push_str(&format!("  {}", info.clock()));
         }
+        return format!("{}  CPU {}  MEM {}  {}  ({hardware}, {source})",
+            p.target.name, percent(cpu), percent(stats.mem), memory(stats));
     }
     let reason = if p.error.is_empty() { "Waiting for valid samples" } else { &p.error };
     format!("{}  OFFLINE  {}", p.target.name, reason)

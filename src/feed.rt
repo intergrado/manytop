@@ -41,6 +41,7 @@ fn command(target: &Target, backend: Backend, direct: bool) -> String {
         // Even a renamed or unpacked binary can start its own collector.
         arg(&mut argv, "/proc/self/exe");
         arg(&mut argv, "--collector");
+        arg(&mut argv, "--hardware");
     } else if target.local {
         for word in ["sh", "-c", PROBE, "manytop", "shell"] {
             arg(&mut argv, word);
@@ -60,7 +61,7 @@ fn command(target: &Target, backend: Backend, direct: bool) -> String {
         // The first command works unmodified in cmd.exe, PowerShell and sh.
         // User input is always a separate destination argument to local ssh.
         if direct {
-            arg(&mut argv, "manytop --collector");
+            arg(&mut argv, "manytop --collector --hardware");
         } else {
             arg(&mut argv, &posix_probe(mode));
         }
@@ -321,9 +322,15 @@ impl Feed {
                 if text.is_empty() || (text.contains("manytop") &&
                     !text.contains("Permission denied (") && !text.contains("Host key verification failed")) {
                     rf_stop(self.slot);
-                    self.direct = false;
+                    // Pre-hardware versions print usage and exit. Retry the
+                    // original command directly, including on Windows.
+                    if text.contains("manytop --collector") && self.argv.contains("--hardware") {
+                        self.argv = self.argv.replace(" --hardware", "");
+                    } else {
+                        self.direct = false;
+                        self.argv = command(&panel.target, self.backend, false);
+                    }
                     self.running = false;
-                    self.argv = command(&panel.target, self.backend, false);
                     self.start(panel, now);
                     return;
                 }

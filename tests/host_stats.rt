@@ -1,4 +1,7 @@
 mod host_stats;
+mod cpu;
+mod linux_cpu;
+mod linux_cpu_checks;
 mod records;
 mod counters;
 mod macos;
@@ -117,10 +120,27 @@ fn memory() {
     invalid(STAT, &oversized);
 }
 
+fn hardware() {
+    let prefix = "TT1 100 50 100 25 1 100 50 CPU";
+    for bad in ["", " -1 name", " 100001 name", " 2600 a\x1b[2J", " 0 \u{2603}"] {
+        assert!(metrics::decode(format!("{prefix}{bad}").as_bytes()).is_none());
+    }
+    assert!(metrics::decode(format!("{prefix} 3000 {}", "a".repeat(97)).as_bytes()).is_none());
+    assert_eq!(cpu::clean("  AMD\nTest\t  9  ").as_str(), "AMD Test 9");
+    let model = cpu::Hardware::new("AMD Ryzen 9 9950X3D 16-Core Processor", 3999);
+    assert_eq!(model.model.as_str(), "AMD Ryzen 9 9950X3D");
+    assert_eq!(model.short_model(), "9950X3D");
+    assert_eq!(model.clock().as_str(), "4.00 GHz");
+    assert_eq!(cpu::Hardware::new("", 802).clock().as_str(), "802 MHz");
+    assert_eq!(cpu::Hardware::new("", 0).clock().as_str(), "-- GHz");
+}
+
 #[unconfined]
 fn main() -> u8 {
+    hardware();
     cpu();
     memory();
+    linux_cpu_checks::check();
     macos_api::check();
     windows_api::check();
     delta_checks::run();

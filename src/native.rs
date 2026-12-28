@@ -16,6 +16,9 @@ include!(concat!(env!("OUT_DIR"), "/modules.rs"));
 mod scripts;
 mod stdio;
 
+#[cfg(target_os = "linux")]
+use linux_cpu as platform;
+
 #[cfg(target_os = "macos")]
 mod macos_api;
 #[cfg(target_os = "macos")]

@@ -1,5 +1,8 @@
 #!/bin/sh
 
+set -- /proc/stat /proc/meminfo
+if [ -r /proc/cpuinfo ]; then set -- "$@" /proc/cpuinfo; fi
+
 while IFS= read -r mode; do
     case "$mode" in
         p) sample_processes; continue ;;
@@ -40,6 +43,18 @@ while IFS= read -r mode; do
             memory[$1] = $2 + 0
         }
 
+        FILENAME == ARGV[3] {
+            if (!model && $0 ~ /^model name[ \t]*:/) {
+                sub(/^[^:]*:[ \t]*/, "")
+                gsub(/[^ -~]/, " ")
+                model = substr($0, 1, 96)
+            } else if ($1 == "cpu" && $2 == "MHz" && $3 == ":" &&
+                       $4 ~ /^[0-9]+([.][0-9]+)?$/ && $4 > 0 && $4 <= 100000) {
+                mhz += $4
+                readings++
+            }
+        }
+
         END {
             mem_total = memory["MemTotal:"]
             if (invalid || !have_aggregate || !cpus || mem_total <= 0) exit 1
@@ -54,8 +69,10 @@ while IFS= read -r mode; do
             if (available < 0) available = 0
             if (available > mem_total) available = mem_total
 
-            printf "TT1 %.0f %.0f %.0f %.0f %d%s\n", \
+            printf "TT1 %.0f %.0f %.0f %.0f %d%s", \
                 aggregate_total, aggregate_idle, mem_total, available, cpus, pairs
+            if (model || readings) printf " CPU %.0f %s", (readings ? mhz / readings : 0), model
+            print ""
         }
-    ' /proc/stat /proc/meminfo || exit 1
+    ' "$@" || exit 1
 done

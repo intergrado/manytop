@@ -49,14 +49,16 @@ fn totals(panels: &[Panel], now: u64, options: &Options) -> (usize, u16, u16) {
 }
 
 fn header(c: &mut Canvas, panels: &[Panel], options: &Options, view: &View, now: u64, clock: i32) {
-    if c.w >= 28 {
-        c.put(1, 0, '▞', CPU | BOLD);
-        c.put(2, 0, '▚', RAM | BOLD);
+    if c.w >= 32 {
+        c.put(1, 0, '◥', RAM | BOLD);
+        c.put(2, 0, '▟', CPU | BOLD);
+        c.put(3, 0, '▸', WARN | BOLD);
     }
-    let start = if c.w >= 28 { 4 } else { 1 };
-    let compact_freeze = view.frozen && c.w < 33;
+    let start = if c.w >= 32 { 5 } else { 1 };
+    let compact_freeze = view.frozen && c.w < 38;
     if compact_freeze { c.text(start, 0, "FROZEN", WARN | BOLD); }
-    else { c.text(start, 0, "TILETOP", TEXT | BOLD); }
+    else if c.w < 23 { c.text(start, 0, "RF", TEXT | BOLD); }
+    else { c.text(start, 0, "RACKFINCH", TEXT | BOLD); }
     let (online, cpu, mem) = totals(panels, now, options);
     let mut right = c.w - 1;
     if c.w >= 60 {
@@ -85,11 +87,11 @@ fn header(c: &mut Canvas, panels: &[Panel], options: &Options, view: &View, now:
         c.right(right, 0, "FROZEN", WARN | BOLD);
         right -= 8;
     }
-    if options.demo > 0 && right >= start + 13 {
+    if options.demo > 0 && right >= start + 15 {
         c.right(right, 0, "DEMO", RAM | BOLD);
         right -= 6;
     }
-    let left = start + 10;
+    let left = start + 11;
     let status = format!("{online}/{} live", panels.len());
     if left + status.len() <= right {
         c.text(left, 0, &status, if online == panels.len() { GOOD } else { WARN });
@@ -154,8 +156,8 @@ fn help(c: &mut Canvas) {
     let x = (c.w - w) / 2;
     let y = (c.h - h) / 2;
     c.frame(Rect { x, y, w, h }, ACTIVE, SKY);
-    c.text(x + 2, y, " Tiletop keys ", TEXT | BOLD);
-    if w >= 22 {
+    c.text(x + 2, y, " Rackfinch keys ", TEXT | BOLD);
+    if w >= 24 {
         c.text(x + w - 5, y, "[x]", SKY | BOLD);
         c.bind(x + w - 5, y, 3, b'?');
     }

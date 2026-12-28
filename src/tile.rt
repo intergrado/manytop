@@ -1,6 +1,6 @@
 use crate::canvas::*;
 use crate::layout::Rect;
-use crate::metrics::{available, memory, percent, Panel, Point, State, Stats};
+use crate::metrics::{available, memory, percent, Panel, Point, Source, State, Stats};
 use crate::plot::{bar, chart, gauge, load_color};
 
 fn title(c: &mut Canvas, r: Rect, index: usize, p: &Panel, selected: bool, stale: bool) {
@@ -28,6 +28,13 @@ fn title(c: &mut Canvas, r: Rect, index: usize, p: &Panel, selected: bool, stale
     let status = format!(" {dot}{state} ");
     let mut right = end - status.chars().count();
     c.text(right, r.y, &status, ink);
+    if p.source != Source::Demo && matches!(p.state, State::Live | State::Warming) {
+        let label = format!(" {} ", p.source.label());
+        if right >= left + p.target.name.len().min(24) + label.len() + 4 {
+            right -= label.len();
+            c.text(right, r.y, &label, if p.source == Source::Native { SKY } else { SOFT });
+        }
+    }
     if let Some(s) = &p.stats {
         let count = format!(" {} CPUs ", s.cpus);
         if right >= left + p.target.name.len().min(24) + count.len() + 4 {

@@ -16,6 +16,18 @@
 #include <time.h>
 #include <unistd.h>
 
+// Run before entering the Rattle runtime, which targets x86-64-v3.
+// The SSH launcher also checks the remote CPU before trying a helper.
+__attribute__((constructor))
+static void check_platform(void) {
+    __builtin_cpu_init();
+    if (!__builtin_cpu_supports("x86-64-v3")) {
+        fputs("rackfinch: this binary needs an x86-64-v3 CPU. "
+              "Use the SSH shell fallback to monitor this machine.\n", stderr);
+        _Exit(126);
+    }
+}
+
 enum { SLOTS = 64, MAX_ARGS = 48 };
 struct child { pid_t pid; int fd[2]; int requests; };
 static struct child children[SLOTS];
@@ -28,12 +40,15 @@ static void on_signal(int sig) {
     else if (sig != SIGWINCH) stopping = 1;
 }
 
-int tt_interactive(void) {
+int rf_interactive(void) {
     return isatty(STDIN_FILENO) && isatty(STDOUT_FILENO);
 }
 
+int64_t rf_clock_ticks(void) { return sysconf(_SC_CLK_TCK); }
+int64_t rf_page_bytes(void) { return sysconf(_SC_PAGESIZE); }
+
 static int enter(void) {
-    if (!tt_interactive() || tcgetattr(STDIN_FILENO, &saved) != 0) return -1;
+    if (!rf_interactive() || tcgetattr(STDIN_FILENO, &saved) != 0) return -1;
     struct termios t = saved;
     t.c_lflag &= ~(ECHO | ICANON | IEXTEN);
     t.c_iflag &= ~(IXON | ICRNL);
@@ -53,7 +68,7 @@ static void leave(void) {
     while (tcsetattr(STDIN_FILENO, TCSANOW, &saved) < 0 && errno == EINTR) {}
 }
 
-void tt_stop(size_t slot) {
+void rf_stop(size_t slot) {
     if (slot >= SLOTS || !children[slot].pid) return;
     struct child *p = &children[slot];
     // The child is group leader. No PID reuse is possible before waitpid.
@@ -66,10 +81,10 @@ void tt_stop(size_t slot) {
 
 static void finish(void) {
     leave();
-    for (size_t i = 0; i < SLOTS; i++) tt_stop(i);
+    for (size_t i = 0; i < SLOTS; i++) rf_stop(i);
 }
 
-int tt_setup(int interactive) {
+int rf_setup(int interactive) {
     // Keep the collector pipes above fd 2 even if a pipeline was launched
     // with e.g. stdin closed. Own our children's exit status until waitpid.
     for (int fd = 0; fd < 3; fd++) {
@@ -90,7 +105,7 @@ int tt_setup(int interactive) {
     return interactive ? enter() : 0;
 }
 
-void tt_size(int *w, int *h) {
+void rf_size(int *w, int *h) {
     struct winsize size;
     if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &size) == 0 && size.ws_col && size.ws_row) {
         *w = size.ws_col;
@@ -98,7 +113,7 @@ void tt_size(int *w, int *h) {
     }
 }
 
-uint64_t tt_now(void) {
+uint64_t rf_now(void) {
     struct timespec t;
     if (clock_gettime(CLOCK_MONOTONIC, &t) < 0) {
         stopping = 1;
@@ -107,7 +122,7 @@ uint64_t tt_now(void) {
     return (uint64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
 }
 
-int tt_clock(void) {
+int rf_clock(void) {
     time_t now = time(NULL);
     struct tm t;
     if (!localtime_r(&now, &t)) return 0;
@@ -115,7 +130,7 @@ int tt_clock(void) {
 }
 
 // NUL-separated argument bytes with a final NUL. No local shell evaluation.
-int tt_start(size_t slot, const char *args, size_t length) {
+int rf_start(size_t slot, const char *args, size_t length) {
     if (slot >= SLOTS || children[slot].pid || !length || args[length - 1]) return EINVAL;
     char *argv[MAX_ARGS + 1];
     size_t count = 0;
@@ -167,17 +182,18 @@ int tt_start(size_t slot, const char *args, size_t length) {
 }
 
 // A two-byte record fits in PIPE_BUF, so the nonblocking write is atomic.
-int tt_request(size_t slot, int processes) {
+int rf_request(size_t slot, uint8_t command) {
     if (slot >= SLOTS || !children[slot].pid) return -1;
+    const uint8_t request[2] = {command, '\n'};
     ssize_t n;
     do {
-        n = write(children[slot].requests, processes ? "p\n" : "g\n", 2);
+        n = write(children[slot].requests, request, sizeof request);
     } while (n < 0 && errno == EINTR);
     return n == 2 ? 0 : -1;
 }
 
 // Zero means "would block". A negative result ends this stream.
-int tt_read(size_t slot, int which, unsigned char *buf, size_t size) {
+int rf_read(size_t slot, int which, unsigned char *buf, size_t size) {
     if (slot >= SLOTS || !children[slot].pid || which < 0 || which > 1) return -1;
     int *fd = &children[slot].fd[which];
     if (*fd < 0) return -1;
@@ -190,7 +206,7 @@ int tt_read(size_t slot, int which, unsigned char *buf, size_t size) {
 }
 
 // Wait for either input, collector output, a timer, or a signal.
-int tt_wait(int ms, unsigned char *keys, size_t size) {
+int rf_wait(int ms, unsigned char *keys, size_t size) {
     if (stopping) return -1;
     if (suspending) {
         suspending = 0;

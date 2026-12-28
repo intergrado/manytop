@@ -1,0 +1,25 @@
+# Run inside the single SSH session. Check compatibility before a Rattle
+# executable can run a v3 instruction (older machines still use the probe).
+rf_try() {
+    case "$1" in /*) ;; *) return ;; esac
+    [ -f "$1" ] && [ -x "$1" ] || return
+    # The check must never take the first request from the SSH channel.
+    if protocol=$(ulimit -c 0; "$1" --collector --protocol </dev/null 2>/dev/null) &&
+       [ "$protocol" = "rackfinch/1" ]; then
+        printf 'RF1 native\n'
+        exec "$1" --collector
+    fi
+}
+
+if [ "$1" != shell ] && rf_cpu_compatible; then
+    rf_path=$(command -v rackfinch 2>/dev/null) || rf_path=
+    rf_try "$rf_path"
+    if [ -n "${HOME-}" ] && [ "$rf_path" != "$HOME/.local/bin/rackfinch" ]; then
+        rf_try "$HOME/.local/bin/rackfinch"
+    fi
+fi
+if [ "$1" = native ]; then
+    echo 'Compatible native Rackfinch collector unavailable' >&2
+    exit 1
+fi
+printf 'RF1 shell\n'

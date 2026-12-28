@@ -6,7 +6,7 @@ import signal
 import time
 import unittest
 
-from test_tiletop import Terminal
+from test_rackfinch import Terminal
 
 
 class Stream(Terminal, unittest.TestCase):
@@ -22,10 +22,11 @@ class Stream(Terminal, unittest.TestCase):
 
     def test_stream_and_reconnect(self):
         self.env = os.environ.copy()
-        hosts = ["tt-one", "tt-two", "tt-three", "tt-four"]
+        hosts = ["rf-one", "rf-two", "rf-three", "rf-four"]
         with self.tty(*hosts, w=120, h=36) as (master, _, child):
             table = Path(f"/proc/{child.pid}/task/{child.pid}/children")
             frame = self.wait_for(master, "4/4 live", 8)
+            self.assertEqual(frame.count(" native "), 4)
             for host in hosts:
                 self.assertIn(host, frame)
             original = set(table.read_text().split())
@@ -60,6 +61,6 @@ class Stream(Terminal, unittest.TestCase):
 
 
 if __name__ == "__main__":
-    if not os.getenv("TILETOP_TEST_SSH_CONFIG"):
+    if not os.getenv("RACKFINCH_TEST_SSH_CONFIG"):
         raise SystemExit("use tests/ssh-loopback.sh python3 tests/ssh-stream.py")
     unittest.main(verbosity=2)

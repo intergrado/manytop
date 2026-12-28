@@ -1,8 +1,11 @@
-//! Tiletop. The remote Linux probe, SSH sessions and the TUI share no files.
+//! Rackfinch. The remote Linux probe, SSH sessions and the TUI share no files.
 mod canvas;
 mod cli;
+mod collector;
+mod delta;
 mod demo;
 mod feed;
+mod host_stats;
 mod input;
 mod keys;
 mod layout;
@@ -10,13 +13,14 @@ mod metrics;
 mod os;
 mod plot;
 mod process;
+mod process_stats;
 mod rates;
 mod table;
 mod tile;
 mod ui;
 
 use canvas::Canvas;
-use cli::Options;
+use cli::{Command, Options};
 use feed::Feed;
 use input::Decoder;
 use keys::{Action, Pointer};
@@ -28,7 +32,8 @@ fn summary(p: &Panel) -> String {
     if p.state == State::Live {
         if let Some(stats) = &p.stats {
             if let Some(cpu) = stats.cpu {
-                return format!("{}  CPU {}  MEM {}  {}  ({} CPUs)",
+                let source = p.source.label();
+                return format!("{}  CPU {}  MEM {}  {}  ({} CPUs, {source})",
                     p.target.name, percent(cpu), percent(stats.mem), memory(stats), stats.cpus);
             }
         }
@@ -49,7 +54,7 @@ fn size(snapshot: bool) -> (usize, usize) {
         width = dimension("COLUMNS", width);
         height = dimension("LINES", height);
     }
-    os::tt_size(&mut width, &mut height);
+    os::rf_size(&mut width, &mut height);
     (width.clamp(1, 512) as usize, height.clamp(1, 192) as usize)
 }
 
@@ -60,16 +65,16 @@ fn send(output: &str) -> bool {
 
 #[unconfined]
 fn snapshot(options: &Options, feeds: &mut [Feed], panels: &mut [Panel]) -> u8 {
-    let deadline = os::tt_now() + 8500 + 2 * options.interval * 1000;
+    let deadline = os::rf_now() + 8500 + 2 * options.interval * 1000;
     loop {
-        let now = os::tt_now();
+        let now = os::rf_now();
         for (f, p) in feeds.iter_mut().zip(panels.iter_mut()) {
             f.tick(p, now, true, false);
         }
         if now >= deadline || panels.iter().all(|p| p.state == State::Live || p.state == State::Offline) {
             break;
         }
-        if os::tt_wait(250, &mut [0u8; 32]) == -1 { return 130; }
+        if os::rf_wait(250, &mut [0u8; 32]) == -1 { return 130; }
     }
     for p in panels.iter_mut() {
         if p.state == State::Connecting || p.state == State::Warming {
@@ -87,7 +92,7 @@ fn snapshot(options: &Options, feeds: &mut [Feed], panels: &mut [Panel]) -> u8 {
         let mut view = View::new();
         while view.selected < panels.len() {
             let grid = Grid::new(w, h, panels.len(), view.selected, false);
-            let scene = ui::render(grid, panels, options, &view, os::tt_now(), os::tt_clock());
+            let scene = ui::render(grid, panels, options, &view, os::rf_now(), os::rf_clock());
             if !send(&scene.encode(None, true)) { return 1; }
             view.selected += grid.capacity;
         }
@@ -104,14 +109,14 @@ fn watch(options: &mut Options, feeds: &mut [Feed], panels: &mut [Panel]) -> u8 
     let mut frozen = Vec::new();
     let mut frozen_at = 0;
     let mut tick = 0;
-    let mut next_demo = os::tt_now() + options.interval * 1000;
+    let mut next_demo = os::rf_now() + options.interval * 1000;
     let mut dirty = true;
     let mut changed = false;
     let mut draw_after = 0;
     let mut last_clock = -1;
     let mut screen = size(false);
     loop {
-        let now = os::tt_now();
+        let now = os::rf_now();
         if options.demo > 0 && now >= next_demo {
             tick += 1;
             demo::advance(panels, tick, now, options.interval);
@@ -141,7 +146,7 @@ fn watch(options: &mut Options, feeds: &mut [Feed], panels: &mut [Panel]) -> u8 
                 view.process_page = view.process_page.min(last);
             }
         }
-        let clock = os::tt_clock();
+        let clock = os::rf_clock();
         // Coalesce bursts from many hosts. Keystrokes and resizes remain
         // immediate even while a page of late hosts is reconnecting.
         if dirty || screen != (w, h) || clock != last_clock || (changed && now >= draw_after) {
@@ -161,8 +166,8 @@ fn watch(options: &mut Options, feeds: &mut [Feed], panels: &mut [Panel]) -> u8 
         }
         let mut input = [0u8; 128];
         if changed { next = next.min(draw_after); }
-        let timeout = next.saturating_sub(os::tt_now()).min(150) as i32;
-        let count = os::tt_wait(timeout, &mut input);
+        let timeout = next.saturating_sub(os::rf_now()).min(150) as i32;
+        let count = os::rf_wait(timeout, &mut input);
         if count == -1 { break; }
         if count == -2 {
             previous = None;
@@ -171,7 +176,7 @@ fn watch(options: &mut Options, feeds: &mut [Feed], panels: &mut [Panel]) -> u8 
             dirty = true;
             continue;
         }
-        let time = os::tt_now();
+        let time = os::rf_now();
         let mut repaint = false;
         for &byte in input.iter().take(count as usize) {
             let Some(event) = keys.byte(byte, time) else { continue; };
@@ -212,14 +217,14 @@ fn watch(options: &mut Options, feeds: &mut [Feed], panels: &mut [Panel]) -> u8 
 #[unconfined]
 fn run(mut options: Options) -> u8 {
     let mut feeds = Vec::new();
-    let mut panels = demo::seed(options.demo, os::tt_now(), options.interval);
+    let mut panels = demo::seed(options.demo, os::rf_now(), options.interval);
     for target in &options.targets {
-        feeds.push(Feed::new(feeds.len(), target, options.interval));
+        feeds.push(Feed::new(feeds.len(), target, options.interval, options.backend));
         panels.push(Panel::new(target.clone()));
     }
     let single = options.once || options.snapshot;
-    if os::tt_setup(if single { 0 } else { 1 }) != 0 {
-        eprintln!("tiletop: cannot set up terminal. Try --once.");
+    if os::rf_setup(if single { 0 } else { 1 }) != 0 {
+        eprintln!("rackfinch: cannot set up terminal. Try --once.");
         return 1;
     }
     if single { snapshot(&options, &mut feeds, &mut panels) }
@@ -228,11 +233,17 @@ fn run(mut options: Options) -> u8 {
 
 #[unconfined]
 fn main() -> u8 {
-    match cli::parse(os::tt_interactive() != 0) {
-        Ok(Some(options)) => run(options),
+    match cli::parse(os::rf_interactive() != 0) {
+        Ok(Some(Command::Console(options))) => run(options),
+        Ok(Some(Command::Collector)) => collector::run(false),
+        Ok(Some(Command::Sample)) => collector::run(true),
+        Ok(Some(Command::Protocol)) => {
+            println!("rackfinch/1");
+            0
+        }
         Ok(None) => 0,
         Err(e) => {
-            eprintln!("tiletop: {e}");
+            eprintln!("rackfinch: {e}");
             2
         }
     }

@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-version=$(./tiletop --version)
-name=tiletop-${version#tiletop }-linux-x86_64
+version=$(./rackfinch --version)
+name=rackfinch-${version#rackfinch }-linux-x86_64
 mkdir -p dist
 stage=$(mktemp -d build/package.XXXXXXXX)
 trap 'rm -rf -- "$stage"' EXIT
 base=$stage/$name
 mkdir "$base"
 /bin/cp -fR src tools tests docs "$base/"
-/bin/cp -f README.md Makefile .gitignore tiletop build/THIRD-PARTY-NOTICES.txt "$base/"
+/bin/cp -f README.md Makefile .gitignore rackfinch build/THIRD-PARTY-NOTICES.txt "$base/"
 tar -C "$stage" --exclude='__pycache__' --exclude='*.pyc' \
     --owner=0 --group=0 -czf "dist/$name.tar.gz" "$name"
 (cd dist && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")

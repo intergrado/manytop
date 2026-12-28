@@ -7,9 +7,9 @@ fixtures=$(mktemp -d)
 trap 'rm -rf "$fixtures"' EXIT
 mkdir "$fixtures/bin"
 
-TILETOP_TEST_AWK=$(command -v awk)
-TILETOP_TEST_FIXTURES=$fixtures
-export TILETOP_TEST_AWK TILETOP_TEST_FIXTURES
+RACKFINCH_TEST_AWK=$(command -v awk)
+RACKFINCH_TEST_FIXTURES=$fixtures
+export RACKFINCH_TEST_AWK RACKFINCH_TEST_FIXTURES
 
 # Redirect the reads in the test's awk process. The probe still names /proc directly.
 cat > "$fixtures/bin/awk" <<'EOF'
@@ -17,10 +17,10 @@ cat > "$fixtures/bin/awk" <<'EOF'
 if [ "$#" -ne 3 ] || [ "$2" != /proc/stat ] || [ "$3" != /proc/meminfo ]; then
     exit 97
 fi
-"$TILETOP_TEST_AWK" "$1" "$TILETOP_TEST_FIXTURES/stat" "$TILETOP_TEST_FIXTURES/meminfo" || exit 1
-if [ -f "$TILETOP_TEST_FIXTURES/stat.next" ]; then
-    /bin/mv -f "$TILETOP_TEST_FIXTURES/stat.next" "$TILETOP_TEST_FIXTURES/stat" &&
-        /bin/mv -f "$TILETOP_TEST_FIXTURES/meminfo.next" "$TILETOP_TEST_FIXTURES/meminfo"
+"$RACKFINCH_TEST_AWK" "$1" "$RACKFINCH_TEST_FIXTURES/stat" "$RACKFINCH_TEST_FIXTURES/meminfo" || exit 1
+if [ -f "$RACKFINCH_TEST_FIXTURES/stat.next" ]; then
+    /bin/mv -f "$RACKFINCH_TEST_FIXTURES/stat.next" "$RACKFINCH_TEST_FIXTURES/stat" &&
+        /bin/mv -f "$RACKFINCH_TEST_FIXTURES/meminfo.next" "$RACKFINCH_TEST_FIXTURES/meminfo"
 fi
 EOF
 chmod +x "$fixtures/bin/awk"
@@ -34,7 +34,7 @@ assert_probe() {
     if [ -f "$fixtures/stat.next" ]; then request='g
 g'; fi
     status=0
-    output=$(printf '%s\n' "$request" | PATH="$fixtures/bin:$PATH" sh -c "$probe" tiletop 2> "$fixtures/stderr") || status=$?
+    output=$(printf '%s\n' "$request" | PATH="$fixtures/bin:$PATH" sh -c "$probe" rackfinch 2> "$fixtures/stderr") || status=$?
     if [ "$status" -ne "$expected_status" ] || [ "$output" != "$expected_output" ]; then
         printf '%s failed\nexpected (status %s)\n%s\nactual (status %s)\n%s\n' \
             "$name" "$expected_status" "$expected_output" "$status" "$output" >&2

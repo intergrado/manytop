@@ -1,16 +1,18 @@
 //! Slices expand to a pointer and a length at the C boundary.
 unsafe extern "C" {
     safe fn gethostname(name: &mut [u8]) -> i32;
-    pub safe fn tt_interactive() -> i32;
-    pub safe fn tt_setup(interactive: i32) -> i32;
-    pub safe fn tt_size(cols: &mut i32, rows: &mut i32);
-    pub safe fn tt_now() -> u64;
-    pub safe fn tt_clock() -> i32;
-    pub safe fn tt_start(slot: usize, argv: &[u8]) -> i32;
-    pub safe fn tt_request(slot: usize, processes: i32) -> i32;
-    pub safe fn tt_read(slot: usize, stream: i32, dst: &mut [u8]) -> i32;
-    pub safe fn tt_stop(slot: usize);
-    pub safe fn tt_wait(timeout_ms: i32, keys: &mut [u8]) -> i32;
+    pub safe fn rf_interactive() -> i32;
+    pub safe fn rf_setup(interactive: i32) -> i32;
+    pub safe fn rf_size(cols: &mut i32, rows: &mut i32);
+    pub safe fn rf_now() -> u64;
+    pub safe fn rf_clock() -> i32;
+    pub safe fn rf_clock_ticks() -> i64;
+    pub safe fn rf_page_bytes() -> i64;
+    pub safe fn rf_start(slot: usize, argv: &[u8]) -> i32;
+    pub safe fn rf_request(slot: usize, command: u8) -> i32;
+    pub safe fn rf_read(slot: usize, stream: i32, dst: &mut [u8]) -> i32;
+    pub safe fn rf_stop(slot: usize);
+    pub safe fn rf_wait(timeout_ms: i32, keys: &mut [u8]) -> i32;
 }
 
 // Read the kernel name once, without a DNS lookup or a shell command.

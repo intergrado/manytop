@@ -8,7 +8,7 @@ mkdir -p build
 out=$PWD/build/THIRD-PARTY-NOTICES.txt
 (
     cd "$root"
-    printf 'Tiletop includes the Rattle standard library and runtime.\n'
+    printf 'Rackfinch includes the Rattle standard library and runtime.\n'
     printf 'Rattle\nCopyright 2026 Anthropic PBC\n\n'
     printf 'This product includes software developed at Anthropic PBC.\n'
     printf 'https://github.com/anthropics/rattle/tree/%s/rattle\n' "$revision"

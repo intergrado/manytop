@@ -1,8 +1,8 @@
 //! One long-lived child per host. A busy or unreachable host never blocks the
 //! terminal loop or the other hosts. All streams are bounded before decoding.
-use crate::cli::Target;
-use crate::metrics::{decode, Panel, Sample, State};
-use crate::os::{tt_read, tt_request, tt_start, tt_stop};
+use crate::cli::{Backend, Target};
+use crate::metrics::{decode, Panel, Sample, Source, State};
+use crate::os::{rf_read, rf_request, rf_start, rf_stop};
 use crate::process::{List, Reader};
 
 const PROBE: &str = env!("PROBE");
@@ -14,10 +14,17 @@ fn arg(argv: &mut String, word: &str) {
     argv.push('\0');
 }
 
-fn command(target: &Target) -> String {
+fn command(target: &Target, backend: Backend) -> String {
     let mut argv = String::new();
-    if target.local {
-        for word in ["sh", "-c", PROBE, "tiletop"] {
+    let mode = match backend {
+        Backend::Native => "native", Backend::Shell => "shell", Backend::Auto => "auto",
+    };
+    if target.local && backend != Backend::Shell {
+        // Even a renamed or unpacked binary can start its own collector.
+        arg(&mut argv, "/proc/self/exe");
+        arg(&mut argv, "--collector");
+    } else if target.local {
+        for word in ["sh", "-c", PROBE, "rackfinch", "shell"] {
             arg(&mut argv, word);
         }
     } else {
@@ -35,7 +42,7 @@ fn command(target: &Target) -> String {
         // Only the embedded script reaches the remote
         // shell. The destination remains its own argument to the local ssh.
         let escaped = PROBE.replace('\'', "'\\''");
-        arg(&mut argv, &format!("sh -c '{escaped}' tiletop"));
+        arg(&mut argv, &format!("sh -c '{escaped}' rackfinch {mode}"));
     }
     argv
 }
@@ -44,6 +51,7 @@ fn command(target: &Target) -> String {
 pub struct Feed {
     slot: usize,
     argv: String,
+    backend: Backend,
     running: bool,
     previous: Option<Sample>,
     line: Vec<u8>,
@@ -63,9 +71,9 @@ pub struct Feed {
 }
 
 impl Feed {
-    pub fn new(slot: usize, target: &Target, seconds: u64) -> Self {
+    pub fn new(slot: usize, target: &Target, seconds: u64, backend: Backend) -> Self {
         Self {
-            slot, argv: command(target), running: false,
+            slot, argv: command(target, backend), backend, running: false,
             last_poll: 0, waiting: false, details: None,
             process_poll: 0, process_pending: false, first_pair: false, discard: false,
             previous: None, line: Vec::new(), diagnostic: Vec::new(),
@@ -94,16 +102,20 @@ impl Feed {
     }
 
     fn request(&mut self, panel: &mut Panel, now: u64, zoom: bool) {
-        if zoom && self.details.is_none() {
-            self.details = Some(Reader::new());
+        if zoom && self.details.is_none() && self.previous.is_some() {
+            self.details = Some(Reader::new(panel.source == Source::Native));
             if !self.process_pending { self.process_poll = 0; }
         } else if !zoom && self.details.is_some() {
+            if panel.source == Source::Native && rf_request(self.slot, b'x') != 0 {
+                self.fail(panel, now, "Sampler disconnected");
+                return;
+            }
             self.details = None;
             self.discard = self.process_pending;
             panel.processes = List::new();
         }
         if !self.waiting && now >= self.last_poll + self.interval {
-            if tt_request(self.slot, 0) != 0 {
+            if rf_request(self.slot, b'g') != 0 {
                 self.fail(panel, now, "Sampler disconnected");
                 return;
             }
@@ -111,19 +123,20 @@ impl Feed {
             self.waiting = true;
             self.timeout = now + 2500 + self.interval;
         }
-        if zoom && !self.process_pending && now >= self.detail_due() {
-            if tt_request(self.slot, 1) != 0 {
+        if zoom && self.details.is_some() && !self.process_pending && now >= self.detail_due() {
+            self.first_pair = self.details.as_ref().is_some_and(|reader| reader.needs_baseline());
+            let request = if panel.source == Source::Native && !self.first_pair { b'd' } else { b'p' };
+            if rf_request(self.slot, request) != 0 {
                 self.fail(panel, now, "Sampler disconnected");
                 return;
             }
-            self.first_pair = self.details.as_ref().is_some_and(|reader| reader.needs_baseline());
             self.process_poll = now;
             self.process_pending = true;
         }
     }
 
     pub fn reconnect(&mut self, panel: &mut Panel) {
-        tt_stop(self.slot);
+        rf_stop(self.slot);
         self.running = false;
         self.previous = None;
         self.backoff = 2;
@@ -135,7 +148,7 @@ impl Feed {
     }
 
     fn fail(&mut self, panel: &mut Panel, now: u64, message: &str) {
-        tt_stop(self.slot);
+        rf_stop(self.slot);
         self.running = false;
         self.previous = None;
         panel.state = State::Offline;
@@ -155,20 +168,23 @@ impl Feed {
         self.details = None;
         self.process_pending = false;
         self.discard = false;
+        panel.source = if panel.target.local && self.backend != Backend::Shell {
+            Source::Native
+        } else { Source::Shell };
         panel.processes = List::new();
-        let err = tt_start(self.slot, self.argv.as_bytes());
+        let err = rf_start(self.slot, self.argv.as_bytes());
         if err == 0 {
             self.running = true;
             self.timeout = now + CONNECT_MS;
             self.waiting = true;
             self.last_poll = now;
-            if tt_request(self.slot, 0) != 0 {
+            if rf_request(self.slot, b'g') != 0 {
                 self.fail(panel, now, "Cannot start sampler");
                 return;
             }
             panel.state = State::Connecting;
         } else {
-            let cmd = if panel.target.local { "sh" } else { "ssh" };
+            let cmd = if panel.source == Source::Native { "rackfinch" } else if panel.target.local { "sh" } else { "ssh" };
             let message = if err == 2 { format!("{cmd} not found in PATH") }
                 else { format!("Cannot start {cmd} (error {err})") };
             self.fail(panel, now, &message);
@@ -177,7 +193,7 @@ impl Feed {
 
     fn read_error(&mut self) {
         let mut bytes = [0u8; 1024];
-        let n = tt_read(self.slot, 1, &mut bytes);
+        let n = rf_read(self.slot, 1, &mut bytes);
         if n <= 0 { return; }
         self.traffic += n as usize;
         // Never put remote escape sequences, controls or invalid UTF-8 on the terminal.
@@ -213,7 +229,14 @@ impl Feed {
         for &byte in bytes {
             if byte == b'\n' {
                 // Login banners may precede the first sample.
-                if self.line.starts_with(b"TT1 ") {
+                if self.previous.is_none() && self.line == b"RF1 native" {
+                    if self.backend == Backend::Shell { return false; }
+                    panel.source = Source::Native;
+                } else if self.previous.is_none() && self.line == b"RF1 shell" {
+                    if self.backend == Backend::Native { return false; }
+                    panel.source = Source::Shell;
+                } else if self.line.starts_with(b"TT1 ") {
+                    if self.backend == Backend::Native && panel.source != Source::Native { return false; }
                     let Some(raw) = decode(&self.line) else { return false; };
                     if self.previous.is_none() { self.last_poll = now; }
                     self.waiting = false;
@@ -255,7 +278,7 @@ impl Feed {
         }
         self.read_error();
         let mut buf = [0u8; LINE_LIMIT];
-        let got = tt_read(self.slot, 0, &mut buf);
+        let got = rf_read(self.slot, 0, &mut buf);
         if got < 0 {
             self.read_error();
             let reason = self.reason();
@@ -274,7 +297,7 @@ impl Feed {
                   (self.process_pending && now >= self.process_poll + CONNECT_MS) {
             self.fail(panel, now, "Sampler timed out");
         } else if single && panel.state == State::Live {
-            tt_stop(self.slot);
+            rf_stop(self.slot);
             self.running = false;
         } else {
             self.request(panel, now, zoom);

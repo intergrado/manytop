@@ -1,0 +1,114 @@
+//! Native stdin/stdout endpoint. No terminal setup, network listener or
+//! child processes. Each request is exactly one ASCII command on a line.
+use crate::{delta, host_stats, os, process_stats};
+use std::io;
+
+pub const HELP: &str = "\
+rackfinch --collector  ·  Linux CPU, memory and process counters
+
+Send one command per line on stdin. Responses go to stdout.
+  g   Host counters (one TT1 line)
+  p   Full process list (TP1, TPR records, TPE)
+  d   Process changes since the last p or d (also permits TPK records)
+  x   Forget the previous process list, no reply
+  q   Exit, like closing stdin
+
+  --once       Write a single host record and exit
+  --protocol   Print the protocol identifier and exit
+
+Example    printf 'g\\np\\n' | rackfinch --collector";
+
+#[derive(Drop)]
+struct Collector {
+    ticks: u64,
+    page: u64,
+    buffer: String,
+    previous: String,
+    packed: String,
+}
+
+impl Collector {
+    #[unconfined]
+    fn answer(&mut self, command: u8) -> Result<(), &'static str> {
+        self.buffer.clear();
+        let reply = match command {
+            b'g' => {
+                host_stats::sample(&mut self.buffer)?;
+                self.buffer.as_bytes()
+            }
+            b'p' | b'd' => {
+                if process_stats::sample(&mut self.buffer, self.ticks, self.page).is_err() {
+                    self.previous.clear();
+                    self.buffer.push_str("TPE error\n");
+                    self.buffer.as_bytes()
+                } else {
+                    let delta = command == b'd' && !self.previous.is_empty();
+                    if delta {
+                        delta::pack(&self.previous, &self.buffer, &mut self.packed)?;
+                    }
+                    std::mem::swap(&mut self.previous, &mut self.buffer);
+                    if delta { self.packed.as_bytes() } else { self.previous.as_bytes() }
+                }
+            }
+            b'x' => {
+                self.buffer = String::new();
+                self.previous = String::new();
+                self.packed = String::new();
+                return Ok(());
+            }
+            _ => return Err("unknown request (use g, p, d, x or q)"),
+        };
+        io::write_all(1, reply).map_err(|_| "cannot write to stdout")
+    }
+}
+
+#[unconfined]
+fn serve(once: bool) -> Result<(), &'static str> {
+    let mut collector = Collector {
+        ticks: os::rf_clock_ticks().max(0) as u64,
+        page: os::rf_page_bytes().max(0) as u64,
+        buffer: String::new(), previous: String::new(), packed: String::new(),
+    };
+    if once { return collector.answer(b'g'); }
+    if os::rf_interactive() != 0 { eprintln!("{HELP}"); }
+
+    // Keep at most a command and an optional carriage return, even if a
+    // caller never terminates the line. Handle coalesced and split requests.
+    let mut input = [0u8; 512];
+    let mut command = None;
+    let mut cr = false;
+    loop {
+        let n = io::read(0, &mut input).map_err(|_| "cannot read stdin")?;
+        if n == 0 {
+            if let Some(byte) = command {
+                if byte != b'q' { collector.answer(byte)?; }
+            }
+            return Ok(());
+        }
+        for &byte in input.iter().take(n) {
+            match byte {
+                b'\n' => {
+                    cr = false;
+                    if let Some(op) = command.take() {
+                        if op == b'q' { return Ok(()); }
+                        collector.answer(op)?;
+                    }
+                }
+                b'\r' if !cr => cr = true,
+                _ if command.is_none() && !cr => command = Some(byte),
+                _ => return Err("expected one command per line"),
+            }
+        }
+    }
+}
+
+#[unconfined]
+pub fn run(once: bool) -> u8 {
+    match serve(once) {
+        Ok(()) => 0,
+        Err(message) => {
+            eprintln!("rackfinch collector: {message}");
+            1
+        }
+    }
+}

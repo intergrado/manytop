@@ -14,16 +14,16 @@ import termios
 import time
 import unittest
 
-APP = Path(__file__).resolve().parents[1] / "tiletop"
+APP = Path(__file__).resolve().parents[1] / "rackfinch"
 
 SSH = r'''#!/bin/sh
 set -eu
-printf '%s\n' "$@" >> "$TT_TEST_DIR/args"
+printf '%s\n' "$@" >> "$RF_TEST_DIR/args"
 while [ "$#" -gt 0 ] && [ "$1" != -- ]; do shift; done
 [ "$#" -eq 3 ] || exit 99
 host=$2
-printf '%s\n' "$host" >> "$TT_TEST_DIR/hosts"
-printf '%s\n' "$$" >> "$TT_TEST_DIR/children"
+printf '%s\n' "$host" >> "$RF_TEST_DIR/hosts"
+printf '%s\n' "$$" >> "$RF_TEST_DIR/children"
 first="TT1 1000 500 8388608 6291456 2 500 250 500 250"
 second="TT1 1200 650 8388608 5242880 2 600 300 600 350"
 case "$host" in
@@ -31,7 +31,7 @@ case "$host" in
         polls=0
         seq=0
         while read -r mode; do
-            echo "$mode" >> "$TT_TEST_DIR/requests"
+            echo "$mode" >> "$RF_TEST_DIR/requests"
             case "$mode" in
                 g) seq=$((seq+1)); echo "TT1 $((100*seq)) $((50*seq)) 8192 4096 1 $((100*seq)) $((50*seq))" ;;
                 p)
@@ -57,8 +57,8 @@ case "$host" in
     banner) printf '\033[Hwelcome\n' ;;
     slow) sleep 0.3 ;;
     retry)
-        if [ ! -e "$TT_TEST_DIR/retried" ]; then
-            touch "$TT_TEST_DIR/retried"
+        if [ ! -e "$RF_TEST_DIR/retried" ]; then
+            touch "$RF_TEST_DIR/retried"
             echo 'Connection refused' >&2
             exit 255
         fi ;;
@@ -86,7 +86,7 @@ class MockSSH(unittest.TestCase):
         ssh.write_text(SSH)
         ssh.chmod(0o700)
         self.env = dict(os.environ, PATH=f"{self.directory}:{os.environ['PATH']}",
-                        TT_TEST_DIR=scratch.name, LC_ALL="C.UTF-8")
+                        RF_TEST_DIR=scratch.name, LC_ALL="C.UTF-8")
         self.env.pop("NO_COLOR", None)
 
 
@@ -98,9 +98,9 @@ class Cli(MockSSH):
         return run.stdout + run.stderr
 
     def test_usage(self):
-        self.assertIn("tiletop", self.cli("--help"))
+        self.assertIn("rackfinch", self.cli("--help"))
         self.assertIn("--demo", self.cli("-h"))
-        self.assertIn("tiletop", self.cli("--version"))
+        self.assertIn("rackfinch", self.cli("--version"))
         for bad in [["--interval", "0"], ["-i", "61"], ["-i"], ["-i", "x"],
                     ["--demo", "65"], ["--file"], ["--demo", "server"],
                     ["--file", "does-not-exist"], ["--demo", "0"], ["--nope"]]:
@@ -179,7 +179,8 @@ class Cli(MockSSH):
                               [alias, lookalike, qualified])
 
     def test_embedded_script(self):
-        text = self.cli("--once", "local-script", "--local")
+        text = self.cli("--backend", "shell", "--once", "local-script", "--local")
+        self.assertEqual(text.count(", shell)"), 2)
         self.assertEqual(text.count("%"), 4)
         self.assertEqual((self.directory / "hosts").read_text().strip(), "local-script")
 
@@ -332,7 +333,7 @@ class Terminal:
                         proc.wait(timeout=2)
                     except subprocess.TimeoutExpired:
                         proc.kill()
-                        self.fail("Tiletop did not quit on q")
+                        self.fail("Rackfinch did not quit on q")
             self.assertEqual(proc.returncode, 0)
             self.assertEqual(termios.tcgetattr(slave), saved)
             self.exit_output = bytearray()

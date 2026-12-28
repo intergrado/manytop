@@ -1,0 +1,119 @@
+mod host_stats;
+mod delta;
+mod delta_checks;
+mod metrics;
+mod process;
+mod rates;
+
+// The decoder's Panel only stores this type. The standalone sampler test has no CLI.
+mod cli {
+    #[derive(Drop, Clone)]
+    pub struct Target {}
+}
+
+const STAT: &str = "cpu 0 0 0 10 0 0 0 0\ncpu9 0 0 0 10 0 0 0 0\n";
+const MEMORY: &str = "MemTotal: 20 kB\nMemAvailable: 0 kB\nMemFree: 12 kB\n";
+
+fn valid(stats: &str, memory: &str, expected: &str) {
+    let mut out = "prefix\n".to_string();
+    assert!(host_stats::parse(stats, memory, &mut out).is_ok());
+    assert_eq!(out.as_str(), format!("prefix\n{expected}\n").as_str());
+    assert!(metrics::decode(expected.as_bytes()).is_some());
+}
+
+fn invalid(stats: &str, memory: &str) {
+    let mut out = "prefix".to_string();
+    assert!(host_stats::parse(stats, memory, &mut out).is_err());
+    assert_eq!(out.as_str(), "prefix");
+}
+
+fn cpu() {
+    valid(
+        "cpu 4294967296 2 3 10 20 6 7 8 100000 900000\n\
+         cpu2 1 2 3 4 5 6 7 8 100 200\n\
+         intr 71 3 1\n\
+         cpux 0\n\
+         cpu77 10 0 0 3 4 0 0 2 800 200",
+        MEMORY,
+        "TT1 4294967352 30 20 0 2 36 9 19 7",
+    );
+    valid(
+        "cpu 9007199254740991 0 0 0 0 0 0 0\ncpu0 00000000000000000000000005 0 0 0 0 0 0 0",
+        MEMORY,
+        "TT1 9007199254740991 0 20 0 1 5 0",
+    );
+
+    let mut stats = "cpu 1 0 0 1 1 0 0 0\n".to_string();
+    let mut expected = "TT1 3 2 20 0 130".to_string();
+    for core in 0..130 {
+        let id = core * 2;
+        stats.push_str(&format!("cpu{id} {core} 0 0 1 1 0 0 0\n"));
+        if core < 128 { expected.push_str(&format!(" {} 2", core + 2)); }
+    }
+    valid(&stats, MEMORY, &expected);
+    stats.push_str("cpu300 0 0 0 10 x 0 0 0\n");
+    invalid(&stats, MEMORY);
+
+    for stat in [
+        "", "cpu 0 0 0 10 0 0 0 0", "cpu9 0 0 0 10 0 0 0 0",
+        "cpu 0 0 0 10 0 0 0\ncpu0 0 0 0 10 0 0 0 0",
+        "cpu 0 0 0 10 0 0 0 0\ncpu0 0 0 0 10 -1 0 0 0",
+        "cpu 0 0 0 10 0 0 0 0\ncpu0 0 0 0 10 +1 0 0 0",
+        "cpu 0 0 0 10 0 0 0 0\ncpu0 0 0 0 10 0 0 0 0\r",
+        "cpu 9007199254740991 1 0 0 0 0 0 0\ncpu0 0 0 0 10 0 0 0 0",
+        "cpu 18446744073709551616 0 0 0 0 0 0 0\ncpu0 0 0 0 10 0 0 0 0",
+        "cpu 0 0 0 10 0 0 0 0\ncpu0 0 0 0 10 0 0 0 0\ncpu 0 0 0 10 0 0 0 0",
+    ] {
+        invalid(stat, MEMORY);
+    }
+}
+
+fn memory() {
+    valid(STAT, MEMORY, "TT1 10 10 20 0 1 10 10");
+    valid(
+        STAT,
+        "MemTotal: 10000 kB\nMemFree: 100 kB\nBuffers: 200 kB\nCached: 300 kB\n\
+         SReclaimable: 400 kB\nShmem: 50 kB\nIgnored: x\n",
+        "TT1 10 10 10000 950 1 10 10",
+    );
+    valid(STAT, "MemTotal: 10 kB\nMemFree: 9 kB\nCached: 5 kB", "TT1 10 10 10 10 1 10 10");
+    valid(STAT, "MemTotal: 10 kB\nMemFree: 1 kB\nShmem: 5 kB", "TT1 10 10 10 0 1 10 10");
+    valid(STAT, "MemTotal: 10 kB\nMemAvailable: 20 kB", "TT1 10 10 10 10 1 10 10");
+    valid(
+        STAT,
+        "MemTotal: 9007199254740991 kB\nMemFree: 9007199254740991 kB\n\
+         Buffers: 9007199254740991 kB\nCached: 9007199254740991 kB\n\
+         SReclaimable: 9007199254740991 kB\nShmem: 9007199254740991 kB",
+        "TT1 10 10 9007199254740991 9007199254740991 1 10 10",
+    );
+    valid(
+        STAT,
+        "MemTotal: 9007199254740991 kB\nMemFree: 9007199254740991 kB\nBuffers: 2 kB\nShmem: 3 kB",
+        "TT1 10 10 9007199254740991 9007199254740989 1 10 10",
+    );
+    for memory in [
+        "", "MemAvailable: 2 kB", "MemTotal: 0 kB\nMemAvailable: 2 kB",
+        "MemTotal: 15 MB\nMemAvailable: 2 kB", "MemTotal: 15 kB\nCached: 9 kB",
+        "MemTotal: 15 kB\nMemAvailable: nonsense kB\nMemFree: 2 kB",
+        "MemTotal: 15 kB\nMemAvailable: 2 kB\nMemAvailable: 3 kB",
+        "MemTotal: 15 kB\nMemAvailable: 2 kB\nCached: 3 kB extra",
+        "MemTotal: 15 kB\nMemAvailable: 9007199254740992 kB",
+    ] {
+        invalid(STAT, memory);
+    }
+
+    let oversized = format!("{MEMORY}{}", "\n".repeat(64 * 1024));
+    invalid(STAT, &oversized);
+}
+
+#[unconfined]
+fn main() -> u8 {
+    cpu();
+    memory();
+    delta_checks::run();
+    let mut out = String::new();
+    assert!(host_stats::sample(&mut out).is_ok());
+    assert!(out.ends_with('\n'));
+    assert!(metrics::decode(out.as_bytes()).is_some());
+    if std::io::write_all(1, out.as_bytes()).is_ok() { 0 } else { 1 }
+}

@@ -1,0 +1,47 @@
+//! A TPK record reuses a contiguous run of identical process rows from
+//! the previous snapshot, indexed from zero. New or changed rows are sent
+//! whole. A missing row is gone. Never infer identity from a PID alone.
+use std::fmt::Write;
+
+fn pid(line: &str) -> Option<u64> {
+    line.strip_prefix("TPR ")?.split_once(' ')?.0.parse::<u64>().ok()
+}
+
+fn flush(out: &mut String, start: usize, count: usize) -> Result<(), &'static str> {
+    if count > 0 {
+        writeln!(out, "TPK {start} {count}").map_err(|_| "cannot encode process changes")?;
+    }
+    Ok(())
+}
+
+pub fn pack(old: &str, new: &str, out: &mut String) -> Result<(), &'static str> {
+    out.clear();
+    let mut previous = old.lines().filter_map(|line| pid(line).map(|id| (id, line))).peekable();
+    let mut offset = 0;
+    let mut run = 0;
+    for line in new.lines() {
+        if let Some(id) = pid(line) {
+            // Procfs normally lists PIDs in order. With any other order the
+            // match still requires identical bytes, so it only costs space.
+            if previous.peek().is_some_and(|(prev, _)| *prev < id) {
+                flush(out, offset - run, run)?;
+                run = 0;
+                while previous.peek().is_some_and(|(prev, _)| *prev < id) {
+                    previous.next();
+                    offset += 1;
+                }
+            }
+            if previous.peek().is_some_and(|(_, prev)| *prev == line) {
+                previous.next();
+                offset += 1;
+                run += 1;
+                continue;
+            }
+        }
+        flush(out, offset - run, run)?;
+        run = 0;
+        out.push_str(line);
+        out.push('\n');
+    }
+    Ok(())
+}

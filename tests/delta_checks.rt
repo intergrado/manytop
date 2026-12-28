@@ -1,0 +1,57 @@
+//! Differential tests. The compressed and literal streams must result in the
+//! same process identities, rates and ordering, even with churn and PID reuse.
+use crate::process::{List, Reader};
+use crate::delta;
+
+fn consume(reader: &mut Reader, packet: &str) -> List {
+    let mut list = List::new();
+    let mut complete = false;
+    for line in packet.lines() {
+        assert!(!complete);
+        complete = reader.ingest(line.as_bytes(), &mut list, 1);
+    }
+    assert!(complete);
+    list
+}
+
+pub fn run() {
+    let mut plain = Reader::new(false);
+    let mut compact = Reader::new(true);
+    let mut previous = String::new();
+    let mut packet = String::new();
+    let mut reused = false;
+    for i in 0..50usize {
+        let mut current = format!("TP1 {} 100 4096\n", 10000 + i * 100);
+        for j in 1..=83usize {
+            // Periodic reordering, inserts, exits, changed values and reused PIDs.
+            let pid = if i % 8 == 3 { 84 - j } else { j };
+            if (pid + i) % 11 == 0 { continue; }
+            let start = if pid % 7 == 0 { i / 3 } else { 1 };
+            let ticks = if pid % 5 == 0 { pid * i } else { pid };
+            current.push_str(&format!("TPR {pid} {start} {ticks} 100 2 R worker{pid}\n"));
+        }
+        current.push_str("TPE\n");
+        assert!(delta::pack(&previous, &current, &mut packet).is_ok());
+        reused |= packet.contains("TPK ");
+        let expected = consume(&mut plain, &current);
+        let got = consume(&mut compact, &packet);
+        assert!(got.message == expected.message);
+        assert!(!got.rows.is_empty() && got.rows.len() == expected.rows.len());
+        for (a, b) in got.rows.iter().zip(expected.rows.iter()) {
+            assert!(a.pid == b.pid && a.name == b.name && a.cpu == b.cpu);
+            assert!(a.rss_kib == b.rss_kib && a.threads == b.threads && a.state == b.state);
+        }
+        previous = current;
+    }
+    assert!(reused);
+    for invalid in ["TPK 0 0", "TPK 0 2", "TPK 0 1\nTPK 0 1", "TPK 999999 1", "TPK 0 1 tail"] {
+        let mut reader = Reader::new(true);
+        let full = "TP1 1000 100 4096\nTPR 1 1 1 1 1 R test\nTPE\n";
+        let initial = consume(&mut reader, full);
+        assert!(initial.rows.len() == 1);
+        let rejected = consume(&mut reader, &format!("TP1 2000 100 4096\n{invalid}\nTPE\n"));
+        assert!(rejected.rows.is_empty() && reader.needs_baseline());
+        let next = consume(&mut reader, full);
+        assert!(next.rows.len() == 1 && next.rows[0].cpu.is_none());
+    }
+}

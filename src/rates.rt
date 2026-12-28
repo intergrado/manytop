@@ -1,4 +1,4 @@
-//! Fixed-point CPU and memory arithmetic. The same file is checked as an
+//! Counter arithmetic and process delta bounds. The same file is checked as an
 //! independent Rattle library by the optional "make proof" target.
 
 pub const MAX_COUNTER: u64 = 9_007_199_254_740_991;
@@ -39,4 +39,22 @@ pub fn cpu(old_total: u64, old_idle: u64, total: u64, idle: u64) -> Option<u16>
 {
     if total < old_total || idle < old_idle { return None; }
     used(total - old_total, idle - old_idle)
+}
+
+/// Validate a remote TPK range before expanding it. Never reuse rows twice,
+/// overrun the previous snapshot, or fill more than the remaining row budget.
+#[total]
+pub fn copy_end(first: usize, count: usize, cursor: usize, rows: usize, remaining: usize) -> Option<usize>
+    ensures {
+        elim result [
+            Some end ↦ (cursor ≤ first) × (0 < count) × (end ≡ first + count)
+                × (end ≤ rows) × (count ≤ remaining)
+          | None ↦ (first < cursor) ⊎ (count ≡ 0) ⊎ (rows < first + count) ⊎ (remaining < count)
+        ]
+    }
+{
+    if first < cursor || count == 0 || count > remaining || first > rows || count > rows - first {
+        return None;
+    }
+    Some(first + count)
 }

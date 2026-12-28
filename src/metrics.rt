@@ -48,9 +48,27 @@ pub enum State {
     Offline,
 }
 
+#[derive(Drop, Copy, Clone, PartialEq, Eq)]
+pub enum Source {
+    Demo,
+    Native,
+    Shell,
+}
+
+impl Source {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Demo => "demo",
+            Self::Native => "native",
+            Self::Shell => "shell",
+        }
+    }
+}
+
 #[derive(Drop, Clone)]
 pub struct Panel {
     pub target: Target,
+    pub source: Source,
     pub state: State,
     pub stats: Option<Stats>,
     pub history: Vec<Point>,
@@ -63,7 +81,7 @@ pub struct Panel {
 impl Panel {
     pub fn new(target: Target) -> Self {
         Self {
-            target, state: State::Connecting, stats: None, history: Vec::new(),
+            target, source: Source::Demo, state: State::Connecting, stats: None, history: Vec::new(),
             sampled_at: 0, retry_at: 0, error: String::new(),
             processes: crate::process::List::new(),
         }

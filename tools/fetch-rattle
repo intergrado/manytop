@@ -2,8 +2,9 @@
 # One-time, local to the current user. No install script from the network runs.
 set -euo pipefail
 source "$(dirname "$0")/rattle-source"
-if [[ $(uname -sm) != 'Linux x86_64' ]] || ! grep -qw avx2 /proc/cpuinfo; then
-    echo "This Rattle compiler needs x86-64 Linux with AVX2." >&2
+source "$(dirname "$0")/../src/platform.sh"
+if [[ $(uname -sm) != 'Linux x86_64' ]] || ! rf_cpu_compatible; then
+    echo "This Rattle compiler needs x86-64-v3 Linux." >&2
     exit 1
 fi
 if [[ -x "$dest/rattle" && -f "$dest/library/std/src/lib.rt" ]] && check "$binary" "$dest/rattle"; then

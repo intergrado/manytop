@@ -1,0 +1,173 @@
+"""Black-box coverage for the same binary as a console and as a sampler."""
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import time
+import unittest
+
+from test_rackfinch import APP, MockSSH, Terminal
+
+# The fake ssh in MockSSH runs the exact embedded remote command for
+# 'local-script'. Only this fake remote's home and PATH are used here.
+class Collector(Terminal, MockSSH):
+    def setUp(self):
+        super().setUp()
+        self.env.update(HOME=str(self.directory), PATH=f"{self.directory}:/usr/bin:/bin")
+        self.installed = self.directory / ".local/bin/rackfinch"
+        self.installed.parent.mkdir(parents=True)
+        self.program = self.directory / "rackfinch"
+
+    def run_app(self, *args, data=b"", status=0, **env):
+        result = subprocess.run([APP, *args], input=data, capture_output=True,
+                                env={**self.env, **env}, timeout=12)
+        self.assertEqual(result.returncode, status, result.stderr[:300])
+        self.assertNotIn(b"\x1b", result.stdout)
+        return result.stdout
+
+    def test_collector_protocol_and_eof(self):
+        self.assertEqual(self.run_app("--collector", "--protocol"), b"rackfinch/1\n")
+        self.assertEqual(self.run_app("--collector"), b"")
+        self.assertIn(b"stdin", self.run_app("--collector", "--help"))
+        for flags in [("--once",), ()]:
+            record = self.run_app("--collector", *flags, data=b"g", PATH="").splitlines()
+            self.assertEqual(len(record), 1)
+            fields = record[0].split()
+            self.assertEqual(fields[0], b"TT1")
+            total, idle, memory, available, count = map(int, fields[1:6])
+            self.assertGreater(total, 0)
+            self.assertLessEqual(idle, total)
+            self.assertLessEqual(available, memory)
+            self.assertEqual(len(fields), 6 + 2 * min(count, 128))
+        replies = self.run_app("--collector", data=b"\ng\r\ng\nq\ng\n", PATH="")
+        self.assertEqual(replies.count(b"TT1 "), 2)
+
+    def test_bad_requests_and_mixed_modes(self):
+        for bad in (b"oops\n", b"g g\n", b"p\0\n", b"\xff\n", b"g"*65536):
+            self.assertEqual(self.run_app("--collector", data=bad, status=1), b"")
+        for flags in [("--collector", "somehost"), ("--collector", "--console"),
+                      ("--collector", "--once", "host"), ("--console", "--collector"),
+                      ("--backend", "other"), ("--backend",)]:
+            self.run_app(*flags, status=2)
+        self.assertFalse((self.directory / "hosts").exists())
+
+    def test_full_delta_and_reset(self):
+        data = self.run_app("--collector", data=b"p\ng\nd\nd\nx\nd\np\nq\n", PATH="")
+        previous, rows, deltas = [], [], []
+        repeat = 0
+        for line in data.splitlines():
+            fields = line.split()
+            if fields[0] == b"TP1":
+                self.assertEqual(len(fields), 4)
+                self.assertEqual(int(fields[2]), os.sysconf("SC_CLK_TCK"))
+                self.assertEqual(int(fields[3]), os.sysconf("SC_PAGESIZE"))
+            elif fields[0] == b"TPR":
+                self.assertEqual(len(fields), 8)
+                rows.append(line)
+            elif fields[0] == b"TPK":
+                first, size = map(int, fields[1:])
+                self.assertGreater(size, 0)
+                self.assertLessEqual(first + size, len(previous))
+                rows.extend(previous[first:first+size])
+                repeat += size
+            elif fields[0] == b"TPE":
+                pids = [int(row.split()[1]) for row in rows]
+                self.assertEqual(len(set(pids)), len(pids))
+                self.assertTrue(pids)
+                if line == b"TPE":
+                    self.assertIn(os.getpid(), pids)
+                deltas.append(repeat)
+                previous, rows, repeat = rows, [], 0
+            else:
+                self.assertEqual(fields[0], b"TT1")
+        self.assertEqual(len(deltas), 5)
+        self.assertEqual([deltas[0], *deltas[3:]], [0, 0, 0])
+        self.assertGreater(deltas[1]+deltas[2], 0)
+
+    def test_local_reexec_works_without_shell_or_original_name(self):
+        renamed = self.directory / "another name"
+        shutil.copy2(APP, renamed)
+        result = subprocess.run([renamed, "--console", "--once", "--local"],
+                                capture_output=True, timeout=6, env={**self.env, "PATH": ""})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(b", native)", result.stdout)
+        self.assertFalse((self.directory / "hosts").exists())
+
+    def test_discovery_home_path_and_explicit_modes(self):
+        self.installed.symlink_to(APP)
+        got = self.run_app("--console", "--once", "local-script")
+        self.assertIn(b", native)", got)
+        self.assertIn(b", shell)", self.run_app("--backend", "shell", "--once", "local-script"))
+        self.installed.unlink()
+        self.program.symlink_to(APP)
+        self.assertIn(b", native)", self.run_app("--backend", "native", "--once", "local-script"))
+
+    def test_wrong_version_falls_back_without_consuming_first_poll(self):
+        self.program.write_text("#!/bin/sh\nread -r ignored\necho 'rackfinch/999'\n")
+        self.program.chmod(0o700)
+        self.assertIn(b", shell)", self.run_app("--once", "local-script"))
+        text = self.run_app("--once", "--backend", "native", "local-script", status=1)
+        self.assertIn(b"native Rackfinch collector unavailable", text)
+
+    def test_failed_compatibility_probe_falls_back(self):
+        self.program.write_text("#!/bin/sh\necho rackfinch/1\nexit 1\n")
+        self.program.chmod(0o700)
+        self.assertIn(b", shell)", self.run_app("--once", "local-script"))
+
+    def test_older_cpu_skips_native_even_if_binary_is_present(self):
+        # Use the actual selection logic with a synthetic older x86 CPU.
+        flags = self.directory / "cpuinfo"
+        flags.write_text("flags\t: lm sse4_1 sse4_2 cx16 pni ssse3 popcnt\n")
+        self.program.write_text('#!/bin/sh\ntouch "$HOME/attempted"\necho rackfinch/1\n')
+        self.program.chmod(0o700)
+        selector = (APP.parent / "src/platform.sh").read_text().replace("/proc/cpuinfo", str(flags))
+        selector += (APP.parent / "src/select.sh").read_text()
+        result = subprocess.run(["sh", "-c", selector, "test", "auto"], env=self.env,
+                                capture_output=True, timeout=3, check=True)
+        self.assertEqual(result.stdout, b"RF1 shell\n")
+        self.assertFalse((self.directory / "attempted").exists())
+
+    def test_native_delta_reader_handles_churn_and_invalid_references(self):
+        self.program.write_text(r"""#!/bin/sh
+if [ "$2" = --protocol ]; then echo rackfinch/1; exit; fi
+n=0
+while read -r op; do
+    echo "$op" >> "$HOME/commands"
+    case "$op" in
+      g) n=$((n+1)); echo "TT1 ${n}00 ${n}0 8192 4096 1 ${n}00 ${n}0" ;;
+      p) echo 'TP1 1000 100 4096
+TPR 11 1 50 2 1 S removed
+TPR 12 1 40 2 1 S sleeping
+TPR 13 1 20 2 2 R busy
+TPE' ;;
+      d) echo 'TP1 1100 100 4096'
+         if [ -f "$HOME/bad" ]; then echo 'TPK 1 9007199254740991'
+         else echo 'TPK 1 1
+TPR 13 1 170 2 2 R busy
+TPR 11 75 250 2 1 S recycled'; fi
+         echo TPE ;;
+      x) ;;
+      *) exit 2 ;;
+    esac
+done
+""")
+        self.program.chmod(0o700)
+        with self.tty("local-script", w=120, h=32) as (master, _, _proc):
+            self.frame(master, b"\r")
+            time.sleep(1.35)
+            frame = self.frame(master)
+            self.assertIn("150.0%", frame)
+            self.assertIn("sleeping", frame)
+            self.assertIn("recycled", frame)
+            self.assertNotIn("removed", frame)
+            self.assertNotIn("200.0%", frame)
+            (self.directory / "bad").touch()
+            time.sleep(1.0)
+            self.assertIn("Process counters unavailable", self.frame(master))
+            self.frame(master, b"\r")
+            time.sleep(0.1)
+            self.assertIn("x", (self.directory / "commands").read_text().split())
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

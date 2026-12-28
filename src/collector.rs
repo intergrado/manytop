@@ -3,11 +3,12 @@
 use crate::stdio as io;
 use crate::{delta, host_stats, os, process_stats};
 
-pub const VERSION: &str = "rackfinch 0.6.0";
+pub const VERSION: &str = "manytop 0.7.0";
+// Keep the existing wire identifier so pre-rename consoles can find this collector.
 pub const PROTOCOL: &str = "rackfinch/1";
-pub const USAGE: &str = "usage: rackfinch --collector [--once | --protocol]";
+pub const USAGE: &str = "usage: manytop --collector [--once | --protocol]";
 pub const HELP: &str = "\
-rackfinch --collector  ·  CPU, memory and process counters
+manytop --collector  ·  CPU, memory and process counters
 
 Send one command per line on stdin. Responses go to stdout.
   g   Host counters (one TT1 line)
@@ -19,7 +20,7 @@ Send one command per line on stdin. Responses go to stdout.
   --once       Write a single host record and exit
   --protocol   Print the protocol identifier and exit
 
-Example    printf 'g\\np\\n' | rackfinch --collector";
+Example    printf 'g\\np\\n' | manytop --collector";
 
 pub enum Mode { Stream, Sample, Protocol, Help }
 
@@ -141,7 +142,7 @@ pub fn run(mode: Mode) -> u8 {
     match serve(once) {
         Ok(()) => 0,
         Err(message) => {
-            eprintln!("rackfinch collector: {message}");
+            eprintln!("manytop collector: {message}");
             1
         }
     }

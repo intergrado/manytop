@@ -2,24 +2,24 @@
 # One canonical static ELF, staged once, copied into all installable formats.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-report=$(./rackfinch --version)
-version=${report#rackfinch }
+report=$(./manytop --version)
+version=${report#manytop }
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-headers=$(LC_ALL=C readelf --program-headers --dynamic rackfinch)
+headers=$(LC_ALL=C readelf --program-headers --dynamic manytop)
 if [[ $headers == *INTERP* || $headers == *NEEDED* ]]; then
-    echo "Expected a static Rackfinch executable." >&2
+    echo "Expected a static ManyTop executable." >&2
     exit 1
 fi
 root=build/stage/usr
-tools/install-files "$root/bin" "$root/share/doc/rackfinch" "$root/share/licenses/rackfinch"
-cmp rackfinch "$root/bin/rackfinch"
+tools/install-files "$root/bin" "$root/share/doc/manytop" "$root/share/licenses/manytop"
+cmp manytop "$root/bin/manytop"
 tools/linux-packages build/stage dist "$version"
-archive=rackfinch-$version-linux-x86_64.tar.gz
-tar -xOzf "dist/$archive" "${archive%.tar.gz}/rackfinch" | cmp - rackfinch
+archive=manytop-$version-linux-x86_64.tar.gz
+tar -xOzf "dist/$archive" "${archive%.tar.gz}/manytop" | cmp - manytop
 (
     cd dist
-    sha256sum "$archive" "rackfinch-$version-1.x86_64.rpm" \
-        "rackfinch_${version}-1_amd64.deb" "rackfinch-$version-1-x86_64.pkg.tar.zst" > SHA256SUMS
+    sha256sum "$archive" "manytop-$version-1.x86_64.rpm" \
+        "manytop_${version}-1_amd64.deb" "manytop-$version-1-x86_64.pkg.tar.zst" > SHA256SUMS
     sha256sum --check SHA256SUMS
 )
-sha256sum rackfinch
+sha256sum manytop

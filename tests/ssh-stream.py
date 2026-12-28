@@ -6,7 +6,7 @@ import signal
 import time
 import unittest
 
-from test_rackfinch import Terminal
+from test_manytop import Terminal
 
 
 class Stream(Terminal, unittest.TestCase):
@@ -61,6 +61,6 @@ class Stream(Terminal, unittest.TestCase):
 
 
 if __name__ == "__main__":
-    if not os.getenv("RACKFINCH_TEST_SSH_CONFIG"):
+    if not os.getenv("MANYTOP_TEST_SSH_CONFIG"):
         raise SystemExit("use tests/ssh-loopback.sh python3 tests/ssh-stream.py")
     unittest.main(verbosity=2)

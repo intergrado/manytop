@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 bin=$1 doc=$2 licenses=$3
-install -Dm755 rackfinch "$bin/rackfinch"
+install -Dm755 manytop "$bin/manytop"
 install -Dm644 LICENSE "$licenses/LICENSE"
 install -Dm644 README.md "$doc/README.md"
 for notice in THIRD-PARTY-NOTICES.txt RUST-STDLIB-NOTICES.html; do

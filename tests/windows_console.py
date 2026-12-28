@@ -1,4 +1,4 @@
-"""Drive Rackfinch inside a new, isolated Windows console, including mouse input."""
+"""Drive ManyTop inside a new, isolated Windows console, including mouse input."""
 from ctypes import (Structure, Union, POINTER, WinDLL, WinError, byref, create_unicode_buffer,
                     get_last_error, sizeof, c_void_p)
 from ctypes.wintypes import BOOL, DWORD, HANDLE, LPCWSTR, SHORT, WCHAR, WORD
@@ -72,7 +72,7 @@ def mode(name):
 
 
 def screen():
-    # Reopen the active buffer after Rackfinch switches to the alternate screen.
+    # Reopen the active buffer after ManyTop switches to the alternate screen.
     out = handle("CONOUT$")
     try:
         info = Screen()

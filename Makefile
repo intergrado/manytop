@@ -1,7 +1,7 @@
 PREFIX ?= $(HOME)/.local
 BINDIR ?= $(PREFIX)/bin
-DOCDIR ?= $(PREFIX)/share/doc/rackfinch
-LICENSEDIR ?= $(PREFIX)/share/licenses/rackfinch
+DOCDIR ?= $(PREFIX)/share/doc/manytop
+LICENSEDIR ?= $(PREFIX)/share/licenses/manytop
 NATIVE_DIR ?= build/native
 export SOURCE_DATE_EPOCH ?= $(shell git log -1 --format=%ct 2>/dev/null || echo 1)
 
@@ -18,7 +18,7 @@ proof:
 	@tools/prove-rates
 
 clean:
-	rm -rf build rackfinch
+	rm -rf build manytop
 
 test: all
 	bash tests/host_stats.sh
@@ -37,7 +37,7 @@ test-portable: all
 test-native:
 	cargo test --locked
 	cargo build --locked --release
-	python3 -B tests/native.py target/release/rackfinch
+	python3 -B tests/native.py target/release/manytop
 
 benchmark: all
 	tests/ssh-loopback.sh python3 -B tests/benchmark-ssh.py
@@ -55,7 +55,7 @@ release-all: release
 	@tools/release-all "$(NATIVE_DIR)"
 
 test-packages: release
-	@tests/packages.sh dist "$$(./rackfinch --version | cut -d' ' -f2)"
+	@tests/packages.sh dist "$$(./manytop --version | cut -d' ' -f2)"
 
 install: all notices
 	@tools/install-files "$(DESTDIR)$(BINDIR)" "$(DESTDIR)$(DOCDIR)" "$(DESTDIR)$(LICENSEDIR)"

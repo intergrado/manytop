@@ -1,5 +1,6 @@
 /build/
-/rackfinch
+/manytop
 /dist/
 __pycache__/
 /target/
+/rackfinch

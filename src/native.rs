@@ -3,7 +3,7 @@
 use std::process::ExitCode;
 
 #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
-compile_error!("Rackfinch supports Linux, macOS and Windows");
+compile_error!("ManyTop supports Linux, macOS and Windows");
 
 const PROBE: &str = concat!(
     include_str!("platform.sh"),
@@ -63,7 +63,7 @@ fn main() -> ExitCode {
         .map(|s| s.into_string())
         .collect();
     let Ok(args) = args else {
-        eprintln!("rackfinch: arguments must be UTF-8");
+        eprintln!("manytop: arguments must be UTF-8");
         return ExitCode::from(2);
     };
     let code = app::entry(args);
@@ -77,7 +77,7 @@ mod tests {
     fn version_matches_manifest() {
         assert_eq!(
             crate::collector::VERSION,
-            concat!("rackfinch ", env!("CARGO_PKG_VERSION"))
+            concat!("manytop ", env!("CARGO_PKG_VERSION"))
         );
     }
 

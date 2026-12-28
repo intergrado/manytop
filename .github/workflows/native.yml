@@ -44,11 +44,11 @@ jobs:
       - run: rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --target $env:TARGET
       - run: cargo test --locked --target $env:TARGET
       - run: cargo build --locked --release --target $env:TARGET
-      - run: python -B tests/native.py "target/$env:TARGET/release/rackfinch.exe"
+      - run: python -B tests/native.py "target/$env:TARGET/release/manytop.exe"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-${{ matrix.cpu }}
-          path: target/${{ env.TARGET }}/release/rackfinch.exe
+          path: target/${{ env.TARGET }}/release/manytop.exe
           if-no-files-found: error
           retention-days: 7
 
@@ -67,16 +67,16 @@ jobs:
       - name: Combine both native architectures
         run: |
           cargo build --release --locked --target aarch64-apple-darwin --target x86_64-apple-darwin
-          lipo -create target/{aarch64,x86_64}-apple-darwin/release/rackfinch -output rackfinch
-          lipo rackfinch -verify_arch x86_64 arm64
-          lipo rackfinch -info
-          codesign --force --sign - --timestamp=none rackfinch
-          codesign --verify --all-architectures --strict rackfinch
-      - run: python3 -B tests/native.py ./rackfinch
+          lipo -create target/{aarch64,x86_64}-apple-darwin/release/manytop -output manytop
+          lipo manytop -verify_arch x86_64 arm64
+          lipo manytop -info
+          codesign --force --sign - --timestamp=none manytop
+          codesign --verify --all-architectures --strict manytop
+      - run: python3 -B tests/native.py ./manytop
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: macos-universal
-          path: rackfinch
+          path: manytop
           if-no-files-found: error
           retention-days: 7
 
@@ -95,9 +95,9 @@ jobs:
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
       - run: cargo test --locked
       - run: |
-          chmod +x rackfinch
-          codesign --verify --all-architectures --strict rackfinch
-          python3 -B tests/native.py ./rackfinch
+          chmod +x manytop
+          codesign --verify --all-architectures --strict manytop
+          python3 -B tests/native.py ./manytop
 
   linux-arm:
     if: ${{ !inputs.mac_only }}
@@ -114,10 +114,10 @@ jobs:
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target "$TARGET"
       - run: cargo test --locked --target "$TARGET"
       - run: cargo build --locked --release --target "$TARGET"
-      - run: python3 -B tests/native.py "target/$TARGET/release/rackfinch"
+      - run: python3 -B tests/native.py "target/$TARGET/release/manytop"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux-aarch64
-          path: target/${{ env.TARGET }}/release/rackfinch
+          path: target/${{ env.TARGET }}/release/manytop
           if-no-files-found: error
           retention-days: 7

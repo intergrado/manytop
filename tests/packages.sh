@@ -15,17 +15,17 @@ fail() {
 
 output_dir=$(cd -- "$1" && pwd -P)
 version=$2
-rpm=rackfinch-$version-1.x86_64.rpm
-deb=rackfinch_${version}-1_amd64.deb
-arch=rackfinch-$version-1-x86_64.pkg.tar.zst
-portable=rackfinch-$version-linux-x86_64.tar.gz
+rpm=manytop-$version-1.x86_64.rpm
+deb=manytop_${version}-1_amd64.deb
+arch=manytop-$version-1-x86_64.pkg.tar.zst
+portable=manytop-$version-linux-x86_64.tar.gz
 
-for path in ./rackfinch ./LICENSE "$output_dir/$rpm" "$output_dir/$deb" "$output_dir/$arch" "$output_dir/$portable"; do
+for path in ./manytop ./LICENSE "$output_dir/$rpm" "$output_dir/$deb" "$output_dir/$arch" "$output_dir/$portable"; do
     [ -f "$path" ] || fail "Missing file: $path"
 done
 
 [ "$(podman info --format '{{.Host.Security.Rootless}}')" = true ] || fail 'Rootless Podman is required.'
-binary_hash=$(sha256sum < ./rackfinch)
+binary_hash=$(sha256sum < ./manytop)
 license_hash=$(sha256sum < ./LICENSE)
 
 container_id=
@@ -45,8 +45,8 @@ archive=$2
 version=$3
 binary_hash=$4
 license_hash=$5
-binary=/usr/bin/rackfinch
-license=/usr/share/licenses/rackfinch/LICENSE
+binary=/usr/bin/manytop
+license=/usr/share/licenses/manytop/LICENSE
 
 fail() {
     printf '%s\n' "$*" >&2
@@ -56,22 +56,22 @@ fail() {
 case "$manager" in
     dnf)
         dnf -y --disable-repo='*' --setopt=install_weak_deps=False install "$archive"
-        installed=$(rpm -q --qf '%{VERSION}-%{RELEASE}' rackfinch)
+        installed=$(rpm -q --qf '%{VERSION}-%{RELEASE}' manytop)
         ;;
     apt)
         apt-get -y --no-install-recommends install "$archive"
-        installed=$(dpkg-query -W -f='${Version}' rackfinch)
+        installed=$(dpkg-query -W -f='${Version}' manytop)
         ;;
     pacman)
         pacman --noconfirm -U "$archive"
-        installed=$(pacman -Q rackfinch)
-        installed=${installed#rackfinch }
+        installed=$(pacman -Q manytop)
+        installed=${installed#manytop }
         ;;
     tar)
         cd /tmp
         tar -xzf "$archive"
-        dir=/tmp/rackfinch-$version-linux-x86_64
-        binary=$dir/rackfinch
+        dir=/tmp/manytop-$version-linux-x86_64
+        binary=$dir/manytop
         license=$dir/LICENSE
         test -s "$dir/THIRD-PARTY-NOTICES.txt"
         test -s "$dir/RUST-STDLIB-NOTICES.html"
@@ -79,13 +79,13 @@ case "$manager" in
 esac
 if [ "$manager" != tar ]; then
     [ "$installed" = "$version-1" ] || fail "Unexpected installed package version: $installed"
-    test -s /usr/share/licenses/rackfinch/THIRD-PARTY-NOTICES.txt
-    test -s /usr/share/licenses/rackfinch/RUST-STDLIB-NOTICES.html
+    test -s /usr/share/licenses/manytop/THIRD-PARTY-NOTICES.txt
+    test -s /usr/share/licenses/manytop/RUST-STDLIB-NOTICES.html
 fi
 
 printf '%s  %s\n' "$binary_hash" "$binary" "$license_hash" "$license" | sha256sum -c
 reported=$("$binary" --version)
-[ "$reported" = "rackfinch $version" ] || fail "Unexpected executable version: $reported"
+[ "$reported" = "manytop $version" ] || fail "Unexpected executable version: $reported"
 protocol=$("$binary" --collector --protocol)
 [ "$protocol" = rackfinch/1 ] || fail "Unexpected collector protocol: $protocol"
 sample=$("$binary" --collector --once)
@@ -102,9 +102,9 @@ case "$report" in
 esac
 
 case "$manager" in
-    dnf) dnf -y --disable-repo='*' remove rackfinch ;;
-    apt) apt-get -y purge rackfinch ;;
-    pacman) pacman --noconfirm -R rackfinch ;;
+    dnf) dnf -y --disable-repo='*' remove manytop ;;
+    apt) apt-get -y purge manytop ;;
+    pacman) pacman --noconfirm -R manytop ;;
     tar) exit 0 ;;
 esac
 [ ! -e "$binary" ] && [ ! -e "$license" ] || fail 'Package removal left the executable or license behind.'

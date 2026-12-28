@@ -1,12 +1,15 @@
-Package: rackfinch
+Package: manytop
 Version: @VERSION@-1
 Architecture: @ARCH@
-Maintainer: Rackfinch contributors <71072762+intergrado-cg@users.noreply.github.com>
+Maintainer: ManyTop contributors <71072762+intergrado-cg@users.noreply.github.com>
 Section: utils
 Priority: optional
+Provides: rackfinch
+Conflicts: rackfinch
+Replaces: rackfinch
 Recommends: openssh-client
-Homepage: https://github.com/intergrado/rackfinch
+Homepage: https://github.com/intergrado/manytop
 Description: terminal monitor for local and remote machines
  Watch CPU and memory use on Linux, macOS and Windows hosts in one terminal.
- Rackfinch samples local machines directly and connects to remote machines
+ ManyTop samples local machines directly and connects to remote machines
  with SSH.

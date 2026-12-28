@@ -1,14 +1,17 @@
-pkgname=rackfinch
-pkgver=$RACKFINCH_VERSION
+pkgname=manytop
+pkgver=$MANYTOP_VERSION
 pkgrel=1
 pkgdesc='Terminal monitor for local and remote machines'
 arch=('x86_64' 'aarch64' 'i686' 'armv7h')
-url='https://github.com/intergrado/rackfinch'
+url='https://github.com/intergrado/manytop'
 license=('MIT')
+provides=('rackfinch')
+conflicts=('rackfinch')
+replaces=('rackfinch')
 optdepends=('openssh: Monitor remote machines over SSH')
 # Stripping the joined runtime image would break the executable.
 options=('!strip' '!debug')
 
 package() {
-    cp -a -- "$RACKFINCH_PAYLOAD/." "$pkgdir/"
+    cp -a -- "$MANYTOP_PAYLOAD/." "$pkgdir/"
 }

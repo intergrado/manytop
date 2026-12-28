@@ -34,7 +34,7 @@ fi
 mkdir -p "$base/proof/src" "$base/proof/proofs"
 cd "$base/proof"
 printf '%s\n' 'bazel_dep(name="rattle")' > MODULE.bazel
-printf '%s\n' 'load("@rattle//bazel:rules.bzl","rattle_library")' 'rattle_library(name="rackfinch_rates")' > BUILD.bazel
+printf '%s\n' 'load("@rattle//bazel:rules.bzl","rattle_library")' 'rattle_library(name="manytop_rates")' > BUILD.bazel
 cat > proofs/Lib.antt <<'EOF'
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
@@ -42,8 +42,8 @@ pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
 EOF
 /bin/cp -f "$project/src/rates.rt" src/lib.rt
 "$base/bazel" --batch --output_user_root="$base/bzl" build --jobs=2 \
-    --override_module="rattle=$base/upstream/rattle" //:rackfinch_rates
+    --override_module="rattle=$base/upstream/rattle" //:manytop_rates
 cmp "$project/src/rates.rt" src/lib.rt
-test -s bazel-bin/rackfinch_rates.theorem
-test -s bazel-bin/rackfinch_rates.typing
+test -s bazel-bin/manytop_rates.theorem
+test -s bazel-bin/manytop_rates.typing
 echo 'Rattle checked the CPU and memory arithmetic and process delta bounds in src/rates.rt.'

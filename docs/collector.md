@@ -1,6 +1,6 @@
-# Rackfinch collector protocol 1
+# ManyTop collector protocol 1
 
-Run `rackfinch --collector` on the monitored host. Keep its stdin open for the duration of a session. The collector reads only on request, writes complete records to stdout and sends diagnostics to stderr. There is no background polling, configuration file, listening socket or need for elevated privileges.
+Run `manytop --collector` on the monitored host. Keep its stdin open for the duration of a session. The collector reads only on request, writes complete records to stdout and sends diagnostics to stderr. There is no background polling, configuration file, listening socket or need for elevated privileges.
 
 ## Requests
 
@@ -14,7 +14,7 @@ Commands are single ASCII characters terminated by LF or CRLF. They are processe
 | `x` | Release the process baseline. No output. |
 | `q` | Exit. Closing stdin also ends the session. |
 
-A plain session starts silently when piped. `rackfinch --collector --protocol` prints `rackfinch/1` and exits. `rackfinch --collector --once` is equivalent to sending one `g` and ending the session.
+A plain session starts silently when piped. `manytop --collector --protocol` prints `rackfinch/1` and exits. ManyTop keeps that identifier for compatibility with Rackfinch collectors and consoles. `manytop --collector --once` is equivalent to sending one `g` and ending the session.
 
 ## Host records
 
@@ -53,7 +53,7 @@ For example, after a three-row snapshot, `TPK 1 2` reuses its second and third r
 
 ## Console negotiation
 
-The first remote command is `rackfinch --collector`. It works with POSIX shells, Windows Command Prompt and PowerShell. The dashboard sends `g` and accepts a valid `TT1` record as the first host sample. Native sessions need no launcher prefix. The parser accepts both LF and CRLF endings.
+The first remote command is `manytop --collector`. It works with POSIX shells, Windows Command Prompt and PowerShell. The dashboard sends `g` and accepts a valid `TT1` record as the first host sample. Native sessions need no launcher prefix. The parser accepts both LF and CRLF endings.
 
 If that command is missing or incompatible, the console can reconnect using a fixed POSIX launcher. The launcher checks candidates on `PATH` and in `$HOME/.local/bin`, plus `/opt/homebrew/bin` and `/usr/local/bin` on macOS. It runs `--collector --protocol` with stdin disconnected to preserve the first request. The launcher announces `RF1 native` or `RF1 shell` and stays on that connection. The Linux shell probe supports `g` and `p` and stops at EOF. Use `--backend native` to require the native protocol and `--backend shell` to force the Linux probe.
 

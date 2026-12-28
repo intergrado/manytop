@@ -1,4 +1,4 @@
-//! Rackfinch. The collector, SSH sessions and the TUI share no files.
+//! ManyTop. The collector, SSH sessions and the TUI share no files.
 const PROBE: &str = env!("PROBE");
 mod app;
 mod canvas;
@@ -27,7 +27,7 @@ fn main() -> u8 {
     match std::env::try_args() {
         Ok(args) => app::entry(args.skip(1).collect()),
         Err(_) => {
-            eprintln!("rackfinch: arguments must be UTF-8");
+            eprintln!("manytop: arguments must be UTF-8");
             2
         }
     }

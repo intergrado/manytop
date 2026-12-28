@@ -15,7 +15,7 @@ fi
 /bin/cp -f "$rust_notice" build/RUST-STDLIB-NOTICES.html
 out=$PWD/build/THIRD-PARTY-NOTICES.txt
 (
-    printf 'Rackfinch includes musl libc 1.2.6 (https://musl.libc.org/).\n'
+    printf 'ManyTop includes musl libc 1.2.6 (https://musl.libc.org/).\n'
     cat "$musl/COPYRIGHT"
     printf '\nThe baseline build includes the Rust standard library (%s).\n' "$("$rustc" --version)"
     printf 'Copyright The Rust Project Developers. Apache-2.0 OR MIT.\n'
@@ -27,7 +27,7 @@ out=$PWD/build/THIRD-PARTY-NOTICES.txt
         fi
     done
     cd "$root"
-    printf 'Rackfinch includes the Rattle standard library and runtime.\n'
+    printf 'ManyTop includes the Rattle standard library and runtime.\n'
     printf 'Rattle\nCopyright 2026 Anthropic PBC\n\n'
     printf 'This product includes software developed at Anthropic PBC.\n'
     printf 'https://github.com/anthropics/rattle/tree/%s/rattle\n' "$revision"

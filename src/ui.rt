@@ -57,8 +57,8 @@ fn header(c: &mut Canvas, panels: &[Panel], options: &Options, view: &View, now:
     let start = if c.w >= 32 { 5 } else { 1 };
     let compact_freeze = view.frozen && c.w < 38;
     if compact_freeze { c.text(start, 0, "FROZEN", WARN | BOLD); }
-    else if c.w < 23 { c.text(start, 0, "RF", TEXT | BOLD); }
-    else { c.text(start, 0, "RACKFINCH", TEXT | BOLD); }
+    else if c.w < 23 { c.text(start, 0, "MT", TEXT | BOLD); }
+    else { c.text(start, 0, "MANYTOP", TEXT | BOLD); }
     let (online, cpu, mem) = totals(panels, now, options);
     let mut right = c.w - 1;
     if c.w >= 60 {
@@ -156,7 +156,7 @@ fn help(c: &mut Canvas) {
     let x = (c.w - w) / 2;
     let y = (c.h - h) / 2;
     c.frame(Rect { x, y, w, h }, ACTIVE, SKY);
-    c.text(x + 2, y, " Rackfinch keys ", TEXT | BOLD);
+    c.text(x + 2, y, " ManyTop keys ", TEXT | BOLD);
     if w >= 24 {
         c.text(x + w - 5, y, "[x]", SKY | BOLD);
         c.bind(x + w - 5, y, 3, b'?');

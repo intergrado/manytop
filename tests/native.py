@@ -124,7 +124,7 @@ sys.stdin.readline()
 
 
 def check_unix_terminal(command):
-    from test_rackfinch import Interactive
+    from test_manytop import Interactive
     suite = unittest.TestSuite()
     for test in ("test_mouse_select_and_open_details", "test_mouse_refresh_buttons_and_interval_limits",
                  "test_mouse_right_click_goes_back", "test_mouse_wide_header_and_modal",
@@ -136,11 +136,11 @@ def check_unix_terminal(command):
 
 
 def check_ssh(command):
-    with tempfile.TemporaryDirectory(prefix="rackfinch test ") as work:
+    with tempfile.TemporaryDirectory(prefix="manytop test ") as work:
         root = Path(work)
         fixture = root / ("ssh.exe" if os.name == "nt" else "ssh")
         marker = root / "marker"
-        binary = root / ("rackfinch.exe" if os.name == "nt" else "rackfinch")
+        binary = root / ("manytop.exe" if os.name == "nt" else "manytop")
         shutil.copy2(command[-1], binary)
         subprocess.run(["rustc", "--edition=2024", Path(__file__).parent / "fixtures" / "ssh.rs",
                         "-o", fixture], check=True, timeout=90)
@@ -153,7 +153,7 @@ def check_ssh(command):
         if client := shutil.which("ssh"):
             env["RF_SSH_CLIENT"] = client
         result = subprocess.run([*command[:-1], binary, "--once", "--backend", "native",
-                                 "rackfinch-fixture.invalid"], cwd=work, env=env,
+                                 "manytop-fixture.invalid"], cwd=work, env=env,
                                 capture_output=True, timeout=25)
         check(result.returncode == 0 and b", native)" in result.stdout and marker.exists(),
               f"SSH fixture failed: {result.stdout[:300]!r} {result.stderr[:300]!r}")
@@ -164,13 +164,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("executable", type=Path)
     parser.add_argument("--runner", help="Linux user-mode CPU emulator")
-    parser.add_argument("--version", default="0.6.0")
+    parser.add_argument("--version", default="0.7.0")
     args = parser.parse_args()
     command = [str(args.executable.resolve())]
     if args.runner:
         command.insert(0, args.runner)
     print(platform.system(), platform.machine(), args.runner or "native execution", flush=True)
-    check(invoke(command, "--version") == [f"rackfinch {args.version}"], "unexpected version")
+    check(invoke(command, "--version") == [f"manytop {args.version}"], "unexpected version")
     check(invoke(command, "--collector", "--protocol") == ["rackfinch/1"], "collector protocol")
     host(invoke(command, "--collector", "--once")[0])
     invoke(command, "--collector", data=b"bad\n", status=1)

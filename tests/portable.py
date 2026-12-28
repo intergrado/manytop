@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 import unittest
 
-from test_rackfinch import Interactive
+from test_manytop import Interactive
 
 
 def require(condition, message):
@@ -84,7 +84,7 @@ def check_binary(qemu, binary, directory):
         return result.stdout.splitlines(), result.stderr
 
     version, _ = run("--version")
-    require(len(version) == 1 and re.fullmatch(rb"rackfinch [0-9][^\s]*", version[0]),
+    require(len(version) == 1 and re.fullmatch(rb"manytop [0-9][^\s]*", version[0]),
             f"Invalid version: {version!r}")
     demo, _ = run("--console", "--demo", "4", "--once")
     require(len(demo) == 5 and demo[0] == b"DEMO" and
@@ -139,7 +139,7 @@ def check_binary(qemu, binary, directory):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", nargs="?", type=Path,
-                        default=Path(__file__).resolve().parents[1] / "rackfinch")
+                        default=Path(__file__).resolve().parents[1] / "manytop")
     args = parser.parse_args()
     qemu = shutil.which("qemu-x86_64")
     if not qemu:

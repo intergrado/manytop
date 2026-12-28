@@ -6,7 +6,7 @@ import subprocess
 import time
 import unittest
 
-from test_rackfinch import APP, MockSSH, Terminal
+from test_manytop import APP, MockSSH, Terminal
 
 # The fake ssh in MockSSH runs the exact embedded remote command for
 # 'local-script'. Only this fake remote's home and PATH are used here.
@@ -14,9 +14,9 @@ class Collector(Terminal, MockSSH):
     def setUp(self):
         super().setUp()
         self.env.update(HOME=str(self.directory), PATH=f"{self.directory}:/usr/bin:/bin")
-        self.installed = self.directory / ".local/bin/rackfinch"
+        self.installed = self.directory / ".local/bin/manytop"
         self.installed.parent.mkdir(parents=True)
-        self.program = self.directory / "rackfinch"
+        self.program = self.directory / "manytop"
 
     def run_app(self, *args, data=b"", status=0, **env):
         result = subprocess.run([APP, *args], input=data, capture_output=True,
@@ -108,11 +108,11 @@ class Collector(Terminal, MockSSH):
         self.program.symlink_to(APP)
         self.assertIn(b", native)", self.run_app("--once", "local-script"))
         args = (self.directory / "args").read_text().splitlines()
-        self.assertEqual(args[args.index("--") + 1:], ["local-script", "rackfinch --collector"])
+        self.assertEqual(args[args.index("--") + 1:], ["local-script", "manytop --collector"])
 
     def test_windows_missing_collector_has_an_actionable_message(self):
         output = self.run_app("--once", "win-missing", status=1)
-        self.assertIn(b"rackfinch.exe", output)
+        self.assertIn(b"manytop.exe", output)
         self.assertEqual((self.directory / "hosts").read_text().splitlines(), ["win-missing"])
 
     def test_crlf_host_and_process_responses(self):
@@ -131,11 +131,11 @@ done
             self.assertIn("native-task", self.frame(master))
 
     def test_wrong_version_falls_back_without_consuming_first_poll(self):
-        self.program.write_text("#!/bin/sh\nread -r ignored\necho 'rackfinch/999'\n")
+        self.program.write_text("#!/bin/sh\nread -r ignored\necho 'manytop/999'\n")
         self.program.chmod(0o700)
         self.assertIn(b", shell)", self.run_app("--once", "local-script"))
         text = self.run_app("--once", "--backend", "native", "local-script", status=1)
-        self.assertIn(b"native Rackfinch collector unavailable", text)
+        self.assertIn(b"native ManyTop collector unavailable", text)
 
     def test_failed_compatibility_probe_falls_back(self):
         self.program.write_text("#!/bin/sh\necho rackfinch/1\nexit 1\n")

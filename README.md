@@ -1,50 +1,52 @@
-# Rackfinch
+# ManyTop
 
-Watch **Linux, Windows and macOS** machines in one terminal. Four machines get a 2×2 grid with CPU and memory history. Double-click a tile or press **Enter** to inspect individual CPUs and processes ranked by their current CPU usage.
+ManyTop is a terminal system monitor for multiple machines. Watch **Linux, Windows and macOS** hosts over SSH in one grid. Four machines get a 2×2 grid with CPU and memory history. Double-click a tile or press **Enter** to inspect individual CPUs and processes ranked by their current CPU usage.
 
-![Rackfinch dashboard showing four simulated machines](docs/preview.png)
+![ManyTop dashboard showing four simulated machines](docs/preview.png)
 
-**One executable per platform runs both the dashboard and the native collector.** Mix operating systems and CPU types in the same grid. Rackfinch reads local counters directly and keeps one SSH connection open per remote host. There is no background service or extra listening port.
+**One executable per platform runs both the dashboard and the native collector.** Mix operating systems and CPU types in the same grid. ManyTop reads local counters directly and keeps one SSH connection open per remote host. There is no background service or extra listening port.
 
 ```sh
-rackfinch --demo             # Try the controls without connecting anywhere
-rackfinch                    # Watch this computer
-rackfinch atlas birch cinder delta
-rackfinch --local -i 3 ops@buildbox
+manytop --demo             # Try the controls without connecting anywhere
+manytop                    # Watch this computer
+manytop atlas birch cinder delta
+manytop --local -i 3 ops@buildbox
 ```
 
-## Install Rackfinch 0.6.0
+## Install ManyTop 0.7.0
 
-Choose the build for the machine where you will run it. [All downloads](https://github.com/intergrado/rackfinch/releases/tag/v0.6.0) include Rackfinch, the MIT license and third-party notices. The packages are unsigned. The Mac executable has a local ad hoc signature and is not notarized. [SHA256SUMS](https://github.com/intergrado/rackfinch/releases/download/v0.6.0/SHA256SUMS) lists the checksums of the downloads.
+ManyTop was previously called Rackfinch. Install the new package and launch it with `manytop`. If you installed the old executable manually, update your scripts to use `manytop` before removing it.
+
+Choose the build for the machine where you will run it. [All downloads](https://github.com/intergrado/manytop/releases/tag/v0.7.0) include ManyTop, the MIT license and third-party notices. The packages are unsigned. The Mac executable has a local ad hoc signature and is not notarized. [SHA256SUMS](https://github.com/intergrado/manytop/releases/download/v0.7.0/SHA256SUMS) lists the checksums of the downloads.
 
 ### Windows
 
 | Processor | Download |
 | --- | --- |
-| 64-bit Intel or AMD | [Windows x64 ZIP](https://github.com/intergrado/rackfinch/releases/download/v0.6.0/rackfinch-0.6.0-windows-x86_64.zip) |
-| Windows on ARM | [Windows ARM64 ZIP](https://github.com/intergrado/rackfinch/releases/download/v0.6.0/rackfinch-0.6.0-windows-aarch64.zip) |
-| 32-bit x86 | [Windows x86 ZIP](https://github.com/intergrado/rackfinch/releases/download/v0.6.0/rackfinch-0.6.0-windows-i686.zip) |
+| 64-bit Intel or AMD | [Windows x64 ZIP](https://github.com/intergrado/manytop/releases/download/v0.7.0/manytop-0.7.0-windows-x86_64.zip) |
+| Windows on ARM | [Windows ARM64 ZIP](https://github.com/intergrado/manytop/releases/download/v0.7.0/manytop-0.7.0-windows-aarch64.zip) |
+| 32-bit x86 | [Windows x86 ZIP](https://github.com/intergrado/manytop/releases/download/v0.7.0/manytop-0.7.0-windows-i686.zip) |
 
-Check a download in PowerShell with `Get-FileHash .\rackfinch-0.6.0-windows-x86_64.zip -Algorithm SHA256`, substituting your ZIP name. Compare the hash with the matching line in `SHA256SUMS`.
+Check a download in PowerShell with `Get-FileHash .\manytop-0.7.0-windows-x86_64.zip -Algorithm SHA256`, substituting your ZIP name. Compare the hash with the matching line in `SHA256SUMS`.
 
-Extract the ZIP, open **Windows Terminal** in the folder containing `rackfinch.exe` and run the following PowerShell command.
+Extract the ZIP, open **Windows Terminal** in the folder containing `manytop.exe` and run the following PowerShell command.
 
 ```powershell
-.\rackfinch.exe --demo
+.\manytop.exe --demo
 ```
 
-Add that folder to your user `Path` and open a fresh terminal to use `rackfinch` from any directory. The same executable supports `--console` and `--collector`.
+Add that folder to your user `Path` and open a fresh terminal to use `manytop` from any directory. The same executable supports `--console` and `--collector`.
 
 ### macOS
 
-[**Download the universal Mac archive**](https://github.com/intergrado/rackfinch/releases/download/v0.6.0/rackfinch-0.6.0-macos-universal.tar.gz) for Apple Silicon and Intel Macs. Both architectures are in the same executable. From your download directory, run the following commands.
+[**Download the universal Mac archive**](https://github.com/intergrado/manytop/releases/download/v0.7.0/manytop-0.7.0-macos-universal.tar.gz) for Apple Silicon and Intel Macs. Both architectures are in the same executable. From your download directory, run the following commands.
 
 ```sh
-shasum -a 256 rackfinch-0.6.0-macos-universal.tar.gz
-tar -xzf rackfinch-0.6.0-macos-universal.tar.gz
+shasum -a 256 manytop-0.7.0-macos-universal.tar.gz
+tar -xzf manytop-0.7.0-macos-universal.tar.gz
 mkdir -p "$HOME/.local/bin"
-install -m 755 rackfinch-0.6.0-macos-universal/rackfinch "$HOME/.local/bin/rackfinch"
-"$HOME/.local/bin/rackfinch" --demo
+install -m 755 manytop-0.7.0-macos-universal/manytop "$HOME/.local/bin/manytop"
+"$HOME/.local/bin/manytop" --demo
 ```
 
 Check the first command's output against `SHA256SUMS` before installing. If macOS asks you to review the downloaded program, see [Apple's instructions for opening apps](https://support.apple.com/en-us/102445).
@@ -55,38 +57,38 @@ Run `uname -m` to check your CPU. All Linux downloads are statically linked. Eve
 
 | CPU | Debian / Ubuntu | Fedora / DNF | Arch family | Portable |
 | --- | --- | --- | --- | --- |
-| x86-64 | [DEB](https://github.com/intergrado/rackfinch/releases/download/v0.6.0/rackfinch_0.6.0-1_amd64.deb) | [RPM](https://github.com/intergrado/rackfinch/releases/download/v0.6.0/rackfinch-0.6.0-1.x86_64.rpm) | [Arch](https://github.com/intergrado/rackfinch/releases/download/v0.6.0/rackfinch-0.6.0-1-x86_64.pkg.tar.zst) | [tar.gz](https://github.com/intergrado/rackfinch/releases/download/v0.6.0/rackfinch-0.6.0-linux-x86_64.tar.gz) |
-| ARM64 | [DEB](https://github.com/intergrado/rackfinch/releases/download/v0.6.0/rackfinch_0.6.0-1_arm64.deb) | [RPM](https://github.com/intergrado/rackfinch/releases/download/v0.6.0/rackfinch-0.6.0-1.aarch64.rpm) | [Arch](https://github.com/intergrado/rackfinch/releases/download/v0.6.0/rackfinch-0.6.0-1-aarch64.pkg.tar.zst) | [tar.gz](https://github.com/intergrado/rackfinch/releases/download/v0.6.0/rackfinch-0.6.0-linux-aarch64.tar.gz) |
-| 32-bit x86 (i686) | [DEB](https://github.com/intergrado/rackfinch/releases/download/v0.6.0/rackfinch_0.6.0-1_i386.deb) | [RPM](https://github.com/intergrado/rackfinch/releases/download/v0.6.0/rackfinch-0.6.0-1.i686.rpm) | [Arch](https://github.com/intergrado/rackfinch/releases/download/v0.6.0/rackfinch-0.6.0-1-i686.pkg.tar.zst) | [tar.gz](https://github.com/intergrado/rackfinch/releases/download/v0.6.0/rackfinch-0.6.0-linux-i686.tar.gz) |
-| ARMv7 hard-float | [DEB](https://github.com/intergrado/rackfinch/releases/download/v0.6.0/rackfinch_0.6.0-1_armhf.deb) | [RPM](https://github.com/intergrado/rackfinch/releases/download/v0.6.0/rackfinch-0.6.0-1.armv7hl.rpm) | [Arch](https://github.com/intergrado/rackfinch/releases/download/v0.6.0/rackfinch-0.6.0-1-armv7h.pkg.tar.zst) | [tar.gz](https://github.com/intergrado/rackfinch/releases/download/v0.6.0/rackfinch-0.6.0-linux-armv7hf.tar.gz) |
+| x86-64 | [DEB](https://github.com/intergrado/manytop/releases/download/v0.7.0/manytop_0.7.0-1_amd64.deb) | [RPM](https://github.com/intergrado/manytop/releases/download/v0.7.0/manytop-0.7.0-1.x86_64.rpm) | [Arch](https://github.com/intergrado/manytop/releases/download/v0.7.0/manytop-0.7.0-1-x86_64.pkg.tar.zst) | [tar.gz](https://github.com/intergrado/manytop/releases/download/v0.7.0/manytop-0.7.0-linux-x86_64.tar.gz) |
+| ARM64 | [DEB](https://github.com/intergrado/manytop/releases/download/v0.7.0/manytop_0.7.0-1_arm64.deb) | [RPM](https://github.com/intergrado/manytop/releases/download/v0.7.0/manytop-0.7.0-1.aarch64.rpm) | [Arch](https://github.com/intergrado/manytop/releases/download/v0.7.0/manytop-0.7.0-1-aarch64.pkg.tar.zst) | [tar.gz](https://github.com/intergrado/manytop/releases/download/v0.7.0/manytop-0.7.0-linux-aarch64.tar.gz) |
+| 32-bit x86 (i686) | [DEB](https://github.com/intergrado/manytop/releases/download/v0.7.0/manytop_0.7.0-1_i386.deb) | [RPM](https://github.com/intergrado/manytop/releases/download/v0.7.0/manytop-0.7.0-1.i686.rpm) | [Arch](https://github.com/intergrado/manytop/releases/download/v0.7.0/manytop-0.7.0-1-i686.pkg.tar.zst) | [tar.gz](https://github.com/intergrado/manytop/releases/download/v0.7.0/manytop-0.7.0-linux-i686.tar.gz) |
+| ARMv7 hard-float | [DEB](https://github.com/intergrado/manytop/releases/download/v0.7.0/manytop_0.7.0-1_armhf.deb) | [RPM](https://github.com/intergrado/manytop/releases/download/v0.7.0/manytop-0.7.0-1.armv7hl.rpm) | [Arch](https://github.com/intergrado/manytop/releases/download/v0.7.0/manytop-0.7.0-1-armv7h.pkg.tar.zst) | [tar.gz](https://github.com/intergrado/manytop/releases/download/v0.7.0/manytop-0.7.0-linux-armv7hf.tar.gz) |
 
-Download one file and [SHA256SUMS](https://github.com/intergrado/rackfinch/releases/download/v0.6.0/SHA256SUMS) into the same directory. Run `sha256sum --check --ignore-missing SHA256SUMS` and look for `OK` beside the chosen file. Use the command for your package manager, substituting the file you downloaded for the x86-64 example.
+Download one file and [SHA256SUMS](https://github.com/intergrado/manytop/releases/download/v0.7.0/SHA256SUMS) into the same directory. Run `sha256sum --check --ignore-missing SHA256SUMS` and look for `OK` beside the chosen file. Use the command for your package manager, substituting the file you downloaded for the x86-64 example.
 
 ```sh
-sudo apt install ./rackfinch_0.6.0-1_amd64.deb
-sudo dnf install ./rackfinch-0.6.0-1.x86_64.rpm
-sudo pacman -U ./rackfinch-0.6.0-1-x86_64.pkg.tar.zst
+sudo apt install ./manytop_0.7.0-1_amd64.deb
+sudo dnf install ./manytop-0.7.0-1.x86_64.rpm
+sudo pacman -U ./manytop-0.7.0-1-x86_64.pkg.tar.zst
 ```
 
 For a portable installation without root, use the tar archive for your CPU.
 
 ```sh
-tar -xzf rackfinch-0.6.0-linux-x86_64.tar.gz
-install -Dm755 rackfinch-0.6.0-linux-x86_64/rackfinch "$HOME/.local/bin/rackfinch"
+tar -xzf manytop-0.7.0-linux-x86_64.tar.gz
+install -Dm755 manytop-0.7.0-linux-x86_64/manytop "$HOME/.local/bin/manytop"
 ```
 
-On Linux or macOS, add `~/.local/bin` to `PATH` or run `~/.local/bin/rackfinch` directly.
+On Linux or macOS, add `~/.local/bin` to `PATH` or run `~/.local/bin/manytop` directly.
 
 ## Connect to remote machines
 
 1. Install the OpenSSH client on the dashboard machine and enable SSH access on each remote host. On Windows, use the [OpenSSH Client and Server optional features](https://learn.microsoft.com/en-us/windows-server/administration/openssh/openssh-install-firstuse) as needed. On macOS, turn on [Remote Login](https://support.apple.com/guide/mac-help/allow-a-remote-computer-to-access-your-mac-mchlp1066/mac) for the accounts you want to monitor.
-2. Install the build that matches each remote machine. Make sure the SSH session can find `rackfinch` on its `PATH`. Linux hosts can also use an embedded shell probe with no installation.
+2. Install the build that matches each remote machine. Make sure the SSH session can find `manytop` on its `PATH`. Linux hosts can also use an embedded shell probe with no installation.
 3. Connect with `ssh atlas` and verify the host key. Configure a key or agent so `ssh -o BatchMode=yes atlas true` works without prompting on Unix. On Windows, test with `ssh -o BatchMode=yes atlas hostname`. Use SSH aliases for custom usernames, ports, identity files and jump hosts.
-4. Check the native collector with `ssh atlas rackfinch --collector --protocol`. It should print `rackfinch/1`. Then run `rackfinch --once atlas` to see calculated percentages and the chosen collector.
+4. Check the native collector with `ssh atlas manytop --collector --protocol`. It should print `rackfinch/1`. Then run `manytop --once atlas` to see calculated percentages and the chosen collector.
 
-For example, if `atlas` is Linux, `birch` is a Mac and `cinder` runs Windows, start a four-host grid with `rackfinch --local atlas birch cinder`. Use a UTF-8 terminal with at least 80 columns and 24 lines. Try `--ascii` for fonts without Braille characters, `--no-color` to disable color or `--color` to override `NO_COLOR`.
+For example, if `atlas` is Linux, `birch` is a Mac and `cinder` runs Windows, start a four-host grid with `manytop --local atlas birch cinder`. Use a UTF-8 terminal with at least 80 columns and 24 lines. Try `--ascii` for fonts without Braille characters, `--no-color` to disable color or `--color` to override `NO_COLOR`.
 
-**Local names skip SSH.** Rackfinch recognizes the hostname, its short form and loopback names (`localhost`, `127.0.0.1`, `::1` and `[::1]`), ignoring case and a trailing dot. A matching `user@host` keeps its label and samples as the current local user. Other aliases go through SSH. No DNS lookup is used to decide.
+**Local names skip SSH.** ManyTop recognizes the hostname, its short form and loopback names (`localhost`, `127.0.0.1`, `::1` and `[::1]`), ignoring case and a trailing dot. A matching `user@host` keeps its label and samples as the current local user. Other aliases go through SSH. No DNS lookup is used to decide.
 
 ### Collector selection
 
@@ -94,11 +96,11 @@ The dashboard starts remote collectors on demand and never installs software for
 
 | Option | Behavior |
 | --- | --- |
-| `--backend auto` | Default. Use native collection locally. Over SSH, run `rackfinch --collector`. If the command is missing, try Unix install locations and finally the Linux shell probe. |
+| `--backend auto` | Default. Use native collection locally. Over SSH, run `manytop --collector`. If the command is missing, try Unix install locations and finally the Linux shell probe. |
 | `--backend native` | Require native collection. A missing collector produces an error in the affected tile. |
 | `--backend shell` | Force the Linux probe. It needs `sh` and `awk`, plus `getconf` for process details. |
 
-The Unix fallback checks `~/.local/bin/rackfinch` and, on Macs, the usual Homebrew locations. For Windows, verify that `ssh atlas rackfinch --version` works from a fresh SSH session. Each collector reads counters with the login user's permissions. SSH uses strict host key checking and disables prompts, forwarding and connection sharing. Disconnected hosts retry independently, starting at two seconds and backing off to thirty.
+The Unix fallback checks `~/.local/bin/manytop` and, on Macs, the usual Homebrew locations. For Windows, verify that `ssh atlas manytop --version` works from a fresh SSH session. Each collector reads counters with the login user's permissions. SSH uses strict host key checking and disables prompts, forwarding and connection sharing. Disconnected hosts retry independently, starting at two seconds and backing off to thirty.
 
 ## Controls
 
@@ -118,7 +120,7 @@ The refresh interval defaults to **1 second**. Start at a different interval wit
 
 ## Reading the dashboard
 
-![Rackfinch detail view with simulated processes sorted by interval CPU usage](docs/details.png)
+![ManyTop detail view with simulated processes sorted by interval CPU usage](docs/details.png)
 
 - **CPU** shows the share of busy time across logical CPUs between two readings. Idle time counts as inactive, as does Linux I/O wait. Individual CPU bars cover up to 128 CPUs. When space is tight, each group shows its busiest CPU.
 - **MEM** shows used physical memory out of total RAM. Linux uses `MemTotal − MemAvailable` when available. Windows reports total minus available physical RAM. macOS estimates use from nonpurgeable application, wired and compressed memory. These host counters can differ from container limits.
@@ -141,32 +143,32 @@ delta
 ```
 
 ```sh
-rackfinch -f servers.txt -i 2
-rackfinch --once -f servers.txt           # One line per machine with percentages
-rackfinch --snapshot -f servers.txt       # Print the grid once
-rackfinch --collector --once              # Raw cumulative host counters
-printf 'g\np\nq\n' | rackfinch --collector   # POSIX shell
+manytop -f servers.txt -i 2
+manytop --once -f servers.txt           # One line per machine with percentages
+manytop --snapshot -f servers.txt       # Print the grid once
+manytop --collector --once              # Raw cumulative host counters
+printf 'g\np\nq\n' | manytop --collector   # POSIX shell
 ```
 
-Redirected dashboard output defaults to a snapshot. Use `COLUMNS` and `LINES` to set its size. Reports and snapshots exit with `0` for success, `1` if a host failed or `2` for usage errors. See `rackfinch --help` and the [collector protocol](docs/collector.md) for all commands and wire formats.
+Redirected dashboard output defaults to a snapshot. Use `COLUMNS` and `LINES` to set its size. Reports and snapshots exit with `0` for success, `1` if a host failed or `2` for usage errors. See `manytop --help` and the [collector protocol](docs/collector.md) for all commands and wire formats.
 
 ## Build from source
 
 For a native build on Linux, macOS or Windows, install a recent [Rust toolchain](https://rustup.rs/) and the platform's C linker. Windows uses the Visual Studio C++ build tools. On macOS, install the Xcode command line tools.
 
 ```sh
-git clone https://github.com/intergrado/rackfinch.git
-cd rackfinch
+git clone https://github.com/intergrado/manytop.git
+cd manytop
 cargo build --release --locked
 cargo test --locked
 ```
 
-Run `target/release/rackfinch --demo` or `.\target\release\rackfinch.exe --demo` on Windows.
+Run `target/release/manytop --demo` or `.\target\release\manytop.exe --demo` on Windows.
 
-The dashboard, SSH client logic and process ranking share [Rattle sources](https://github.com/intergrado/rackfinch/tree/main/src). A build step removes Rattle-specific annotations for Rust compilation. The x86-64 Linux distribution also includes the [Rattle runtime](https://github.com/anthropics/rattle/tree/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle). A startup dispatcher selects it on x86-64-v3 CPUs and selects the baseline build on older machines.
+The dashboard, SSH client logic and process ranking share [Rattle sources](https://github.com/intergrado/manytop/tree/main/src). A build step removes Rattle-specific annotations for Rust compilation. The x86-64 Linux distribution also includes the [Rattle runtime](https://github.com/anthropics/rattle/tree/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle). A startup dispatcher selects it on x86-64-v3 CPUs and selects the baseline build on older machines.
 
-See the [build and packaging guide](https://github.com/intergrado/rackfinch/blob/main/packaging/README.md) for the Rattle build, native tests, proof scope and distribution packages.
+See the [build and packaging guide](https://github.com/intergrado/manytop/blob/main/packaging/README.md) for the Rattle build, native tests, proof scope and distribution packages.
 
 ## License
 
-Rackfinch is available under the [MIT license](https://github.com/intergrado/rackfinch/blob/main/LICENSE). Binary distributions include `THIRD-PARTY-NOTICES.txt` and `RUST-STDLIB-NOTICES.html`.
+ManyTop is available under the [MIT license](https://github.com/intergrado/manytop/blob/main/LICENSE). Binary distributions include `THIRD-PARTY-NOTICES.txt` and `RUST-STDLIB-NOTICES.html`.

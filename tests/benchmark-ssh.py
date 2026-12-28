@@ -17,7 +17,7 @@ def collector(label):
     mode = "shell" if label == "shell" else "native"
     files = ("platform.sh", "select.sh", "processes.sh", "probe.sh")
     script = "".join(Path("src", name).read_text() for name in files)
-    remote = shlex.join(["sh", "-c", script, "rackfinch", mode])
+    remote = shlex.join(["sh", "-c", script, "manytop", mode])
     with subprocess.Popen(["ssh", "-T", "-a", "-x", "-S", "none", "-o",
                            "BatchMode=yes", "--", "rf-one", remote],
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0) as child:
@@ -61,7 +61,7 @@ def request(child, command):
 
 
 def main():
-    if not os.getenv("RACKFINCH_TEST_SSH_CONFIG"):
+    if not os.getenv("MANYTOP_TEST_SSH_CONFIG"):
         raise SystemExit("use make benchmark to configure isolated loopback SSH")
     measurements = {name: [] for name in MODES}
     with ExitStack() as stack:

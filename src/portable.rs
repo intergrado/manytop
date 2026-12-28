@@ -84,7 +84,7 @@ pub unsafe extern "C" fn rf_portable_main(
         // SAFETY: argv[0..argc] are NUL-terminated strings supplied by libc.
         let arg = unsafe { std::ffi::CStr::from_ptr(*argv.add(index as usize)) };
         let Ok(value) = arg.to_str() else {
-            eprintln!("rackfinch: arguments must be UTF-8");
+            eprintln!("manytop: arguments must be UTF-8");
             return 2;
         };
         args.push(value.to_owned());

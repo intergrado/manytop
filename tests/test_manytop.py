@@ -15,7 +15,7 @@ import termios
 import time
 import unittest
 
-APP = Path(__file__).resolve().parents[1] / "rackfinch"
+APP = Path(__file__).resolve().parents[1] / "manytop"
 
 SSH = r'''#!/bin/sh
 set -eu
@@ -51,7 +51,7 @@ case "$host" in
             esac
         done
         exit ;;
-    win-missing) echo "'rackfinch' is not recognized as an internal or external command" >&2; exit 1 ;;
+    win-missing) echo "'manytop' is not recognized as an internal or external command" >&2; exit 1 ;;
     denied) printf '\033[2JPermission denied (publickey).\033[H\n' >&2; exit 255 ;;
     bogus) echo 'TT1 150 420 43 12 0'; exit ;;
     huge) printf 'TT1 %010000d\n' 1; exit ;;
@@ -101,9 +101,9 @@ class Cli(MockSSH):
         return run.stdout + run.stderr
 
     def test_usage(self):
-        self.assertIn("rackfinch", self.cli("--help"))
+        self.assertIn("manytop", self.cli("--help"))
         self.assertIn("--demo", self.cli("-h"))
-        self.assertIn("rackfinch", self.cli("--version"))
+        self.assertIn("manytop", self.cli("--version"))
         for bad in [["--interval", "0"], ["-i", "61"], ["-i"], ["-i", "x"],
                     ["--demo", "65"], ["--file"], ["--demo", "server"],
                     ["--file", "does-not-exist"], ["--demo", "0"], ["--nope"]]:
@@ -353,7 +353,7 @@ class Terminal:
                             self.exit_output.extend(os.read(master, 65536))
                     if proc.poll() is None:
                         proc.kill()
-                        self.fail(f"Rackfinch did not quit on q, tail {self.exit_output[-100:]!r}")
+                        self.fail(f"ManyTop did not quit on q, tail {self.exit_output[-100:]!r}")
             self.assertEqual(proc.returncode, 0)
             self.assertEqual(self.modes(slave), saved)
             while select.select([master], [], [], 0)[0]:

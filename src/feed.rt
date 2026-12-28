@@ -29,7 +29,7 @@ fn posix_probe(mode: &str) -> String {
             payload.push((b'0' + (c & 7)) as char);
         }
     }
-    format!("sh -c 'exec sh -c \"$(printf %b \"$1\")\" rackfinch {mode}' rackfinch '{payload}'")
+    format!("sh -c 'exec sh -c \"$(printf %b \"$1\")\" manytop {mode}' manytop '{payload}'")
 }
 
 fn command(target: &Target, backend: Backend, direct: bool) -> String {
@@ -42,7 +42,7 @@ fn command(target: &Target, backend: Backend, direct: bool) -> String {
         arg(&mut argv, "/proc/self/exe");
         arg(&mut argv, "--collector");
     } else if target.local {
-        for word in ["sh", "-c", PROBE, "rackfinch", "shell"] {
+        for word in ["sh", "-c", PROBE, "manytop", "shell"] {
             arg(&mut argv, word);
         }
     } else {
@@ -60,7 +60,7 @@ fn command(target: &Target, backend: Backend, direct: bool) -> String {
         // The first command works unmodified in cmd.exe, PowerShell and sh.
         // User input is always a separate destination argument to local ssh.
         if direct {
-            arg(&mut argv, "rackfinch --collector");
+            arg(&mut argv, "manytop --collector");
         } else {
             arg(&mut argv, &posix_probe(mode));
         }
@@ -209,7 +209,7 @@ impl Feed {
             }
             panel.state = State::Connecting;
         } else {
-            let cmd = if !panel.target.local { "ssh" } else if panel.source == Source::Native { "rackfinch" } else { "sh" };
+            let cmd = if !panel.target.local { "ssh" } else if panel.source == Source::Native { "manytop" } else { "sh" };
             let message = if err == -2 { "The shell probe requires Linux. Use native collection.".to_string() }
                 else if err == 2 { format!("{cmd} not found in PATH") }
                 else { format!("Cannot start {cmd} (error {err})") };
@@ -245,7 +245,7 @@ impl Feed {
         let line = text.trim().lines().last().unwrap_or("").trim();
         if !line.is_empty() { return line.chars().take(180).collect(); }
         if self.previous.is_none() {
-            "No samples. Check the remote Rackfinch installation.".to_string()
+            "No samples. Check the remote ManyTop installation.".to_string()
         } else {
             "Sampler disconnected".to_string()
         }
@@ -312,13 +312,13 @@ impl Feed {
             if self.direct && self.previous.is_none() {
                 let text = std::str::from_utf8(&self.diagnostic).unwrap_or("");
                 if text.contains("is not recognized") || text.contains("CommandNotFoundException") {
-                    self.fail(panel, now, "Install rackfinch.exe on the remote SSH PATH");
+                    self.fail(panel, now, "Install manytop.exe on the remote SSH PATH");
                     return;
                 }
                 // Retry a missing or incompatible command once with the Unix
                 // search path and optional Linux shell probe. Do not retry
                 // authentication, trust or connection errors as shell errors.
-                if text.is_empty() || (text.contains("rackfinch") &&
+                if text.is_empty() || (text.contains("manytop") &&
                     !text.contains("Permission denied (") && !text.contains("Host key verification failed")) {
                     rf_stop(self.slot);
                     self.direct = false;

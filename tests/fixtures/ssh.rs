@@ -11,7 +11,7 @@ fn main() {
         .expect("missing SSH option boundary");
     assert_eq!(
         &args[boundary + 1..],
-        ["rackfinch-fixture.invalid", "rackfinch --collector"]
+        ["manytop-fixture.invalid", "manytop --collector"]
     );
     for required in [
         "StrictHostKeyChecking=yes",
@@ -32,7 +32,7 @@ fn main() {
             .expect("client configuration");
         assert!(
             result.success(),
-            "OpenSSH rejected Rackfinch client options"
+            "OpenSSH rejected ManyTop client options"
         );
     }
     std::fs::write(env::var_os("RF_SSH_MARKER").unwrap(), b"ready").unwrap();
@@ -44,11 +44,11 @@ fn main() {
         emulated
     } else if cfg!(windows) {
         let mut shell = Command::new(env::var_os("COMSPEC").unwrap());
-        shell.args(["/d", "/c", "rackfinch", "--collector"]);
+        shell.args(["/d", "/c", "manytop", "--collector"]);
         shell
     } else {
         let mut shell = Command::new("/bin/sh");
-        shell.args(["-c", "rackfinch --collector"]);
+        shell.args(["-c", "manytop --collector"]);
         shell
     };
     let status = serve.status().expect("launch collector");

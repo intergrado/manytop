@@ -11,15 +11,15 @@ rustup target add x86_64-unknown-linux-musl
 rustup component add rust-docs
 make toolchain
 make
-./rackfinch --demo
+./manytop --demo
 make install
 ```
 
-`make toolchain` fetches the [pinned Rattle compiler](https://github.com/Abreto/rattle-prebuilt/releases/tag/build-3237c1496), its upstream library and musl 1.2.6. It verifies checksums and builds the C runtime in `$XDG_CACHE_HOME/rackfinch` (normally `~/.cache/rackfinch`). Only the builder needs x86-64-v3.
+`make toolchain` fetches the [pinned Rattle compiler](https://github.com/Abreto/rattle-prebuilt/releases/tag/build-3237c1496), its upstream library and musl 1.2.6. It verifies checksums and builds the C runtime in `$XDG_CACHE_HOME/manytop` (normally `~/.cache/manytop`). Only the builder needs x86-64-v3.
 
 ## Test the application
 
-On any native target run `cargo test --locked`, then `cargo build --release --locked` and `python3 -B tests/native.py target/release/rackfinch`. In Windows use `python -B tests/native.py target/release/rackfinch.exe`. The test measures CPU time against a controlled workload, starts local and simulated SSH sessions, and drives keyboard and mouse controls inside a private terminal. The Windows test creates an isolated console. On Linux or macOS, `make test-native` runs all three commands.
+On any native target run `cargo test --locked`, then `cargo build --release --locked` and `python3 -B tests/native.py target/release/manytop`. In Windows use `python -B tests/native.py target/release/manytop.exe`. The test measures CPU time against a controlled workload, starts local and simulated SSH sessions, and drives keyboard and mouse controls inside a private terminal. The Windows test creates an isolated console. On Linux or macOS, `make test-native` runs all three commands.
 
 The following additional targets apply to the x86-64 Linux distribution.
 
@@ -38,7 +38,7 @@ The following additional targets apply to the x86-64 Linux distribution.
 
 ```sh
 podman pull docker.io/library/ubuntu:22.04
-podman build --tag localhost/rackfinch-arch:latest \
+podman build --tag localhost/manytop-arch:latest \
   --file packaging/arch/Containerfile packaging/arch
 make release
 (cd dist && sha256sum --check SHA256SUMS)
@@ -50,9 +50,9 @@ The distribution packages install these files.
 
 | Location | Contents |
 | --- | --- |
-| `/usr/bin/rackfinch` | Dashboard and collector |
-| `/usr/share/doc/rackfinch/` | README, protocol reference and demo screenshots |
-| `/usr/share/licenses/rackfinch/` | MIT license, third-party notices and Rust standard library notices |
+| `/usr/bin/manytop` | Dashboard and collector |
+| `/usr/share/doc/manytop/` | README, protocol reference and demo screenshots |
+| `/usr/share/licenses/manytop/` | MIT license, third-party notices and Rust standard library notices |
 
 The build writes four archives and `SHA256SUMS` to `dist/`. The packages are unsigned. The RPM and DEB recommend the SSH client. The Arch package lists it as optional.
 
@@ -70,11 +70,11 @@ podman pull docker.io/library/alpine:latest
 make test-packages
 ```
 
-This rebuilds the release, installs via DNF, APT and pacman, and extracts the portable archive on Alpine. Each test checks the installed binary and license hashes, bundled notices, version, local CPU and memory report, demo and collector protocol. Package tests also remove Rackfinch and check that its executable and license are gone. Run `tests/packages.sh dist 0.6.0` to test the existing artifacts without rebuilding.
+This rebuilds the release, installs via DNF, APT and pacman, and extracts the portable archive on Alpine. Each test checks the installed binary and license hashes, bundled notices, version, local CPU and memory report, demo and collector protocol. Package tests also remove ManyTop and check that its executable and license are gone. Run `tests/packages.sh dist 0.7.0` to test the existing artifacts without rebuilding.
 
 ## Build the complete release
 
-Run the [native build](https://github.com/intergrado/rackfinch/actions/workflows/native.yml) manually at the release commit. Its GitHub token is read-only. This job compiles three Windows console executables with the static MSVC runtime, a static Linux ARM64 executable and a universal Mach-O executable. It tests the latter on both Intel and Apple Silicon Macs. Windows i686 runs under the x86 compatibility layer on 64-bit Windows. The Mac signature is ad hoc. The build neither notarizes files nor publishes a release.
+Run the [native build](https://github.com/intergrado/manytop/actions/workflows/native.yml) manually at the release commit. Its GitHub token is read-only. This job compiles three Windows console executables with the static MSVC runtime, a static Linux ARM64 executable and a universal Mach-O executable. It tests the latter on both Intel and Apple Silicon Macs. Windows i686 runs under the x86 compatibility layer on 64-bit Windows. The Mac signature is ad hoc. The build neither notarizes files nor publishes a release.
 
 ```sh
 gh workflow run native.yml --ref main
@@ -102,9 +102,9 @@ The builder uses Cargo and the Rust toolchain's linker to cross-compile both 32-
 `tests/package-arch.sh STAGE dist VERSION ARCH` checks the package metadata and SHA-256 of every staged file in all three Linux formats. Use `build/stage` for x86-64 and `build/stage-ARCH` for `aarch64`, `i686` and `armv7hf`. For an execution check on another Linux CPU, pass a user-mode emulator to the same runtime tests.
 
 ```sh
-python3 -B tests/native.py build/stage-aarch64/usr/bin/rackfinch --runner qemu-aarch64
-python3 -B tests/native.py build/stage-i686/usr/bin/rackfinch --runner qemu-i386
-python3 -B tests/native.py build/stage-armv7hf/usr/bin/rackfinch --runner qemu-arm
+python3 -B tests/native.py build/stage-aarch64/usr/bin/manytop --runner qemu-aarch64
+python3 -B tests/native.py build/stage-i686/usr/bin/manytop --runner qemu-i386
+python3 -B tests/native.py build/stage-armv7hf/usr/bin/manytop --runner qemu-arm
 ```
 
 ## Build settings
@@ -112,4 +112,4 @@ python3 -B tests/native.py build/stage-armv7hf/usr/bin/rackfinch --runner qemu-a
 - `make install` defaults to `PREFIX=$HOME/.local`. Set `PREFIX` to change the destination, or `DESTDIR` to stage a filesystem tree.
 - `make toolchain` verifies the pinned downloads and [independently reproduced compiler hash](https://github.com/anthropics/rattle/issues/13). Set `RATTLE` and `RATTLE_LIB` to select a local compiler and its `rattle/library` directory. The matching `LICENSE` and `NOTICE` must sit beside `library`. Run `make clean` after changing toolchains.
 - The Rust standard library notices come from the matching `rust-docs` component. Set `RUST_STD_NOTICES` to its `COPYRIGHT-library.html` if installed outside the Rust sysroot.
-- `SOURCE_DATE_EPOCH` defaults to the current commit's timestamp in seconds, or 1 outside Git. To repeat a package build, reuse the same input files, timestamp and tool versions. Select local builder images through `RACKFINCH_ARCH_IMAGE` and `RACKFINCH_DEB_IMAGE`. The Arch container uses a fixed working directory for its build metadata.
+- `SOURCE_DATE_EPOCH` defaults to the current commit's timestamp in seconds, or 1 outside Git. To repeat a package build, reuse the same input files, timestamp and tool versions. Select local builder images through `MANYTOP_ARCH_IMAGE` and `MANYTOP_DEB_IMAGE`. The Arch container uses a fixed working directory for its build metadata.

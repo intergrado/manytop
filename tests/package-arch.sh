@@ -23,24 +23,24 @@ case "$target" in
     armv7hf) rpm_cpu=armv7hl; deb_cpu=armhf; pkg_cpu=armv7h;  machine=ARM ;;
     *) fail "Unknown architecture: $target" ;;
 esac
-header=$(readelf --file-header "$stage/usr/bin/rackfinch")
+header=$(readelf --file-header "$stage/usr/bin/manytop")
 grep -Eq "^  Machine: +.*$machine$" <<< "$header" || fail "Staged executable does not target $target"
 if [[ $target == armv7hf && $header != *'hard-float ABI'* ]]; then
     fail 'Expected ARM hard-float ABI'
 fi
 
-rpm="$dist/rackfinch-$version-1.$rpm_cpu.rpm"
-deb="$dist/rackfinch_${version}-1_$deb_cpu.deb"
-pkg="$dist/rackfinch-$version-1-$pkg_cpu.pkg.tar.zst"
+rpm="$dist/manytop-$version-1.$rpm_cpu.rpm"
+deb="$dist/manytop_${version}-1_$deb_cpu.deb"
+pkg="$dist/manytop-$version-1-$pkg_cpu.pkg.tar.zst"
 
 metadata=$(rpm -qp --qf '%{NAME}-%{VERSION}-%{RELEASE}.%{ARCH} %{LICENSE}' "$rpm")
-[[ $metadata == "rackfinch-$version-1.$rpm_cpu MIT" ]] || fail "Incorrect RPM metadata: $metadata"
+[[ $metadata == "manytop-$version-1.$rpm_cpu MIT" ]] || fail "Incorrect RPM metadata: $metadata"
 control=$(ar p "$deb" control.tar.xz | tar -xJO -f - ./control)
-for field in "Package: rackfinch" "Version: $version-1" "Architecture: $deb_cpu"; do
+for field in "Package: manytop" "Version: $version-1" "Architecture: $deb_cpu"; do
     grep -Fxq "$field" <<< "$control" || fail "Missing DEB field: $field"
 done
 info=$(tar -xOf "$pkg" .PKGINFO)
-for field in "pkgname = rackfinch" "pkgver = $version-1" "arch = $pkg_cpu" "license = MIT"; do
+for field in "pkgname = manytop" "pkgver = $version-1" "arch = $pkg_cpu" "license = MIT"; do
     grep -Fxq "$field" <<< "$info" || fail "Missing Arch field: $field"
 done
 
@@ -51,8 +51,8 @@ trap 'rm -rf -- "$scratch"' EXIT
 rpm2cpio "$rpm" > "$scratch/rpm.cpio"
 ar p "$deb" data.tar.xz | xz -dc > "$scratch/deb.tar"
 zstd -qd -c "$pkg" > "$scratch/arch.tar"
-for path in usr/bin/rackfinch usr/share/licenses/rackfinch/{LICENSE,THIRD-PARTY-NOTICES.txt,RUST-STDLIB-NOTICES.html} \
-    usr/share/doc/rackfinch/{README.md,docs/collector.md,docs/preview.png,docs/details.png}; do
+for path in usr/bin/manytop usr/share/licenses/manytop/{LICENSE,THIRD-PARTY-NOTICES.txt,RUST-STDLIB-NOTICES.html} \
+    usr/share/doc/manytop/{README.md,docs/collector.md,docs/preview.png,docs/details.png}; do
     expected=$(sha256sum < "$stage/$path")
     rpm_hash=$(cpio -i --quiet --to-stdout "./$path" < "$scratch/rpm.cpio" | sha256sum)
     deb_hash=$(tar -xOf "$scratch/deb.tar" "./$path" | sha256sum)

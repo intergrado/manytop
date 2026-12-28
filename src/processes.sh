@@ -1,19 +1,19 @@
 # This function is embedded in the remote shell probe.
 sample_processes() {
     # These are host constants. Cache them for the lifetime of the remote shell.
-    if [ -z "${rackfinch_process_ticks-}" ] || [ -z "${rackfinch_process_page_bytes-}" ]; then
-        if ! rackfinch_process_ticks=$(LC_ALL=C getconf CLK_TCK 2>/dev/null) ||
-            ! rackfinch_process_page_bytes=$(LC_ALL=C getconf PAGESIZE 2>/dev/null); then
+    if [ -z "${manytop_process_ticks-}" ] || [ -z "${manytop_process_page_bytes-}" ]; then
+        if ! manytop_process_ticks=$(LC_ALL=C getconf CLK_TCK 2>/dev/null) ||
+            ! manytop_process_page_bytes=$(LC_ALL=C getconf PAGESIZE 2>/dev/null); then
             printf 'TPE error\n'
             return
         fi
     fi
 
-    rackfinch_process_root=/proc
-    if ! printf '%s\n' "$rackfinch_process_root"/[0-9]*/stat 2>/dev/null | LC_ALL=C awk \
-        -v root="$rackfinch_process_root" \
-        -v ticks="$rackfinch_process_ticks" \
-        -v page_bytes="$rackfinch_process_page_bytes" '
+    manytop_process_root=/proc
+    if ! printf '%s\n' "$manytop_process_root"/[0-9]*/stat 2>/dev/null | LC_ALL=C awk \
+        -v root="$manytop_process_root" \
+        -v ticks="$manytop_process_ticks" \
+        -v page_bytes="$manytop_process_page_bytes" '
         function uint(value) {
             # Keep counters inside the exact integer range of portable awk.
             return value ~ /^[0-9]+$/ && value + 0 <= 9007199254740991

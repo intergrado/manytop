@@ -36,16 +36,16 @@ compile() {
     for dep; do
         deps+=(--interface "$out/std/$dep.rti" --codegen-interface "$out/std/$dep.rtc")
     done
-    if [[ $name != rackfinch ]]; then
+    if [[ $name != manytop ]]; then
         if [[ ! -f $dest.rts ]]; then
             echo "  std  $name"
             "$compiler" interface "${opts[@]}" "${deps[@]}" "$source" --output "$dest.rti" --codegen-output "$dest.rtc"
         fi
     else
-        opts+=(--env "rackfinch/PROBE=$probe")
+        opts+=(--env "manytop/PROBE=$probe")
         echo "  app  $source"
     fi
-    if [[ $name == rackfinch || ! -f $dest.rts ]]; then
+    if [[ $name == manytop || ! -f $dest.rts ]]; then
         "$compiler" bodies "${opts[@]}" "${deps[@]}" "$source" --output "$dest.rtb" --export-output "$dest.rtg"
         "$compiler" object "${opts[@]}" "$dest.rtb" "${exports[@]}" --output "$dest.rts.new"
         /bin/mv -f "$dest.rts.new" "$dest.rts"
@@ -66,8 +66,8 @@ standard alloc core global
 standard heap core os access
 standard std core os access global alloc heap
 [[ ${1:-} == std ]] && exit 0
-compile rackfinch src/main.rt "$out/rackfinch" core std
-"$compiler" imports --crate-name rackfinch --output "$out/imports.o" "${objects[@]}"
+compile manytop src/main.rt "$out/manytop" core std
+"$compiler" imports --crate-name manytop --output "$out/imports.o" "${objects[@]}"
 # Both CPU paths use the same console and collector code. The dispatcher
 # runs before the Rattle runtime starts. Only the final static ELF ships.
 tools/portable-source "$out/portable"
@@ -77,6 +77,6 @@ PROBE="$probe" "$rustc" --edition=2024 --target "$target" --crate-type=staticlib
 "$cc" -static -std=c11 -O2 -march=x86-64 -Wall -Wextra -Werror -pedantic \
     -Wl,--wrap=main,--gc-sections,-s -o "$out/image" src/posix.c "$out/imports.o" \
     "$out/portable.a" "$runtime/libunwind.a" -pthread -ldl -lm
-"$compiler" link --unproved --crate-name rackfinch --output "$out/rackfinch" --image "$out/image" "${objects[@]}"
-/bin/mv -f "$out/rackfinch" ./rackfinch
-echo '  bin  ./rackfinch'
+"$compiler" link --unproved --crate-name manytop --output "$out/manytop" --image "$out/image" "${objects[@]}"
+/bin/mv -f "$out/manytop" ./manytop
+echo '  bin  ./manytop'

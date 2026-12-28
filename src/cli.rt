@@ -5,11 +5,11 @@ use std::io::Read;
 pub const MAX_HOSTS: usize = 64;
 const FILE_LIMIT: usize = 65536;
 const HELP: &str = "\
-rackfinch  ·  CPU and memory across SSH hosts
+manytop  ·  CPU and memory across SSH hosts
 
-Usage    rackfinch [--console] [options] [user@host ...]
-         rackfinch --demo [N]
-         rackfinch --collector [--once | --protocol]
+Usage    manytop [--console] [options] [user@host ...]
+         manytop --demo [N]
+         manytop --collector [--once | --protocol]
 
       --console       Show the dashboard (default)
       --collector     Serve native samples over stdin and stdout
@@ -28,9 +28,9 @@ Usage    rackfinch [--console] [options] [user@host ...]
 
 This machine's hostname and localhost are sampled locally, without SSH.
 Use SSH aliases for remote ports, keys and jump hosts. Up to 64 hosts.
-Verify remote hosts first with ssh. Rackfinch never prompts for passwords.
-Auto prefers Rackfinch on each host. Linux can fall back to sh and awk.
-Run rackfinch --collector --help for the request protocol.
+Verify remote hosts first with ssh. ManyTop never prompts for passwords.
+Auto prefers ManyTop on each host. Linux can fall back to sh and awk.
+Run manytop --collector --help for the request protocol.
 
 Keys     arrows / Tab select   Enter details   Space freeze   r reconnect
          + / - interval (slower / faster)      [ ] page through processes
@@ -41,9 +41,9 @@ Mouse    click to select, double-click for details or to return
          [+] / [-] adjust the interval, scroll to change pages
 
 Examples
-  rackfinch atlas boreal coral delta
-  rackfinch --local -i 2 ops@render-01 buildbox
-  rackfinch --once -f servers.txt";
+  manytop atlas boreal coral delta
+  manytop --local -i 2 ops@render-01 buildbox
+  manytop --once -f servers.txt";
 
 #[derive(Drop, Clone)]
 pub struct Target {
@@ -198,7 +198,7 @@ pub fn parse(tty: bool, arguments: Vec<String>) -> Result<Option<Command>, Strin
             }
             name => {
                 if name.starts_with('-') {
-                    return Err("unknown option. See 'rackfinch --help'.".to_string());
+                    return Err("unknown option. See 'manytop --help'.".to_string());
                 }
                 append(&mut opts.targets, name, false)?;
             }

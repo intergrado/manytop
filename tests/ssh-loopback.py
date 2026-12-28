@@ -1,4 +1,4 @@
-"""Run Rackfinch against disposable OpenSSH sessions on a local socket."""
+"""Run ManyTop against disposable OpenSSH sessions on a local socket."""
 
 import contextlib
 from collections import defaultdict
@@ -25,9 +25,9 @@ def configure(directory, port):
     # Put this build in a private remote home, even when the user has
     # another version installed. The real sshd still runs the client's command.
     home = directory / "remote"
-    binary = home / ".local/bin/rackfinch"
+    binary = home / ".local/bin/manytop"
     binary.parent.mkdir(parents=True)
-    binary.symlink_to(Path(__file__).resolve().parents[1] / "rackfinch")
+    binary.symlink_to(Path(__file__).resolve().parents[1] / "manytop")
 
     for key in ("host", "client"):
         subprocess.run(
@@ -35,7 +35,7 @@ def configure(directory, port):
             check=True,
         )
     (directory / "known_hosts").write_text(
-        "rackfinch-loopback " + (directory / "host.pub").read_text()
+        "manytop-loopback " + (directory / "host.pub").read_text()
     )
     server_config = directory / "sshd_config"
     # The private fixture directory contains the sole authorized key. It lives
@@ -62,7 +62,7 @@ Host {' '.join(HOSTS)}
     HostName 127.0.0.1
     Port {port}
     User {username}
-    HostKeyAlias rackfinch-loopback
+    HostKeyAlias manytop-loopback
 Host * {' '.join('!' + host for host in HOSTS)}
     ProxyCommand false
 Host *
@@ -78,15 +78,15 @@ Host *
 
     wrapper = directory / "ssh"
     wrapper.write_text(
-        '#!/bin/sh\nexec "$RACKFINCH_TEST_SSH_BIN" -F "$RACKFINCH_TEST_SSH_CONFIG" "$@"\n'
+        '#!/bin/sh\nexec "$MANYTOP_TEST_SSH_BIN" -F "$MANYTOP_TEST_SSH_CONFIG" "$@"\n'
     )
     wrapper.chmod(0o700)
     env = os.environ.copy()
     env.pop("SSH_AUTH_SOCK", None)
     env.pop("SSH_AGENT_PID", None)
     env["PATH"] = str(directory) + os.pathsep + env.get("PATH", os.defpath)
-    env["RACKFINCH_TEST_SSH_BIN"] = os.path.abspath(ssh)
-    env["RACKFINCH_TEST_SSH_CONFIG"] = str(directory / "ssh_config")
+    env["MANYTOP_TEST_SSH_BIN"] = os.path.abspath(ssh)
+    env["MANYTOP_TEST_SSH_CONFIG"] = str(directory / "ssh_config")
     return [os.path.abspath(sshd), "-i", "-e", "-f", server_config], env
 
 
@@ -159,14 +159,14 @@ def run_test(listener, server, env, command, stdout):
 def main(command):
     if os.getuid() == 0:
         raise RuntimeError("run this fixture as an unprivileged user")
-    with tempfile.TemporaryDirectory(prefix="rackfinch-ssh-", dir="/tmp") as work:
+    with tempfile.TemporaryDirectory(prefix="manytop-ssh-", dir="/tmp") as work:
         with socket.create_server(("127.0.0.1", 0)) as listener:
             listener.settimeout(0.1)
             server, env = configure(Path(work), listener.getsockname()[1])
             if command:
                 return run_test(listener, server, env, command, None)
             with tempfile.TemporaryFile(mode="w+", dir=work) as output:
-                status = run_test(listener, server, env, ["./rackfinch", "--once", *HOSTS], output)
+                status = run_test(listener, server, env, ["./manytop", "--once", *HOSTS], output)
                 output.seek(0)
                 text = output.read()
             print(text, end="")
@@ -175,7 +175,7 @@ def main(command):
             words = text.split()
             missing = [host for host in HOSTS if host not in words]
             if missing:
-                raise RuntimeError("missing hosts in Rackfinch output: " + ", ".join(missing))
+                raise RuntimeError("missing hosts in ManyTop output: " + ", ".join(missing))
             if text.count(", native)") != len(HOSTS):
                 raise RuntimeError("the loopback hosts did not select the native collector")
             return 0

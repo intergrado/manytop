@@ -5,45 +5,61 @@ use std::io::Read;
 pub const MAX_HOSTS: usize = 64;
 const FILE_LIMIT: usize = 65536;
 const HELP: &str = "\
-manytop  ·  CPU and memory across SSH hosts
+ManyTop - monitor CPU, memory and processes across machines over SSH
 
-Usage    manytop [--console] [options] [user@host ...]
-         manytop --demo [N]
-         manytop --collector [--once | --protocol]
+Usage:
+  manytop [--console] [OPTIONS] [--] [[USER@]HOST ...]
+  manytop --demo [N] [OPTIONS]
+  manytop --collector [--once | --protocol | --help]
+  manytop --completions SHELL
 
-      --console       Show the dashboard (default)
-      --collector     Serve native samples over stdin and stdout
-      --backend MODE  auto (default), native (require), or shell (force)
-  -l, --local         Include this machine (default if no hosts are given)
-  -f, --file FILE     Add machines from FILE, one per line
-  -i, --interval N    Sample every N seconds (1–60, default 1)
-  -d, --demo [N]      Simulate N machines, 4 by default. Never connects.
-      --once          Print one line per machine and exit
-      --snapshot      Print one grid and exit (default for redirected output)
-      --ascii         Use ASCII meters, graphs and borders
-      --no-color      Disable colors (also honors NO_COLOR)
-      --color         Force color even for a redirected grid
-  -h, --help          Show this help
-  -V, --version       Show the version
+Hosts and sampling:
+  -l, --local          Include this computer. Default when no hosts are given.
+  -f, --file FILE      Insert hosts from FILE, one per line. # starts a comment.
+  -i, --interval N     Poll every N seconds (1-60, default 1).
+  -d, --demo [N]       Simulate 1-64 hosts offline (default 4). Omit real hosts.
+      --backend MODE   auto    Prefer native, fall back to sh and awk on Linux.
+                       native  Require a ManyTop collector on each host.
+                       shell   Force the Linux shell probe.
 
-This machine's hostname and localhost are sampled locally, without SSH.
-Use SSH aliases for remote ports, keys and jump hosts. Up to 64 hosts.
-Verify remote hosts first with ssh. ManyTop never prompts for passwords.
-Auto prefers ManyTop on each host. Linux can fall back to sh and awk.
-Run manytop --collector --help for the request protocol.
+Display (choose at most one of --once and --snapshot):
+      --once           Print one line per host with percentages, then exit.
+      --snapshot       Print the grid once. Default when output is redirected.
+      --ascii          Use ASCII graphs, meters and borders.
+      --no-color       Disable color. Also honors a nonempty NO_COLOR.
+      --color          Force color, including for redirected output.
 
-Keys     arrows / Tab select   Enter details   Space freeze   r reconnect
-         + / - interval (slower / faster)      [ ] page through processes
-         ? help                Esc back        q quit
+Modes and information:
+      --console        Show the dashboard (default). Place this flag first.
+      --collector      Read requests on stdin. See manytop --collector --help.
+      --completions SHELL
+                       Print a script for bash, zsh, fish, powershell, nushell
+                       or elvish. See manytop --completions --help for setup.
+  -h, --help           Show this help and exit.
+  -V, --version        Print the version and exit.
+      --               Treat remaining arguments as hosts.
 
-Mouse    click to select, double-click for details or to return
-         right-click to go back one level, like Esc
-         [+] / [-] adjust the interval, scroll to change pages
+Use up to 64 hosts. Your hostname and localhost use local counters.
+For remote machines, verify the host key with ssh and use a key or agent.
+SSH aliases can specify users, ports and jump hosts. ManyTop never prompts.
+Long options with a value accept both --option VALUE and --option=VALUE.
 
-Examples
-  manytop atlas boreal coral delta
+Controls:
+  Arrows or Tab select a tile. Enter or double-click toggles process details.
+  Esc or right-click goes back. Scroll or [ and ] change pages.
+  + adds a second (slower), - removes one (faster). Click [+] or [-] too.
+  Space freezes the view. r reconnects. ? shows shortcuts. q quits.
+
+Examples:
+  manytop --demo
   manytop --local -i 2 ops@render-01 buildbox
-  manytop --once -f servers.txt";
+  manytop --once -f servers.txt
+  manytop --snapshot --ascii web db
+  manytop --completions bash
+
+Exit status:
+  0  Success    1  Host or runtime failure    2  Invalid arguments
+  130  Interrupted while waiting for a report";
 
 #[derive(Drop, Clone)]
 pub struct Target {
@@ -85,7 +101,7 @@ pub struct Options {
 
 // A destination is one SSH argument. Neither host files nor command arguments
 // are option lists or shell fragments, even after the "--" separator.
-fn valid_destination(dest: &str) -> bool {
+pub fn valid_destination(dest: &str) -> bool {
     if dest.is_empty() || dest.len() > 255 || dest.starts_with('-') {
         return false;
     }
@@ -131,6 +147,21 @@ fn hosts_file(targets: &mut Vec<Target>, path: &str) -> Result<(), String> {
 
 #[unconfined]
 pub fn parse(tty: bool, arguments: Vec<String>) -> Result<Option<Command>, String> {
+    if let Some(first) = arguments.first() {
+        if first == "--complete" {
+            crate::completion::suggest(&arguments[1..]);
+            return Ok(None);
+        }
+        if first == "--completions" || first.starts_with("--completions=") {
+            let shell = if first == "--completions" && arguments.len() == 2 {
+                arguments.get(1).map(|s| s.as_str())
+            } else if arguments.len() == 1 {
+                first.strip_prefix("--completions=")
+            } else { None };
+            crate::completion::script(shell.unwrap_or(""))?;
+            return Ok(None);
+        }
+    }
     let mut args = arguments.into_iter().peekable();
     if args.peek().is_some_and(|s| s.as_str() == "--collector") {
         args.next();
@@ -154,7 +185,12 @@ pub fn parse(tty: bool, arguments: Vec<String>) -> Result<Option<Command>, Strin
             append(&mut opts.targets, &word, false)?;
             continue;
         }
-        match word.as_str() {
+        let (key, value) = match word.split_once('=') {
+            Some((name, value)) if matches!(name, "--backend" | "--file" | "--interval" | "--demo") =>
+                (name, Some(value.to_string())),
+            _ => (word.as_str(), None),
+        };
+        match key {
             "--" => literal = true,
             "-h" | "--help" => {
                 println!("{HELP}");
@@ -170,7 +206,7 @@ pub fn parse(tty: bool, arguments: Vec<String>) -> Result<Option<Command>, Strin
             "--no-color" => opts.color = false,
             "--color" => opts.color = true,
             "--backend" => {
-                opts.backend = match args.next().as_deref() {
+                opts.backend = match value.or_else(|| args.next()).as_deref() {
                     Some("auto") => Backend::Auto,
                     Some("native") => Backend::Native,
                     Some("shell") => Backend::Shell,
@@ -179,26 +215,28 @@ pub fn parse(tty: bool, arguments: Vec<String>) -> Result<Option<Command>, Strin
             }
             "-l" | "--local" => append(&mut opts.targets, "local", true)?,
             "-d" | "--demo" => {
-                opts.demo = if args.peek().is_some_and(|s| !s.starts_with('-')) {
-                    args.next().and_then(|v| v.parse::<usize>().ok()).unwrap_or(0)
+                opts.demo = if value.is_some() || args.peek().is_some_and(|s| !s.starts_with('-')) {
+                    value.or_else(|| args.next()).and_then(|v| v.parse::<usize>().ok()).unwrap_or(0)
                 } else { 4 };
                 if opts.demo == 0 || opts.demo > MAX_HOSTS {
                     return Err("demo count must be between 1 and 64".to_string());
                 }
             }
             "-f" | "--file" => {
-                let path = args.next().ok_or_else(|| "--file needs a path".to_string())?;
+                let path = value.or_else(|| args.next()).filter(|s| !s.is_empty())
+                    .ok_or_else(|| "--file needs a path".to_string())?;
                 hosts_file(&mut opts.targets, &path)?;
             }
             "-i" | "--interval" => {
-                opts.interval = args.next().and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+                opts.interval = value.or_else(|| args.next()).and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
                 if opts.interval == 0 || opts.interval > 60 {
                     return Err("interval must be 1 to 60 whole seconds".to_string());
                 }
             }
             name => {
                 if name.starts_with('-') {
-                    return Err("unknown option. See 'manytop --help'.".to_string());
+                    let flag: String = name.chars().filter(|c| c.is_ascii_graphic()).take(64).collect();
+                    return Err(format!("unknown option '{flag}'"));
                 }
                 append(&mut opts.targets, name, false)?;
             }

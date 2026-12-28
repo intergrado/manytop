@@ -52,10 +52,12 @@ rpm2cpio "$rpm" > "$scratch/rpm.cpio"
 ar p "$deb" data.tar.xz | xz -dc > "$scratch/deb.tar"
 zstd -qd -c "$pkg" > "$scratch/arch.tar"
 for path in usr/bin/manytop usr/share/licenses/manytop/{LICENSE,THIRD-PARTY-NOTICES.txt,RUST-STDLIB-NOTICES.html} \
+    usr/share/{bash-completion/completions/manytop,zsh/site-functions/_manytop,fish/vendor_completions.d/manytop.fish} \
     usr/share/doc/manytop/{README.md,docs/collector.md,docs/preview.png,docs/details.png}; do
     expected=$(sha256sum < "$stage/$path")
     rpm_hash=$(cpio -i --quiet --to-stdout "./$path" < "$scratch/rpm.cpio" | sha256sum)
-    deb_hash=$(tar -xOf "$scratch/deb.tar" "./$path" | sha256sum)
+    deb_path=${path/zsh\/site-functions/zsh\/vendor-completions}
+    deb_hash=$(tar -xOf "$scratch/deb.tar" "./$deb_path" | sha256sum)
     pkg_hash=$(tar -xOf "$scratch/arch.tar" "$path" | sha256sum)
     [[ $expected == "$rpm_hash" ]] || fail "RPM payload mismatch: $path"
     [[ $expected == "$deb_hash" ]] || fail "DEB payload mismatch: $path"

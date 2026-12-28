@@ -2,7 +2,7 @@
 
 ManyTop is a **multi-host system monitor** for **Linux, macOS and Windows**. Compare live CPU and memory (RAM) usage across up to 64 machines in one terminal dashboard. Double-click a host or press **Enter** to see per-core activity and processes ranked by current CPU usage.
 
-[Download the latest release](https://github.com/intergrado/manytop/releases/latest) · [Linux](#linux) · [macOS](#macos) · [Windows](#windows) · [SSH setup](#connect-to-remote-machines) · [Controls](#controls)
+[Download the latest release](https://github.com/intergrado/manytop/releases/latest) · [Linux](#linux) · [macOS](#macos) · [Windows](#windows) · [Shell completions](#shell-completions) · [SSH setup](#connect-to-remote-machines) · [Controls](#controls)
 
 ![ManyTop terminal dashboard with CPU and memory history for four simulated hosts in a 2×2 grid](docs/preview.png)
 
@@ -15,6 +15,7 @@ manytop                          # Watch this computer
 manytop --local web db build     # This computer and three SSH hosts
 manytop -i 3 ops@buildbox db     # Refresh every three seconds
 manytop --once web db build      # Print one CPU and memory report per host
+manytop --help                   # Options, examples, controls and exit codes
 ```
 
 Use the same hostnames and aliases you use with `ssh`. For example, `manytop --local web db build` puts your workstation, web server, database server and build machine in a 2×2 grid. Press **Tab** to select a host, **Enter** for its process list and **Esc** to return to the grid.
@@ -25,21 +26,21 @@ Use the same hostnames and aliases you use with `ssh`. For example, `manytop --l
 - **Agentless Linux monitoring.** ManyTop can read Linux `/proc` counters over SSH with `sh` and `awk`. You can try it on an existing homelab or VPS without installing a remote agent.
 - **Native collectors for all three operating systems.** The same executable runs the dashboard and the collector. Your grid can mix x86 and ARM machines. SSH starts the collector on demand, with no background service or extra listening port.
 
-## Install ManyTop 0.7.0
+## Install ManyTop 0.8.0
 
 ManyTop was previously called Rackfinch. Install the new package and launch it with `manytop`. If you installed the old executable manually, update your scripts to use `manytop` before removing it.
 
-Choose the build for the machine where you will run it. [All downloads](https://github.com/intergrado/manytop/releases/tag/v0.7.0) include ManyTop, the MIT license and third-party notices. The packages are unsigned. The Mac executable has a local ad hoc signature and is not notarized. [SHA256SUMS](https://github.com/intergrado/manytop/releases/download/v0.7.0/SHA256SUMS) lists the checksums of the downloads.
+Choose the build for the machine where you will run it. [All downloads](https://github.com/intergrado/manytop/releases/tag/v0.8.0) include ManyTop, the MIT license and third-party notices. The packages are unsigned. The Mac executable has a local ad hoc signature and is not notarized. [SHA256SUMS](https://github.com/intergrado/manytop/releases/download/v0.8.0/SHA256SUMS) lists the checksums of the downloads.
 
 ### Windows
 
 | Processor | Download |
 | --- | --- |
-| 64-bit Intel or AMD | [Windows x64 ZIP](https://github.com/intergrado/manytop/releases/download/v0.7.0/manytop-0.7.0-windows-x86_64.zip) |
-| Windows on ARM | [Windows ARM64 ZIP](https://github.com/intergrado/manytop/releases/download/v0.7.0/manytop-0.7.0-windows-aarch64.zip) |
-| 32-bit x86 | [Windows x86 ZIP](https://github.com/intergrado/manytop/releases/download/v0.7.0/manytop-0.7.0-windows-i686.zip) |
+| 64-bit Intel or AMD | [Windows x64 ZIP](https://github.com/intergrado/manytop/releases/download/v0.8.0/manytop-0.8.0-windows-x86_64.zip) |
+| Windows on ARM | [Windows ARM64 ZIP](https://github.com/intergrado/manytop/releases/download/v0.8.0/manytop-0.8.0-windows-aarch64.zip) |
+| 32-bit x86 | [Windows x86 ZIP](https://github.com/intergrado/manytop/releases/download/v0.8.0/manytop-0.8.0-windows-i686.zip) |
 
-Check a download in PowerShell with `Get-FileHash .\manytop-0.7.0-windows-x86_64.zip -Algorithm SHA256`, substituting your ZIP name. Compare the hash with the matching line in `SHA256SUMS`.
+Check a download in PowerShell with `Get-FileHash .\manytop-0.8.0-windows-x86_64.zip -Algorithm SHA256`, substituting your ZIP name. Compare the hash with the matching line in `SHA256SUMS`.
 
 Extract the ZIP, open **Windows Terminal** in the folder containing `manytop.exe` and run the following PowerShell command.
 
@@ -51,13 +52,13 @@ Add that folder to your user `Path` and open a fresh terminal to use `manytop` f
 
 ### macOS
 
-[**Download the universal Mac archive**](https://github.com/intergrado/manytop/releases/download/v0.7.0/manytop-0.7.0-macos-universal.tar.gz) for Apple Silicon and Intel Macs. Both architectures are in the same executable. From your download directory, run the following commands.
+[**Download the universal Mac archive**](https://github.com/intergrado/manytop/releases/download/v0.8.0/manytop-0.8.0-macos-universal.tar.gz) for Apple Silicon and Intel Macs. Both architectures are in the same executable. From your download directory, run the following commands.
 
 ```sh
-shasum -a 256 manytop-0.7.0-macos-universal.tar.gz
-tar -xzf manytop-0.7.0-macos-universal.tar.gz
+shasum -a 256 manytop-0.8.0-macos-universal.tar.gz
+tar -xzf manytop-0.8.0-macos-universal.tar.gz
 mkdir -p "$HOME/.local/bin"
-install -m 755 manytop-0.7.0-macos-universal/manytop "$HOME/.local/bin/manytop"
+install -m 755 manytop-0.8.0-macos-universal/manytop "$HOME/.local/bin/manytop"
 "$HOME/.local/bin/manytop" --demo
 ```
 
@@ -69,27 +70,50 @@ Run `uname -m` to check your CPU. All Linux downloads are statically linked. Eve
 
 | CPU | Debian / Ubuntu | Fedora / DNF | Arch family | Portable |
 | --- | --- | --- | --- | --- |
-| x86-64 | [DEB](https://github.com/intergrado/manytop/releases/download/v0.7.0/manytop_0.7.0-1_amd64.deb) | [RPM](https://github.com/intergrado/manytop/releases/download/v0.7.0/manytop-0.7.0-1.x86_64.rpm) | [Arch](https://github.com/intergrado/manytop/releases/download/v0.7.0/manytop-0.7.0-1-x86_64.pkg.tar.zst) | [tar.gz](https://github.com/intergrado/manytop/releases/download/v0.7.0/manytop-0.7.0-linux-x86_64.tar.gz) |
-| ARM64 | [DEB](https://github.com/intergrado/manytop/releases/download/v0.7.0/manytop_0.7.0-1_arm64.deb) | [RPM](https://github.com/intergrado/manytop/releases/download/v0.7.0/manytop-0.7.0-1.aarch64.rpm) | [Arch](https://github.com/intergrado/manytop/releases/download/v0.7.0/manytop-0.7.0-1-aarch64.pkg.tar.zst) | [tar.gz](https://github.com/intergrado/manytop/releases/download/v0.7.0/manytop-0.7.0-linux-aarch64.tar.gz) |
-| 32-bit x86 (i686) | [DEB](https://github.com/intergrado/manytop/releases/download/v0.7.0/manytop_0.7.0-1_i386.deb) | [RPM](https://github.com/intergrado/manytop/releases/download/v0.7.0/manytop-0.7.0-1.i686.rpm) | [Arch](https://github.com/intergrado/manytop/releases/download/v0.7.0/manytop-0.7.0-1-i686.pkg.tar.zst) | [tar.gz](https://github.com/intergrado/manytop/releases/download/v0.7.0/manytop-0.7.0-linux-i686.tar.gz) |
-| ARMv7 hard-float | [DEB](https://github.com/intergrado/manytop/releases/download/v0.7.0/manytop_0.7.0-1_armhf.deb) | [RPM](https://github.com/intergrado/manytop/releases/download/v0.7.0/manytop-0.7.0-1.armv7hl.rpm) | [Arch](https://github.com/intergrado/manytop/releases/download/v0.7.0/manytop-0.7.0-1-armv7h.pkg.tar.zst) | [tar.gz](https://github.com/intergrado/manytop/releases/download/v0.7.0/manytop-0.7.0-linux-armv7hf.tar.gz) |
+| x86-64 | [DEB](https://github.com/intergrado/manytop/releases/download/v0.8.0/manytop_0.8.0-1_amd64.deb) | [RPM](https://github.com/intergrado/manytop/releases/download/v0.8.0/manytop-0.8.0-1.x86_64.rpm) | [Arch](https://github.com/intergrado/manytop/releases/download/v0.8.0/manytop-0.8.0-1-x86_64.pkg.tar.zst) | [tar.gz](https://github.com/intergrado/manytop/releases/download/v0.8.0/manytop-0.8.0-linux-x86_64.tar.gz) |
+| ARM64 | [DEB](https://github.com/intergrado/manytop/releases/download/v0.8.0/manytop_0.8.0-1_arm64.deb) | [RPM](https://github.com/intergrado/manytop/releases/download/v0.8.0/manytop-0.8.0-1.aarch64.rpm) | [Arch](https://github.com/intergrado/manytop/releases/download/v0.8.0/manytop-0.8.0-1-aarch64.pkg.tar.zst) | [tar.gz](https://github.com/intergrado/manytop/releases/download/v0.8.0/manytop-0.8.0-linux-aarch64.tar.gz) |
+| 32-bit x86 (i686) | [DEB](https://github.com/intergrado/manytop/releases/download/v0.8.0/manytop_0.8.0-1_i386.deb) | [RPM](https://github.com/intergrado/manytop/releases/download/v0.8.0/manytop-0.8.0-1.i686.rpm) | [Arch](https://github.com/intergrado/manytop/releases/download/v0.8.0/manytop-0.8.0-1-i686.pkg.tar.zst) | [tar.gz](https://github.com/intergrado/manytop/releases/download/v0.8.0/manytop-0.8.0-linux-i686.tar.gz) |
+| ARMv7 hard-float | [DEB](https://github.com/intergrado/manytop/releases/download/v0.8.0/manytop_0.8.0-1_armhf.deb) | [RPM](https://github.com/intergrado/manytop/releases/download/v0.8.0/manytop-0.8.0-1.armv7hl.rpm) | [Arch](https://github.com/intergrado/manytop/releases/download/v0.8.0/manytop-0.8.0-1-armv7h.pkg.tar.zst) | [tar.gz](https://github.com/intergrado/manytop/releases/download/v0.8.0/manytop-0.8.0-linux-armv7hf.tar.gz) |
 
-Download one file and [SHA256SUMS](https://github.com/intergrado/manytop/releases/download/v0.7.0/SHA256SUMS) into the same directory. Run `sha256sum --check --ignore-missing SHA256SUMS` and look for `OK` beside the chosen file. Use the command for your package manager, substituting the file you downloaded for the x86-64 example.
+Download one file and [SHA256SUMS](https://github.com/intergrado/manytop/releases/download/v0.8.0/SHA256SUMS) into the same directory. Run `sha256sum --check --ignore-missing SHA256SUMS` and look for `OK` beside the chosen file. Use the command for your package manager, substituting the file you downloaded for the x86-64 example.
 
 ```sh
-sudo apt install ./manytop_0.7.0-1_amd64.deb
-sudo dnf install ./manytop-0.7.0-1.x86_64.rpm
-sudo pacman -U ./manytop-0.7.0-1-x86_64.pkg.tar.zst
+sudo apt install ./manytop_0.8.0-1_amd64.deb
+sudo dnf install ./manytop-0.8.0-1.x86_64.rpm
+sudo pacman -U ./manytop-0.8.0-1-x86_64.pkg.tar.zst
 ```
 
 For a portable installation without root, use the tar archive for your CPU.
 
 ```sh
-tar -xzf manytop-0.7.0-linux-x86_64.tar.gz
-install -Dm755 manytop-0.7.0-linux-x86_64/manytop "$HOME/.local/bin/manytop"
+tar -xzf manytop-0.8.0-linux-x86_64.tar.gz
+install -Dm755 manytop-0.8.0-linux-x86_64/manytop "$HOME/.local/bin/manytop"
 ```
 
 On Linux or macOS, add `~/.local/bin` to `PATH` or run `~/.local/bin/manytop` directly.
+
+## Shell completions
+
+Type `manytop --bac` and press **Tab** to complete `--backend`. Press **Tab** again after a space to choose `auto`, `native` or `shell`. Completion also understands `--backend=n`, host files with spaces, polling intervals, demo sizes and collector options.
+
+ManyTop suggests literal SSH aliases from `~/.ssh/config`, plain hostnames from `~/.ssh/known_hosts`, the local hostname and `localhost`. Try `manytop ops@we` if you have a `web` alias. Completion reads these files locally and skips wildcard patterns, hashed entries, include files and executable directives.
+
+Linux packages install Bash, Zsh and Fish completions. Bash uses the `bash-completion` package and Zsh uses `compinit`. Start a new shell after installation. With a user-local `make install`, put `fpath=("$HOME/.local/share/zsh/site-functions" $fpath)` before `compinit` in `~/.zshrc`.
+
+Every binary can print the scripts. With `manytop` on your `PATH`, run the line for your shell or add it to the indicated startup file.
+
+| Shell | Load command | Startup file |
+| --- | --- | --- |
+| Bash | `source <(manytop --completions bash)` | `~/.bashrc` |
+| Zsh | `source <(manytop --completions zsh)` | `~/.zshrc`, after `autoload -Uz compinit && compinit` or your shell framework |
+| Fish | `manytop --completions fish \| source` | `~/.config/fish/config.fish` |
+| PowerShell | `manytop --completions powershell \| Out-String \| Invoke-Expression` | `$PROFILE` |
+
+For **Nushell 0.118+**, save the script with `manytop --completions nushell | save -f manytop.nu`. Run `source manytop.nu` on the next line. For persistent setup, use the absolute path to the saved file in `config.nu`.
+
+For **Elvish**, run `manytop --completions elvish > manytop.elv` in the directory containing `rc.elv` and add `use ./manytop` to `rc.elv`.
+
+The portable archives also include the six scripts in `completions/`. Run `manytop --completions --help` for setup examples or `manytop --collector --help` for the sampling protocol.
 
 ## Connect to remote machines
 

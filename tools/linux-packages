@@ -70,6 +70,7 @@ if [[ $elf == *INTERP* || $elf == *NEEDED* || $elf != *'Entry point address:'* |
     exit 1
 fi
 for path in "$docdir"/README.md "$docdir"/docs/{preview.png,details.png,collector.md} \
+    usr/share/{bash-completion/completions/manytop,zsh/site-functions/_manytop,fish/vendor_completions.d/manytop.fish} \
     "$licenses"/{LICENSE,THIRD-PARTY-NOTICES.txt,RUST-STDLIB-NOTICES.html}; do
     install -Dm644 -- "$staging/$path" "$payload/$path"
 done
@@ -94,6 +95,8 @@ MANYTOP_PAYLOAD="$payload" rpmbuild --quiet -bb --target "$rpm_arch" \
 deb_root="$work/deb"
 mkdir -- "$deb_root"
 cp -a -- "$payload/." "$deb_root/"
+# Debian and Ubuntu reserve site-functions for local additions.
+mv -- "$deb_root/usr/share/zsh/site-functions" "$deb_root/usr/share/zsh/vendor-completions"
 mkdir -- "$deb_root/DEBIAN"
 sed -e "s/@VERSION@/$version/g" -e "s/@ARCH@/$deb_arch/g" \
     "$recipes/debian.control" > "$deb_root/DEBIAN/control"

@@ -1,0 +1,224 @@
+//! Shared, side-effect-free completion engine. Shell adapters pass words as
+//! arguments, never a command to evaluate. File matching stays in the shell.
+use crate::{cli, scripts};
+use std::fs::File;
+use std::io::Read;
+
+const HELP: &str = "\
+Usage: manytop --completions SHELL
+
+Print the completion script for bash, zsh, fish, powershell, nushell or elvish.
+Load it in your shell using the appropriate command below.
+
+  Bash         source <(manytop --completions bash)
+  Zsh          source <(manytop --completions zsh)    (after compinit)
+  Fish         manytop --completions fish | source
+  PowerShell   manytop --completions powershell | Out-String | Invoke-Expression
+  Nushell      manytop --completions nushell | save manytop.nu
+               source manytop.nu
+  Elvish       manytop --completions elvish > manytop.elv
+               use ./manytop
+
+For persistent setup, see the Shell completions section of the README.
+Tab suggests options, values, host files and SSH destinations.
+Host suggestions use local files only. No SSH connections are opened.";
+
+pub fn script(shell: &str) -> Result<(), String> {
+    let source = match shell {
+        "bash" => scripts::BASH,
+        "zsh" => scripts::ZSH,
+        "fish" => scripts::FISH,
+        "powershell" | "pwsh" => scripts::POWERSHELL,
+        "nushell" | "nu" => scripts::NUSHELL,
+        "elvish" => scripts::ELVISH,
+        "-h" | "--help" => HELP,
+        _ => return Err("--completions expects one shell: bash, zsh, fish, powershell, nushell or elvish".to_string()),
+    };
+    println!("{}", source.trim_end());
+    Ok(())
+}
+
+fn offer(current: &str, prefix: &str, value: &str, description: &str) {
+    if value.starts_with(current) {
+        println!("{prefix}{value}\t{description}");
+    }
+}
+
+fn values(option: &str, prefix: &str, current: &str) {
+    match option {
+        "--backend" => {
+            offer(current, prefix, "auto", "Prefer native collection, allow Linux shell fallback");
+            offer(current, prefix, "native", "Require a native collector");
+            offer(current, prefix, "shell", "Use the Linux shell probe");
+        }
+        "--completions" => {
+            for shell in ["bash", "zsh", "fish", "powershell", "nushell", "elvish"] {
+                offer(current, prefix, shell, "Print the completion script");
+            }
+            if prefix.is_empty() && current.starts_with('-') {
+                offer(current, "", "--help", "Show shell setup instructions");
+                offer(current, "", "-h", "Show shell setup instructions");
+            }
+        }
+        "--file" | "-f" => {
+            if prefix.is_empty() { println!("@files"); }
+            else { println!("@files\t{prefix}"); }
+        }
+        "--interval" | "-i" | "--demo" | "-d" => {
+            let demo = matches!(option, "--demo" | "-d");
+            let limit = if demo { cli::MAX_HOSTS } else { 60 };
+            for n in 1..=limit {
+                let common = if demo { matches!(n, 1 | 2 | 4 | 6 | 9 | 12 | 16 | 64) }
+                    else { matches!(n, 1 | 2 | 3 | 5 | 10 | 15 | 30 | 60) };
+                if current.is_empty() && !common { continue; }
+                offer(current, prefix, &n.to_string(), if demo { "Simulated hosts" } else { "Seconds between samples" });
+            }
+        }
+        _ => {}
+    }
+}
+
+fn host(names: &mut Vec<String>, name: &str, user: &str, current: &str) {
+    if names.len() >= 512 || name.contains('@') || name.contains('[') || name.contains(']')
+        || !name.starts_with(current)
+        || !cli::valid_destination(name) || user.len() + name.len() > 255 {
+        return;
+    }
+    if !names.iter().any(|other| other == name) {
+        names.push(name.to_string());
+        println!("{user}{name}\tSSH destination");
+    }
+}
+
+#[unconfined]
+fn hosts(word: &str) {
+    let (user, current) = match word.split_once('@') {
+        Some((login, rest)) => {
+            if !cli::valid_destination(login) { return; }
+            (format!("{login}@"), rest)
+        }
+        None => (String::new(), word),
+    };
+    let mut names = Vec::new();
+    host(&mut names, "localhost", &user, current);
+    if let Some(local) = crate::os::hostname() {
+        host(&mut names, &local, &user, current);
+    }
+
+    // Do not run ssh -G, expand Include globs, or evaluate Match exec.
+    // Read only literal aliases and plain, default-port known_hosts names.
+    let Ok(home) = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")) else { return; };
+    if home.is_empty() { return; }
+    for file in ["config", "known_hosts"] {
+        let path = format!("{home}/.ssh/{file}");
+        let Ok(input) = File::open(path.as_str()) else { continue; };
+        let mut contents = String::new();
+        if input.take(1024 * 1024).read_to_string(&mut contents).is_err() { continue; }
+        for line in contents.lines() {
+            if names.len() >= 512 { return; }
+            if file == "config" {
+                let text = line.split('#').next().unwrap_or("").trim();
+                let Some((key, rest)) = text.split_once(|c| c == ' ' || c == '\t' || c == '=') else { continue; };
+                if !key.eq_ignore_ascii_case("Host") { continue; }
+                let rest = rest.trim();
+                for alias in rest.strip_prefix('=').unwrap_or(rest).split_ascii_whitespace() {
+                    let name = alias.strip_prefix('"').and_then(|v| v.strip_suffix('"')).unwrap_or(alias);
+                    host(&mut names, name, &user, current);
+                }
+            } else {
+                let mut fields = line.split_ascii_whitespace();
+                let Some(first) = fields.next() else { continue; };
+                if first.starts_with('#') || first.starts_with('@') || first.starts_with('|')
+                    || fields.next().is_none() || fields.next().is_none() { continue; }
+                for name in first.split(',') { host(&mut names, name, &user, current); }
+            }
+        }
+    }
+}
+
+#[unconfined]
+pub fn suggest(words: &[String]) {
+    let Some(current) = words.last().and_then(|s| s.strip_prefix("--current=")) else { return; };
+    let previous = &words[..words.len() - 1];
+    let first = previous.first().map(|s| s.as_str()).unwrap_or("");
+    if first == "--collector" {
+        if previous.len() == 1 {
+            offer(current, "", "--once", "Write one raw host sample");
+            offer(current, "", "--protocol", "Print the protocol identifier");
+            offer(current, "", "--help", "Show collector help");
+            offer(current, "", "-h", "Show collector help");
+        }
+        return;
+    }
+    if first == "--completions" {
+        if previous.len() == 1 { values(first, "", current); }
+        return;
+    }
+    let mut literal = false;
+    let mut demo = false;
+    let mut real = false;
+    let mut once = false;
+    let mut snapshot = false;
+    let mut expect = "";
+    for token in previous {
+        let word = token.as_str();
+        if literal { continue; }
+        if !expect.is_empty() {
+            let required = !matches!(expect, "-d" | "--demo");
+            expect = "";
+            if required || !word.starts_with('-') { continue; }
+        }
+        match word {
+            "--" => literal = true,
+            "--help" | "-h" | "-V" | "--version" => return,
+            "--once" => once = true,
+            "--snapshot" => snapshot = true,
+            "--demo" | "-d" => { demo = true; expect = word; }
+            "--local" | "-l" => real = true,
+            "--file" | "-f" => { real = true; expect = word; }
+            "--backend" | "--interval" | "-i" => expect = word,
+            _ if word.starts_with("--demo=") => demo = true,
+            _ if word.starts_with("--file=") || !word.starts_with('-') => real = true,
+            _ => {}
+        }
+    }
+    if !expect.is_empty() {
+        if !matches!(expect, "--demo" | "-d") || !current.starts_with('-') {
+            values(expect, "", current);
+            if !matches!(expect, "--demo" | "-d") || !current.is_empty() { return; }
+        }
+    }
+    if !literal {
+        if let Some((option, value)) = current.split_once('=') {
+            if !option.starts_with("--") || (option == "--completions" && !previous.is_empty())
+                || (demo && matches!(option, "--backend" | "--file" | "--demo"))
+                || (real && option == "--demo") { return; }
+            values(option, &format!("{option}="), value);
+            return;
+        }
+        if previous.is_empty() {
+            offer(current, "", "--console", "Start the dashboard");
+            offer(current, "", "--collector", "Serve native samples on stdin and stdout");
+            offer(current, "", "--completions", "Print shell completions");
+        }
+        if !demo {
+            for flag in ["--local", "-l"] { offer(current, "", flag, "Include this computer"); }
+            for flag in ["--file", "-f"] { offer(current, "", flag, "Read hosts from a file"); }
+            offer(current, "", "--backend", "Choose auto, native or shell");
+        }
+        if !real && !demo {
+            for flag in ["--demo", "-d"] { offer(current, "", flag, "Simulate hosts offline"); }
+        }
+        if !snapshot && !once {
+            offer(current, "", "--once", "Print one line per host");
+            offer(current, "", "--snapshot", "Print the grid once");
+        }
+        for flag in ["--interval", "-i"] { offer(current, "", flag, "Set the sampling interval in seconds"); }
+        offer(current, "", "--ascii", "Use ASCII graphs and borders");
+        offer(current, "", "--no-color", "Disable colors");
+        offer(current, "", "--color", "Force color");
+        for flag in ["--help", "-h"] { offer(current, "", flag, "Show help"); }
+        for flag in ["--version", "-V"] { offer(current, "", flag, "Print the version"); }
+    }
+    if !demo && !current.starts_with('-') { hosts(current); }
+}

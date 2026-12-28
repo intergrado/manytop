@@ -42,7 +42,13 @@ compile() {
             "$compiler" interface "${opts[@]}" "${deps[@]}" "$source" --output "$dest.rti" --codegen-output "$dest.rtc"
         fi
     else
-        opts+=(--env "manytop/PROBE=$probe")
+        opts+=(--env "manytop/PROBE=$probe"
+            --env "manytop/BASH_SCRIPT=$(<completions/manytop.bash)"
+            --env "manytop/ZSH_SCRIPT=$(<completions/_manytop)"
+            --env "manytop/FISH_SCRIPT=$(<completions/manytop.fish)"
+            --env "manytop/POWERSHELL_SCRIPT=$(<completions/manytop.ps1)"
+            --env "manytop/NUSHELL_SCRIPT=$(<completions/manytop.nu)"
+            --env "manytop/ELVISH_SCRIPT=$(<completions/manytop.elv)")
         echo "  app  $source"
     fi
     if [[ $name == manytop || ! -f $dest.rts ]]; then
@@ -71,7 +77,7 @@ compile manytop src/main.rt "$out/manytop" core std
 # Both CPU paths use the same console and collector code. The dispatcher
 # runs before the Rattle runtime starts. Only the final static ELF ships.
 tools/portable-source "$out/portable"
-PROBE="$probe" "$rustc" --edition=2024 --target "$target" --crate-type=staticlib --crate-name rf_portable \
+CARGO_MANIFEST_DIR="$PWD" PROBE="$probe" "$rustc" --edition=2024 --target "$target" --crate-type=staticlib --crate-name rf_portable \
     -C target-cpu=x86-64 -C opt-level=3 -C panic=abort -C codegen-units=1 \
     --remap-path-prefix "$HOME=/home/builder" -o "$out/portable.a" "$out/portable/portable.rs"
 "$cc" -static -std=c11 -O2 -march=x86-64 -Wall -Wextra -Werror -pedantic \

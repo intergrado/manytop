@@ -1,7 +1,8 @@
 PREFIX ?= $(HOME)/.local
 BINDIR ?= $(PREFIX)/bin
-DOCDIR ?= $(PREFIX)/share/doc/manytop
-LICENSEDIR ?= $(PREFIX)/share/licenses/manytop
+DATADIR ?= $(PREFIX)/share
+DOCDIR ?= $(DATADIR)/doc/manytop
+LICENSEDIR ?= $(DATADIR)/licenses/manytop
 NATIVE_DIR ?= build/native
 export SOURCE_DATE_EPOCH ?= $(shell git log -1 --format=%ct 2>/dev/null || echo 1)
 
@@ -58,4 +59,4 @@ test-packages: release
 	@tests/packages.sh dist "$$(./manytop --version | cut -d' ' -f2)"
 
 install: all notices
-	@tools/install-files "$(DESTDIR)$(BINDIR)" "$(DESTDIR)$(DOCDIR)" "$(DESTDIR)$(LICENSEDIR)"
+	@tools/install-files "$(DESTDIR)$(BINDIR)" "$(DESTDIR)$(DOCDIR)" "$(DESTDIR)$(LICENSEDIR)" "$(DESTDIR)$(DATADIR)"

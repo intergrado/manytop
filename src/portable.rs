@@ -5,6 +5,8 @@ const PROBE: &str = env!("PROBE");
 mod app;
 mod canvas;
 mod cli;
+mod completion;
+mod scripts;
 mod collector;
 mod delta;
 mod demo;

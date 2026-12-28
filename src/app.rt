@@ -214,12 +214,17 @@ fn run(mut options: Options) -> u8 {
 
 #[unconfined]
 pub fn entry(args: Vec<String>) -> u8 {
+    let help = match args.first().map(|s| s.as_str()) {
+        Some("--collector") => "manytop --collector --help",
+        Some("--completions") => "manytop --completions --help",
+        _ => "manytop --help",
+    };
     match cli::parse(os::rf_interactive() != 0, args) {
         Ok(Some(Command::Console(options))) => run(options),
         Ok(Some(Command::Collector(mode))) => collector::run(mode),
         Ok(None) => 0,
         Err(e) => {
-            eprintln!("manytop: {e}");
+            eprintln!("manytop: {e}\nTry '{help}' for usage and examples.");
             2
         }
     }

@@ -3,6 +3,15 @@ const PROBE: &str = env!("PROBE");
 mod app;
 mod canvas;
 mod cli;
+mod completion;
+mod scripts {
+    pub const BASH: &str = env!("BASH_SCRIPT");
+    pub const ZSH: &str = env!("ZSH_SCRIPT");
+    pub const FISH: &str = env!("FISH_SCRIPT");
+    pub const POWERSHELL: &str = env!("POWERSHELL_SCRIPT");
+    pub const NUSHELL: &str = env!("NUSHELL_SCRIPT");
+    pub const ELVISH: &str = env!("ELVISH_SCRIPT");
+}
 mod collector;
 mod stdio { pub use std::io::{read, write_all}; }
 mod delta;

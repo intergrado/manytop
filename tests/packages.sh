@@ -53,6 +53,13 @@ fail() {
     exit 1
 }
 
+check_completion() {
+    [ -s "$2" ] || fail "Missing $1 completion: $2"
+    "$binary" --completions "$1" > /tmp/generated-completion
+    [ "$(sha256sum < "$2")" = "$(sha256sum < /tmp/generated-completion)" ] ||
+        fail "Installed $1 completion differs from the executable"
+}
+
 case "$manager" in
     dnf)
         dnf -y --disable-repo='*' --setopt=install_weak_deps=False install "$archive"
@@ -77,10 +84,24 @@ case "$manager" in
         test -s "$dir/RUST-STDLIB-NOTICES.html"
         ;;
 esac
-if [ "$manager" != tar ]; then
+if [ "$manager" = tar ]; then
+    check_completion bash "$dir/completions/manytop.bash"
+    check_completion zsh "$dir/completions/_manytop"
+    check_completion fish "$dir/completions/manytop.fish"
+    check_completion powershell "$dir/completions/manytop.ps1"
+    check_completion nushell "$dir/completions/manytop.nu"
+    check_completion elvish "$dir/completions/manytop.elv"
+else
     [ "$installed" = "$version-1" ] || fail "Unexpected installed package version: $installed"
     test -s /usr/share/licenses/manytop/THIRD-PARTY-NOTICES.txt
     test -s /usr/share/licenses/manytop/RUST-STDLIB-NOTICES.html
+    bash_file=/usr/share/bash-completion/completions/manytop
+    fish_file=/usr/share/fish/vendor_completions.d/manytop.fish
+    zsh_file=/usr/share/zsh/site-functions/_manytop
+    if [ "$manager" = apt ]; then zsh_file=/usr/share/zsh/vendor-completions/_manytop; fi
+    check_completion bash "$bash_file"
+    check_completion zsh "$zsh_file"
+    check_completion fish "$fish_file"
 fi
 
 printf '%s  %s\n' "$binary_hash" "$binary" "$license_hash" "$license" | sha256sum -c
@@ -108,6 +129,9 @@ case "$manager" in
     tar) exit 0 ;;
 esac
 [ ! -e "$binary" ] && [ ! -e "$license" ] || fail 'Package removal left the executable or license behind.'
+for script in "$bash_file" "$zsh_file" "$fish_file"; do
+    [ ! -e "$script" ] || fail "Package removal left $script behind"
+done
 CONTAINER
 )
 

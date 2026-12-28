@@ -2,7 +2,22 @@
 # Install or stage one payload. Nothing in this step edits the linked image.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+
+install_completions() {
+    local share=$1
+    install -Dm644 completions/manytop.bash "$share/bash-completion/completions/manytop"
+    install -Dm644 completions/_manytop "$share/zsh/site-functions/_manytop"
+    install -Dm644 completions/manytop.fish "$share/fish/vendor_completions.d/manytop.fish"
+}
+
+# Cross-built packages already have a target-specific executable and notices.
+if [[ $1 == --completions ]]; then
+    install_completions "$2"
+    exit 0
+fi
+
 bin=$1 doc=$2 licenses=$3
+install_completions "${4:-$(dirname "$bin")/share}"
 install -Dm755 manytop "$bin/manytop"
 install -Dm644 LICENSE "$licenses/LICENSE"
 install -Dm644 README.md "$doc/README.md"

@@ -11,7 +11,7 @@ if [[ $headers == *INTERP* || $headers == *NEEDED* ]]; then
     exit 1
 fi
 root=build/stage/usr
-tools/install-files "$root/bin" "$root/share/doc/manytop" "$root/share/licenses/manytop"
+tools/install-files "$root/bin" "$root/share/doc/manytop" "$root/share/licenses/manytop" "$root/share"
 cmp manytop "$root/bin/manytop"
 tools/linux-packages build/stage dist "$version"
 archive=manytop-$version-linux-x86_64.tar.gz

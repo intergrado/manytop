@@ -89,6 +89,10 @@ def payload(platform, binary, target, version):
 
 
 def archive(platform, files, version):
+    files = files.copy()
+    for script in ("manytop.bash", "_manytop", "manytop.fish", "manytop.ps1", "manytop.nu", "manytop.elv"):
+        name = f"completions/{script}"
+        files[name] = Path(name).read_bytes()
     base = f"manytop-{version}-{platform}"
     windows = platform.startswith("windows-")
     path = DIST / (base + (".zip" if windows else ".tar.gz"))
@@ -156,6 +160,7 @@ def main():
         binary = args.artifacts/platform/"manytop" if cpu == "aarch64" else build_32bit(target)
         files = payload(platform, binary, target, version)
         stage = Path("build") / f"stage-{cpu}"
+        subprocess.run(["tools/install-files", "--completions", stage / "usr/share"], check=True)
         for name, data in files.items():
             dest = ("bin" if name == "manytop" else
                     "share/doc/manytop" if name in DOCS else "share/licenses/manytop")

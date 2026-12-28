@@ -53,8 +53,16 @@ The distribution packages install these files.
 | `/usr/bin/manytop` | Dashboard and collector |
 | `/usr/share/doc/manytop/` | README, protocol reference and demo screenshots |
 | `/usr/share/licenses/manytop/` | MIT license, third-party notices and Rust standard library notices |
+| `/usr/share/bash-completion/completions/manytop` | Bash completion for bash-completion |
+| `/usr/share/zsh/site-functions/_manytop` | Zsh completion on Fedora and Arch |
+| `/usr/share/zsh/vendor-completions/_manytop` | Zsh completion on Debian and Ubuntu |
+| `/usr/share/fish/vendor_completions.d/manytop.fish` | Fish completion |
+
+Every portable archive includes a `completions/` directory with Bash, Zsh, Fish, PowerShell, Nushell and Elvish scripts. The executable can print each script, for example `manytop --completions powershell`.
 
 The build writes four archives and `SHA256SUMS` to `dist/`. The packages are unsigned. The RPM and DEB recommend the SSH client. The Arch package lists it as optional.
+
+Run `python3 -B tests/shell_completions.py ./manytop` to exercise Bash, Zsh and Fish. Run `python3 -B tests/other_shells.py ./manytop` with `pwsh`, `nu` (0.118+) and `elvish` on the path, or select individual shells with `--shell powershell`, `--shell nushell` or `--shell elvish`. These checks use private shell sessions and temporary SSH aliases.
 
 ## Test package installation
 
@@ -70,7 +78,7 @@ podman pull docker.io/library/alpine:latest
 make test-packages
 ```
 
-This rebuilds the release, installs via DNF, APT and pacman, and extracts the portable archive on Alpine. Each test checks the installed binary and license hashes, bundled notices, version, local CPU and memory report, demo and collector protocol. Package tests also remove ManyTop and check that its executable and license are gone. Run `tests/packages.sh dist 0.7.0` to test the existing artifacts without rebuilding.
+This rebuilds the release, installs via DNF, APT and pacman, and extracts the portable archive on Alpine. Each test checks the installed binary and license hashes, bundled notices, version, local CPU and memory report, demo and collector protocol. It also compares each installed completion script with the executable's output. Package tests then remove ManyTop and check that the executable, license and scripts are gone. Run `tests/packages.sh dist 0.8.0` to test the existing artifacts without rebuilding.
 
 ## Build the complete release
 
@@ -109,7 +117,7 @@ python3 -B tests/native.py build/stage-armv7hf/usr/bin/manytop --runner qemu-arm
 
 ## Build settings
 
-- `make install` defaults to `PREFIX=$HOME/.local`. Set `PREFIX` to change the destination, or `DESTDIR` to stage a filesystem tree.
+- `make install` defaults to `PREFIX=$HOME/.local` and `DATADIR=$(PREFIX)/share`. Set `PREFIX` to change the destination, or `DESTDIR` to stage a filesystem tree. Completions use `DATADIR` with the Bash, Zsh `site-functions` and Fish paths above. For a user install, include `$HOME/.local/share/zsh/site-functions` in Zsh's `fpath` before `compinit`.
 - `make toolchain` verifies the pinned downloads and [independently reproduced compiler hash](https://github.com/anthropics/rattle/issues/13). Set `RATTLE` and `RATTLE_LIB` to select a local compiler and its `rattle/library` directory. The matching `LICENSE` and `NOTICE` must sit beside `library`. Run `make clean` after changing toolchains.
 - The Rust standard library notices come from the matching `rust-docs` component. Set `RUST_STD_NOTICES` to its `COPYRIGHT-library.html` if installed outside the Rust sysroot.
 - `SOURCE_DATE_EPOCH` defaults to the current commit's timestamp in seconds, or 1 outside Git. To repeat a package build, reuse the same input files, timestamp and tool versions. Select local builder images through `MANYTOP_ARCH_IMAGE` and `MANYTOP_DEB_IMAGE`. The Arch container uses a fixed working directory for its build metadata.

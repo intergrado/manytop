@@ -164,13 +164,20 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("executable", type=Path)
     parser.add_argument("--runner", help="Linux user-mode CPU emulator")
-    parser.add_argument("--version", default="0.7.0")
+    parser.add_argument("--version", default="0.8.0")
     args = parser.parse_args()
     command = [str(args.executable.resolve())]
     if args.runner:
         command.insert(0, args.runner)
     print(platform.system(), platform.machine(), args.runner or "native execution", flush=True)
     check(invoke(command, "--version") == [f"manytop {args.version}"], "unexpected version")
+    help_text = "\n".join(invoke(command, "--help"))
+    check("Usage:" in help_text and "--completions" in help_text, "missing CLI help")
+    for shell in ("bash", "zsh", "fish", "powershell", "nushell", "elvish"):
+        script = "\n".join(invoke(command, "--completions", shell))
+        check("--complete" in script, f"missing {shell} completion provider")
+    options = invoke(command, "--complete", "--backend", "--current=n")
+    check(len(options) == 1 and options[0].startswith("native\t"), "backend completion")
     check(invoke(command, "--collector", "--protocol") == ["rackfinch/1"], "collector protocol")
     host(invoke(command, "--collector", "--once")[0])
     invoke(command, "--collector", data=b"bad\n", status=1)

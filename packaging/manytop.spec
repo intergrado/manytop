@@ -28,5 +28,8 @@ cp -a -- "$MANYTOP_PAYLOAD/." "%{buildroot}/"
 %files
 %defattr(-,root,root,-)
 %{_bindir}/manytop
+%{_datadir}/bash-completion/completions/manytop
+%{_datadir}/zsh/site-functions/_manytop
+%{_datadir}/fish/vendor_completions.d/manytop.fish
 %doc %{_docdir}/manytop
 %license %{_licensedir}/manytop

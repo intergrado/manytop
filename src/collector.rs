@@ -3,24 +3,33 @@
 use crate::stdio as io;
 use crate::{delta, host_stats, os, process_stats};
 
-pub const VERSION: &str = "manytop 0.7.0";
+pub const VERSION: &str = "manytop 0.8.0";
 // Keep the existing wire identifier so pre-rename consoles can find this collector.
 pub const PROTOCOL: &str = "rackfinch/1";
-pub const USAGE: &str = "usage: manytop --collector [--once | --protocol]";
+pub const USAGE: &str = "Usage: manytop --collector [--once | --protocol | --help]";
 pub const HELP: &str = "\
-manytop --collector  ·  CPU, memory and process counters
+ManyTop collector - serve local CPU, memory and process counters
 
-Send one command per line on stdin. Responses go to stdout.
-  g   Host counters (one TT1 line)
+Usage: manytop --collector [--once | --protocol | --help]
+
+Options:
+  --once         Print one raw host sample (TT1) and exit.
+  --protocol     Print the protocol identifier and exit.
+  -h, --help     Show this help and exit.
+
+Without options, send one request per line on stdin. Replies go to stdout.
+  g   Host counters (TT1)
   p   Full process list (TP1, TPR records, TPE)
-  d   Process changes since the last p or d (also permits TPK records)
-  x   Forget the previous process list, no reply
-  q   Exit, like closing stdin
+  d   Changes since the last p or d (also permits TPK references)
+  x   Forget the previous process list without replying
+  q   Exit cleanly. Closing stdin also ends the session.
 
-  --once       Write a single host record and exit
-  --protocol   Print the protocol identifier and exit
+Examples:
+  manytop --collector --once
+  printf 'g\\np\\nq\\n' | manytop --collector
 
-Example    printf 'g\\np\\n' | manytop --collector";
+Use manytop --once for a human-readable report with percentages.
+Exits with 0 on success, 1 on request or I/O errors, 2 on invalid options.";
 
 pub enum Mode { Stream, Sample, Protocol, Help }
 

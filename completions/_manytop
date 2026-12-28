@@ -1,0 +1,31 @@
+#compdef manytop
+
+_manytop() {
+    local -a args replies values display
+    local row value detail
+    (( CURRENT <= 2 )) || args=("${(@Q)words[2,CURRENT-1]}")
+    replies=("${(@f)$(command manytop --complete "${args[@]}" "--current=${(Q)PREFIX}" 2>/dev/null)}")
+    for row in "${replies[@]}"; do
+        [[ -n $row ]] || continue
+        value=${row%%$'\t'*}
+        detail=${row#*$'\t'}
+        if [[ $value == @files ]]; then
+            [[ $detail != --file= ]] || compset -P '--file='
+            # _files performs shell expansion on path components. Do not
+            # hand it command substitutions from an unfinished command.
+            [[ $PREFIX != *['$`(']* ]] || return 1
+            _files
+            return
+        fi
+        values+=("$value")
+        display+=("$value  $detail")
+    done
+    compadd -d display -a values
+}
+
+# Support both fpath autoloading and sourcing after compinit.
+if [[ $funcstack[1] == _manytop ]]; then
+    _manytop "$@"
+else
+    compdef _manytop manytop
+fi

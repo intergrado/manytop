@@ -14,6 +14,7 @@ const PROBE: &str = concat!(
 
 include!(concat!(env!("OUT_DIR"), "/modules.rs"));
 mod collector;
+mod scripts;
 mod stdio;
 
 #[cfg(any(not(target_os = "linux"), test))]

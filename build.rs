@@ -7,7 +7,7 @@ use std::io;
 use std::path::PathBuf;
 
 const MODULES: &[&str] = &[
-    "app", "canvas", "cli", "delta", "demo", "feed", "input", "keys", "layout", "metrics", "plot",
+    "app", "canvas", "cli", "completion", "delta", "demo", "feed", "input", "keys", "layout", "metrics", "plot",
     "process", "rates", "table", "tile", "ui",
 ];
 
@@ -64,6 +64,7 @@ fn main() -> io::Result<()> {
             "portable",
             "process_stats",
             "stdio",
+            "scripts",
         ] {
             fs::copy(format!("src/{name}.rs"), out.join(format!("{name}.rs")))?;
         }

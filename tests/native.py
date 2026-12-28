@@ -4,9 +4,11 @@ import os
 from pathlib import Path
 import platform
 import re
+import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
 
@@ -133,6 +135,31 @@ def check_unix_terminal(command):
     check(unittest.TextTestRunner().run(suite).wasSuccessful(), "terminal integration checks failed")
 
 
+def check_ssh(command):
+    with tempfile.TemporaryDirectory(prefix="rackfinch test ") as work:
+        root = Path(work)
+        fixture = root / ("ssh.exe" if os.name == "nt" else "ssh")
+        marker = root / "marker"
+        binary = root / ("rackfinch.exe" if os.name == "nt" else "rackfinch")
+        shutil.copy2(command[-1], binary)
+        subprocess.run(["rustc", "--edition=2024", Path(__file__).parent / "fixtures" / "ssh.rs",
+                        "-o", fixture], check=True, timeout=90)
+        env = dict(os.environ, PATH=work + os.pathsep + os.environ["PATH"],
+                   RF_TEST_EXE=str(binary), RF_SSH_MARKER=str(marker))
+        env.pop("RF_SSH_RUNNER", None)
+        env.pop("RF_SSH_CLIENT", None)
+        if len(command) > 1:
+            env["RF_SSH_RUNNER"] = command[0]
+        if client := shutil.which("ssh"):
+            env["RF_SSH_CLIENT"] = client
+        result = subprocess.run([*command[:-1], binary, "--once", "--backend", "native",
+                                 "rackfinch-fixture.invalid"], cwd=work, env=env,
+                                capture_output=True, timeout=25)
+        check(result.returncode == 0 and b", native)" in result.stdout and marker.exists(),
+              f"SSH fixture failed: {result.stdout[:300]!r} {result.stderr[:300]!r}")
+        print("SSH invocation, native session and client options passed", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("executable", type=Path)
@@ -156,6 +183,7 @@ def main():
     check(len(report) == 3 and all(re.search(r"CPU [0-9.]+%  MEM [0-9.]+% .+ native\)$", line)
                                    for line in report), "local name detection or local sampling failed")
     exercise_counters(command)
+    check_ssh(command)
     if os.name == "nt":
         from windows_console import exercise_console
         exercise_console(command[0])

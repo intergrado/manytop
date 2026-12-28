@@ -210,7 +210,8 @@ impl Feed {
             panel.state = State::Connecting;
         } else {
             let cmd = if !panel.target.local { "ssh" } else if panel.source == Source::Native { "rackfinch" } else { "sh" };
-            let message = if err == 2 { format!("{cmd} not found in PATH") }
+            let message = if err == -2 { "The shell probe requires Linux. Use native collection.".to_string() }
+                else if err == 2 { format!("{cmd} not found in PATH") }
                 else { format!("Cannot start {cmd} (error {err})") };
             self.fail(panel, now, &message);
         }
@@ -253,6 +254,8 @@ impl Feed {
     fn ingest(&mut self, panel: &mut Panel, now: u64, bytes: &[u8]) -> bool {
         for &byte in bytes {
             if byte == b'\n' {
+                // A Windows shell or transport may use CRLF record endings.
+                if self.line.last() == Some(&b'\r') { self.line.pop(); }
                 // Login banners may precede the first sample.
                 if self.previous.is_none() && self.line == b"RF1 native" {
                     if self.backend == Backend::Shell { return false; }

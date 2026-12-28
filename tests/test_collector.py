@@ -115,6 +115,21 @@ class Collector(Terminal, MockSSH):
         self.assertIn(b"rackfinch.exe", output)
         self.assertEqual((self.directory / "hosts").read_text().splitlines(), ["win-missing"])
 
+    def test_crlf_host_and_process_responses(self):
+        self.program.write_text(r"""#!/bin/sh
+while read -r op; do
+    case "$op" in
+      g) printf 'TT1 200 30 8192 4096 1 200 30\r\n' ;;
+      p|d) printf 'TP1 100 100 1024\r\nTPR 2 3 4 5 1 A native-task\r\nTPE\r\n' ;;
+    esac
+done
+""")
+        self.program.chmod(0o700)
+        with self.tty("local-script") as (master, _, _proc):
+            self.frame(master, b"\r")
+            time.sleep(0.35)
+            self.assertIn("native-task", self.frame(master))
+
     def test_wrong_version_falls_back_without_consuming_first_poll(self):
         self.program.write_text("#!/bin/sh\nread -r ignored\necho 'rackfinch/999'\n")
         self.program.chmod(0o700)

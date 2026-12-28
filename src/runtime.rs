@@ -176,9 +176,9 @@ impl Peer {
         if program != "ssh" && program != "sh" {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        #[cfg(windows)]
+        #[cfg(not(target_os = "linux"))]
         if program == "sh" {
-            return Err(io::ErrorKind::NotFound.into());
+            return Err(io::ErrorKind::Unsupported.into());
         }
         let mut command = Command::new(program);
         command
@@ -270,6 +270,7 @@ pub fn rf_start(slot: usize, args: &[u8]) -> i32 {
                 0
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => 2,
+            Err(error) if error.kind() == io::ErrorKind::Unsupported => -2,
             Err(error) => error.raw_os_error().unwrap_or(-1),
         }
     })

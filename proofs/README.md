@@ -1,16 +1,16 @@
 # ManyTop proof coverage
 
-Rattle checks **385 of 439 named production functions (87.7%)**. There are two different kinds of evidence.
+ManyTop 0.14 upgrades **109 of the 201 safety-only functions from 0.13** to total contracts. Both releases have 439 named Rattle functions. Combined coverage remains at 385 functions (87.7%).
 
 | Guarantee | Functions | Share |
 | --- | ---: | ---: |
-| Totality and explicit postconditions | 184 | 41.9% |
-| Additional functions checked for safety | 201 | 45.8% |
+| Totality and explicit postconditions | 293 | 66.7% |
+| Additional functions checked for safety | 92 | 21.0% |
 | Outside the current proof | 54 | 12.3% |
 
 The totality checks show that the modeled computation terminates, cannot panic and meets its written postcondition. Some postconditions specify an exact result, others bound a value or describe a state change. A safety proof checks the language's safety obligations, including ordinary arithmetic, indexing and call preconditions. It can allow a panic, nontermination, I/O or a wrong result. The application proofs assume the declared contracts at the platform boundary.
 
-The counts cover function definitions and methods under `src/*.rt` across all supported platforms. A function used on multiple systems counts once. The inventory excludes foreign declarations, generated functions and test modules. The percentage measures functions, not lines, paths or features. The previous release tracked only total contracts, so its comparable figure was 102 of 369.
+The counts cover function definitions and methods under `src/*.rt` across all supported platforms. A function used on multiple systems counts once. The inventory excludes foreign declarations, generated functions and test modules. These percentages measure functions. A short conversion and a large event loop carry equal weight. The 293 total functions include 166 standalone contracts and 127 checked in application context.
 
 ## Reproduce the checks
 
@@ -26,7 +26,14 @@ The inventory checks the manifest only. The proof command builds the theorem and
 
 ## What is proved
 
-The standalone libraries contain 166 total functions. The other 18 total functions are checked alongside the surrounding application. Examples include the input decoder, tile geometry, CPU and memory point selection, and polling interval updates.
+Examples of the guarantees and their limits follow.
+
+- **Live data.** The panel proof tracks history limits, timestamps, CPU warm-up and reset behavior. The process reader checks snapshot and baseline transitions. The delta encoder proves termination and line framing. Its separate step contract requires identical bytes before reusing a row. The encoder theorem alone does not establish full stream round-trip equivalence.
+- **Display.** Canvas proofs cover cell writes, hit-test priority and dimensions. Higher-level drawing proofs constrain geometry, preserved state and clipping. They do not specify every pixel. The summary proof checks the host and utilization prefix of live reports and the fallback message for offline hosts.
+- **Parsing and sampling.** Contracts cover Linux counters, CPU clock arithmetic, memory and percentage formatting, completion suggestions and option validation. Some parser contracts describe accepted records without proving that every valid input is accepted.
+- **Platform effects.** Among the 92 functions without total contracts, 58 permit unrestricted I/O or process effects. Another 19 have explicit postconditions on return, including bounds on Windows input counts and exact worker buffer transfers. The other 15 have the default safety guarantee. These functions include calls to OS services, synchronization, user-supplied callbacks and library routines whose termination cannot be inferred. Assuming those calls always succeed or return would weaken the evidence.
+
+### Standalone libraries
 
 | Library | Functions | Examples |
 | --- | ---: | --- |
@@ -63,11 +70,11 @@ The [build plan](../tools/proof_plan.py) stages production modules directly, rep
 | [win_event_api.rt](../src/win_event_api.rt) | 4 | Creating, borrowing, signaling and closing the Windows event |
 | [tls.rt](../src/tls.rt) | 2 | Thread-local session storage and timer |
 
-These are library-level proofs under Rattle's model. They do not prove OS behavior, SSH transport, resource availability, thread scheduling, raw ABI layouts, or the native Rust and C portions. They do not establish that the portable compiler translation preserves every property. The shipped executable still links with `--unproved` and has no end-to-end verdict. See the [upstream threat model](https://github.com/anthropics/rattle/blob/main/rattle/docs/THREAT_MODEL_DETAILS.md).
+The totality claims are subject to Rattle's execution model, including its resource and scheduling assumptions. They do not rule out an abort caused by exhausted stack or memory. These are library-level proofs. They do not prove OS behavior, SSH transport, resource availability, thread scheduling, raw ABI layouts, or the native Rust and C portions. They do not establish that the portable compiler translation preserves every property. The shipped executable still links with `--unproved` and has no end-to-end verdict. See the [upstream threat model](https://github.com/anthropics/rattle/blob/main/rattle/docs/THREAT_MODEL_DETAILS.md).
 
 ## Changing a proof
 
 1. Keep total contracts in a pure module where practical. Add a `#[total]` annotation and a substantive multiline `ensures` block per function. For a module with both kinds of contract, register it in `MIXED` in [the checker](../tools/proofs.py). Never assume a property of a platform return value just to close a proof.
-2. Place specifications and invariants under `proofs/<module>/specs/` and `proofs/<module>/proofs/`. See the [decimal parser](wire/specs/Lib.antt) and its [loop invariants](wire/proofs/Invariants.antt). The default proof tactic is in [Lib.antt](Lib.antt). Declare dependencies in the build plan.
+2. Place specifications and invariants under `proofs/<module>/specs/` and `proofs/<module>/proofs/`. See the [decimal parser](wire/specs/Lib.antt) and its [loop invariants](wire/proofs/Invariants.antt). The default proof tactic is in [Lib.antt](Lib.antt). Declare dependencies in the build plan. Application proof fragments live in [app](app/) by feature, with platform-specific subdirectories where needed. The build plan assembles one AnTT module per target, combining imports and selecting the corresponding crate name for shared declarations. The manifest also pins these inputs.
 3. Review `make proof-inventory`. For intentional changes run `python3 -B tools/proofs.py --record` and inspect the [manifest diff](coverage.txt). This records contract digests, imported interfaces and source counts. It does not prove any code.
 4. Run `make proof` and `make test`. [CI](../.github/workflows/proofs.yml) checks against the base commit and rejects lost functions or a downgrade from totality to safety. A deliberate rename needs an explicit migration. Contract digests make specification changes visible in review. Reviewers must still assess their strength.

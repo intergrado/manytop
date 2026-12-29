@@ -1,0 +1,28 @@
+from std.Bool use Bool, cond
+from native.Bool use eqb, ltb
+pub from Rattle.core.specs.Numbers.Decimal use of_natural as stream-decimal
+pub from Rattle.manytop_options.types use Backend as stream-Backend
+from Prim.Native.Nat use min, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌
+from std.List use List, [], ◌++◌, ◌∷◌
+pub from Rattle.manytop_proc_rules.types use Count as stream-Count
+pub from native.List use get_elem? as stream-get
+
+-- Half-up rounding in KiB, then exactly one fractional digit.
+abbrev pub stream-amount : ℕ → ℕ → List ℕ
+stream-amount kib unit =
+  let scaled = min 18446744073709551615 ((kib * 10 + unit / 2) / unit) in
+  stream-decimal (scaled / 10) ++ [ 46 ] ++ stream-decimal (scaled % 10)
+
+-- A pending request takes precedence over first-sample and refresh delays.
+abbrev pub stream-due : ℕ → Bool → Bool → ℕ → ℕ → ℕ
+stream-due poll pending first_pair previous_hz interval =
+  let delay = cond first_pair (cond (eqb previous_hz 0) interval 1000) interval in
+  cond pending (min 18446744073709551615 (poll + 8000))
+    (cond (eqb poll 0) 0 (min 18446744073709551615 (poll + delay)))
+
+-- Wire names are graphic ASCII. Escape codes, spaces and non-ASCII bytes
+-- each occupy one underscore, independent of any UTF-8 character boundaries.
+abbrev pub stream-name : List ℕ → List ℕ → List ℕ
+stream-name [] prefix = prefix
+stream-name (c ∷ rest) prefix =
+  stream-name rest (prefix ++ [ cond (ltb c 33) 95 (cond (ltb 126 c) 95 c) ])

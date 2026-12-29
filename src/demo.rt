@@ -6,7 +6,17 @@ use crate::process::Row;
 use crate::drawing::{wave, share};
 use crate::schedule::{deadline, milliseconds};
 
-fn processes(panel: &mut Panel, tick: usize, now: u64) {
+#[total]
+fn processes(panel: &mut Panel, tick: usize, now: u64)
+    ensures {
+        (panel.new.target ≡ panel.old.target) × (panel.new.stats ≡ panel.old.stats)
+        × (panel.new.state ≡ panel.old.state) × (panel.new.source ≡ panel.old.source)
+        × (panel.new.error ≡ panel.old.error) × (panel.new.retry_at ≡ panel.old.retry_at)
+        × (panel.new.history ≡ panel.old.history) × (panel.new.sampled_at ≡ panel.old.sampled_at)
+        × (panel.new.processes.updated ≡ now) × (panel.new.processes.message ≡ [])
+        × (length panel.new.processes.rows ≡ 48)
+    }
+{
     let names = ["renderer", "compiler", "indexer", "preview", "worker", "encoder",
                  "sync", "scheduler", "database", "shell", "logger", "queue"];
     let mut total = 0u64;
@@ -46,7 +56,18 @@ fn noise(t: usize, seed: usize) -> i32
     (x % 101) as i32 - 50
 }
 
-fn stats(index: usize, tick: usize) -> Stats {
+#[total]
+fn stats(index: usize, tick: usize) -> Stats
+    ensures {
+        (result.mem ≤ 1000) × (result.used_kib ≡ result.total_kib * result.mem / 1000)
+        × (length result.cores ≡ result.cpus)
+        × (busy : ℕ) × (result.cpu ≡ Some busy) × (busy ≤ 1000)
+        × (((index % 4 ≡ 0) × (result.cpus ≡ 8) × (result.total_kib ≡ 33554432))
+          ⊎ ((index % 4 ≡ 1) × (result.cpus ≡ 4) × (result.total_kib ≡ 16777216))
+          ⊎ ((index % 4 ≡ 2) × (result.cpus ≡ 16) × (result.total_kib ≡ 67108864))
+          ⊎ ((index % 4 ≡ 3) × (result.cpus ≡ 12) × (result.total_kib ≡ 33554432)))
+    }
+{
     let t = tick.wrapping_add(index.wrapping_mul(71));
     let a = wave(t, 87) as i32;
     let b = wave(t, 30) as i32;
@@ -78,7 +99,12 @@ fn stats(index: usize, tick: usize) -> Stats {
     }
 }
 
-pub fn seed(count: usize, now: u64, interval: u64) -> Vec<Panel> {
+#[total]
+pub fn seed(count: usize, now: u64, interval: u64) -> Vec<Panel>
+    ensures {
+        length result ≡ min count 64
+    }
+{
     let names = ["atlas", "birch", "cinder", "delta", "equinox", "fjord", "grove", "helios"];
     let mut panels = Vec::new();
     for index in 0..count.min(crate::cli::MAX_HOSTS) {
@@ -94,7 +120,13 @@ pub fn seed(count: usize, now: u64, interval: u64) -> Vec<Panel> {
     panels
 }
 
-pub fn advance(panels: &mut [Panel], tick: usize, now: u64, interval: u64) {
+#[total]
+pub fn advance(panels: &mut [Panel], tick: usize, now: u64, interval: u64)
+    ensures {
+        (length panels.new ≡ length panels.old)
+        × specs.display-refreshed now panels.new
+    }
+{
     for (index, panel) in panels.iter_mut().enumerate() {
         let i = tick.wrapping_add(HISTORY - 1);
         let stamp = deadline(panel.history.last().map(|p| p.at).unwrap_or(0), milliseconds(interval));

@@ -37,7 +37,12 @@ struct Reader {
 }
 
 impl Reader {
-    fn new() -> (SyncSender<Vec<u8>>, Self) {
+    #[total]
+    fn new() -> (SyncSender<Vec<u8>>, Self)
+        ensures {
+            (result.1.start ≡ 0) × (length result.1.pending ≡ 0)
+        }
+    {
         let (sender, queue) = mpsc::sync_channel(4);
         (
             sender,

@@ -1,0 +1,56 @@
+pub from Rattle.std.specs.Collections.BTree use entries as intel-entries
+pub from Rattle.core.specs.Text.Str.Pattern use Trims as os-trims
+pub from Rattle.core.specs.Text.Char use is_whitespace as os-space
+from Rattle.manytop_platform_rules.specs use total as os-sum
+pub from Rattle.core.specs.Numbers.Decimal use of_natural as os-decimal
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌
+from std.List use ◌++◌, List, [], ◌∷◌
+from native.List use length, take, drop, get_elem?
+from native.Bool use eqb, ltb, leb
+from std.Bool use Bool, cond, not, ◌||◌
+from RattleGenerated.Prelude use Option, Some, None
+
+-- Reject resets, frequency changes and overflow before rounding the combined cycles.
+abbrev pub os-weighted : List (ℕ × ℕ × ℕ) → List (ℕ × ℕ × ℕ) → ℕ → ℕ → Option ℕ
+os-weighted [] [] weight divisor =
+  let rounded = weight + divisor / 2 in
+  let mhz = rounded / divisor in
+  cond (eqb divisor 0 || ltb 340282366920938463463374607431768211455 rounded
+    || eqb mhz 0 || ltb 20000 mhz) None (Some mhz)
+os-weighted [] (y ∷ ys) weight divisor = None
+os-weighted (x ∷ xs) [] weight divisor = None
+os-weighted (x ∷ xs) (y ∷ ys) weight divisor =
+  let w = weight + (y.1 - x.1) * y.0 in
+  let d = divisor + (y.2 - x.2) * 1000 in
+  let limit : ℕ = 340282366920938463463374607431768211455 in
+  cond (not (eqb x.0 y.0) || eqb y.0 0 || ltb y.1 x.1 || ltb y.2 x.2 || ltb limit w || ltb limit d)
+    None (os-weighted xs ys w d)
+
+abbrev pub os-clock : List (ℕ × ℕ × ℕ) → List (ℕ × ℕ × ℕ) → Option ℕ
+os-clock prior current = cond (eqb (length prior) (length current)) (os-weighted prior current 0 0) None
+
+-- One total and one idle count per four kernel state counters, in CPU order.
+abbrev pub os-cores : ℕ → List ℕ → List (ℕ × ℕ) → Option (List (ℕ × ℕ))
+os-cores zero words cores = Some cores
+os-cores (suc left) words cores =
+  let cpu = take 4 words in
+  let sum = os-sum cpu 0 in
+  elim (get_elem? cpu 2) [
+    None ↦ None
+  | Some idle ↦ cond (ltb 18446744073709551615 sum) None
+      (os-cores left (drop 4 words) (cores ++ [ (sum, idle) ]))
+  ]
+
+-- Entries begin with a little-endian frequency followed by an ignored voltage.
+abbrev os-word32 : List ℕ → ℕ
+os-word32 [ a, b, c, d ] = a + 256 * b + 65536 * c + 16777216 * d
+os-word32 _ = 0
+
+abbrev pub os-table : ℕ → List ℕ → List ℕ → Bool → ℕ → Option (List ℕ)
+os-table zero bytes table hz last = Some table
+os-table (suc left) bytes table hz last =
+  let word = os-word32 (take 4 (take 8 bytes)) in
+  let units = cond (eqb (length table) 0) (leb 100000000 word) hz in
+  let khz = cond units (word / 1000) word in
+  cond (leb khz last || ltb khz 100000 || ltb 10000000 khz)
+    None (os-table left (drop 8 bytes) (table ++ [ khz ]) units khz)

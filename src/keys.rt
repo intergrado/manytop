@@ -7,7 +7,41 @@ use crate::ui::View;
 pub use crate::interaction::Action;
 use crate::interaction::{Change, Click, Command, Gesture, gesture, shortcut};
 
-fn act(view: &mut View, key: u8, grid: Grid, count: usize) -> Action {
+#[total]
+fn act(view: &mut View, key: u8, grid: Grid, count: usize) -> Action
+    ensures {
+        (view.new.frozen ≡ view.old.frozen)
+        × ((view.new.help ≢ view.old.help) ↔ (key ≡ 63))
+        × ((view.new.zoom ≢ view.old.zoom) ↔ ((view.old.help ≡ false)
+            × ((key ≡ 13) ⊎ (key ≡ 10) ⊎ (key ≡ 122))))
+        × ((view.new.selected ≢ view.old.selected) → ((view.new.process_page ≡ 0)
+            × ((view.new.selected < count) ⊎ ((count ≡ 0) × (view.new.selected ≡ 0)))))
+        × ((view.new.zoom ≢ view.old.zoom) → (view.new.process_page ≡ 0))
+        × (((view.old.help ≡ true) × (key ≢ 63)) → (view.new ≡ view.old))
+        × ((view.old.help ≡ false) → (
+            ((key ≡ 103) → (view.new.selected ≡ 0))
+            × ((key ≡ 71) → (view.new.selected ≡ count - 1))
+            × (((49 ≤ key) × (key ≤ 57) × (key ≤ count + 48)) → (view.new.selected + 49 ≡ key))
+            × (((view.old.selected < count) × ((key ≡ 9) ⊎ (key ≡ 108))) →
+                (view.new.selected ≡ (view.old.selected + 1) % count))
+            × (((view.old.selected < count) × (key ≡ 104)) →
+                (view.new.selected ≡ (view.old.selected + count - 1) % count))))
+        × ((result ≢ specs.display-Action.None) → (view.new ≡ view.old))
+        × elim result [
+            specs.display-Action.Quit ↦ (key ≡ 113) ⊎ (key ≡ 81) ⊎ (key ≡ 3) ⊎ (key ≡ 4)
+          | specs.display-Action.Redraw ↦ key ≡ 12
+          | specs.display-Action.Retry ↦ (view.old.help ≡ false) × ((key ≡ 114) ⊎ (key ≡ 82))
+          | specs.display-Action.Freeze ↦ (view.old.help ≡ false) × ((key ≡ 32) ⊎ (key ≡ 112))
+          | specs.display-Action.Interval up ↦ (view.old.help ≡ false) × elim up [
+                true ↦ (key ≡ 43) ⊎ (key ≡ 61)
+              | false ↦ (key ≡ 45) ⊎ (key ≡ 95)
+            ]
+          | specs.display-Action.None ↦ (key ≢ 113) × (key ≢ 81) × (key ≢ 3) × (key ≢ 4)
+                × (key ≢ 12) × ((view.old.help ≡ true) ⊎ ((key ≢ 114) × (key ≢ 82)
+                    × (key ≢ 32) × (key ≢ 112) × (key ≢ 43) × (key ≢ 61) × (key ≢ 45) × (key ≢ 95)))
+        ]
+    }
+{
     let change = match shortcut(key, view.help, view.zoom, count) {
         Command::Send(action) => return action,
         Command::Help => Change::Help,
@@ -31,10 +65,42 @@ pub struct Pointer {
 }
 
 impl Pointer {
-    pub fn new() -> Self { Self { last: None } }
+    #[total]
+    pub fn new() -> Self
+        ensures {
+            result.last ≡ None
+        }
+    {
+        Self { last: None }
+    }
 
+    #[total]
     pub fn handle(&mut self, event: Event, now: u64, view: &mut View, grid: Grid,
-                  count: usize, scene: Option<&Canvas>) -> Action {
+                  count: usize, scene: Option<&Canvas>) -> Action
+        ensures {
+            (view.new.frozen ≡ view.old.frozen)
+            × ((result ≢ specs.display-Action.None) → (view.new ≡ view.old))
+            × elim event [
+                specs.display-Event.Key key ↦ ((key ≡ 12) × (self.new.last ≡ self.old.last)
+                    × (result ≡ specs.display-Action.Redraw))
+                    ⊎ ((key ≢ 12) × (self.new.last ≡ None) × ((view.new.help ≢ view.old.help) ↔ (key ≡ 63)))
+              | specs.display-Event.Mouse button x y ↦
+                    (((grid.width ≤ x) ⊎ (grid.height ≤ y)) → ((self.new.last ≡ None)
+                        × (view.new ≡ view.old) × (result ≡ specs.display-Action.None)))
+                    × (((button ≡ 2) × (x < grid.width) × (y < grid.height)) →
+                        ((view.new.help ≡ false) × (view.new.selected ≡ view.old.selected)
+                            × (view.new.zoom ≡ true ↔ (view.old.zoom ≡ true) × (view.old.help ≡ true))))
+                    × elim self.new.last [
+                        None ↦ (button ≢ 0) → (view.new.selected ≡ view.old.selected)
+                            ⊎ (button ≡ 64) ⊎ (button ≡ 65)
+                      | Some click ↦ (button ≡ 0) × (x < grid.width) × (y < grid.height)
+                            × (view.old.help ≡ false) × (click.at ≡ now) × (click.x ≡ x) × (click.y ≡ y)
+                            × (click.index ≡ view.new.selected) × (view.new.zoom ≡ view.old.zoom)
+                            × (view.new.process_page ≡ view.old.process_page)
+                    ]
+            ]
+        }
+    {
         let control = match event {
             Event::Mouse(0, x, y) => scene.and_then(|frame| frame.key_at(x, y)),
             _ => None,

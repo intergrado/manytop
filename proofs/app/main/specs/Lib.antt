@@ -1,0 +1,16 @@
+pub from Rattle.manytop_platform_rules.specs use clean as main-clean
+pub from Rattle.core.specs.Text.Utf8 use IsUtf8 as main-utf8
+pub from native.List use replicate as main-fill
+pub from Rattle.manytop_wire.specs use destination as cli-destination
+pub from native.List use get_elem? as main-get, get_or as main-at
+from Prim.Native.Nat use ℕ, ◌/◌, ◌%◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from Rattle.core.specs.Numbers.Decimal use of_natural as num
+
+-- The leading CPU and memory fields are always expressed in tenths of a percent.
+abbrev pub main-percent : ℕ → List ℕ
+main-percent n = num (n / 10) ++ [ 46 ] ++ num (n % 10) ++ [ 37 ]
+
+abbrev pub main-live : List ℕ → ℕ → ℕ → List ℕ
+main-live name cpu memory = name ++ [ 32, 32, 67, 80, 85, 32 ] ++ main-percent cpu
+    ++ [ 32, 32, 77, 69, 77, 32 ] ++ main-percent memory ++ [ 32, 32 ]

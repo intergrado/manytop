@@ -1,0 +1,21 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.manytop_windows.crate.given use win_input-key-given, win_input-mouse-given
+from Prim.Native.Nat use ℕ, ◌<◌, ◌+◌, ◌-◌, ◌*◌, ◌≤◌
+from std.Path use ◌≡◌
+from native.List use length, get_or
+
+abbrev pub win_input-key {𝓁} : win_input-key-given {𝓁, _}
+win_input-key = record {
+  emit = λ now. (now.done ≤ now.count)
+    × (length now.bytes.old ≡ length now.args.bytes.old + now.done)
+    × ((i : ℕ) → i < length now.args.bytes.old → get_or now.bytes.old i 0 ≡ get_or now.args.bytes.old i 0);
+  emit-measure = λ now. now.count - now.done;
+}
+
+abbrev pub win_input-mouse {𝓁} : win_input-mouse-given {𝓁, _}
+win_input-mouse = record {
+  loop-byte = λ it. (length it.bytes.old + length it.byte-iterator ≡ length it.args.bytes.old + length it.report)
+    × (length it.args.bytes.old ≤ length it.bytes.old);
+}

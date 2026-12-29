@@ -72,6 +72,36 @@ class Inventory(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "Lost proof coverage"):
                 proofs.check_base("a" * 40, "safety/m::new 1\n")
 
+    def test_only_new_promotions_can_replace_safety_entries(self):
+        baseline = "process::new old\nsafety/process::new 1\n"
+        promoted = "process::Reader.new old\nprocess::List.new new\n"
+        with patch.object(proofs.subprocess, "check_output", side_effect=[b"entry", baseline]):
+            proofs.check_base("a" * 40, promoted)
+        for regression in ["process::Reader.new old\n",
+                           "process::List.new new\nsafety/process::new 1\n"]:
+            with patch.object(proofs.subprocess, "check_output", side_effect=[b"entry", baseline]):
+                with self.assertRaisesRegex(SystemExit, "Lost proof coverage"):
+                    proofs.check_base("a" * 40, regression)
+
+    def test_total_contracts_are_distinct_for_each_impl(self):
+        source = """impl OWNER {
+    #[total]
+    pub fn new<'a>(value: &'a u64) -> u64
+        ensures {
+            result ≡ value.now
+        }
+    {
+        *value
+    }
+}
+"""
+        self.path.write_text("".join(source.replace("OWNER", x) for x in ("First", "Second")),
+                             encoding="utf-8")
+        _, manifest = proofs.inventory(self.root)
+        self.assertIn("example::First.new ", manifest)
+        self.assertIn("example::Second.new ", manifest)
+        self.assertEqual(proofs.summary(manifest), (2, 0, 2))
+
     def test_boundaries_are_pinned_and_never_credited(self):
         directory = self.root / "proofs/boundaries"
         directory.mkdir(parents=True)
@@ -95,6 +125,15 @@ class Inventory(unittest.TestCase):
                 self.assertEqual(source.read_bytes(), target.read_bytes())
             package = work / f"manytop_{system}"
             self.assertNotIn("unproved", (package / "BUILD.bazel").read_text())
+            if system != "unix":
+                inv = (package / "proofs/Invariants.antt").read_text()
+                self.assertEqual(inv.count("mod invariants "), 1)
+                self.assertIn(f"from Rattle.manytop_{system}.crate.given", inv)
+                self.assertIn("delta-pack-given", inv)
+                self.assertIn("layout-impl-Grid-new-given", inv)
+                self.assertEqual("win_input-key-given" in inv, system == "windows")
+                self.assertEqual("macos-clock_delta-given" in inv, system == "macos")
+                self.assertEqual("host_stats-memory_counters-given" in inv, system == "linux")
             if system == "linux":
                 source = (proofs.ROOT / "src/main.rt").read_text()
                 self.assertEqual(root.split("fn main()")[1], source.split("fn main()")[1])

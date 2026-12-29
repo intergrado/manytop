@@ -87,11 +87,26 @@ pub struct Options {
 
 // A destination is one SSH argument. Neither host files nor command arguments
 // are option lists or shell fragments, even after the "--" separator.
-pub fn valid_destination(dest: &str) -> bool {
+#[total]
+pub fn valid_destination(dest: &str) -> bool
+    ensures {
+        result ≡ specs.cli-destination dest.now
+    }
+{
     crate::wire::destination(dest.as_bytes())
 }
 
-fn append(targets: &mut Vec<Target>, name: &str, local: bool) -> Result<(), String> {
+#[total]
+fn append(targets: &mut Vec<Target>, name: &str, local: bool) -> Result<(), String>
+    ensures {
+        elim result [
+            Ok _ ↦ (specs.cli-destination name.now ≡ true) × (length targets.old < 64)
+              × (targets.new ≡ targets.old ++ [ record { name = name.now; local = local; } ])
+          | Err _ ↦ (targets.new ≡ targets.old)
+              × ((specs.cli-destination name.now ≡ false) ⊎ (64 ≤ length targets.old))
+        ]
+    }
+{
     if !valid_destination(name) {
         return Err("invalid destination. Use an SSH alias, hostname or user@host.".to_string());
     }

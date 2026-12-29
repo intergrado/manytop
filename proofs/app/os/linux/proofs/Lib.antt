@@ -1,0 +1,13 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.manytop_linux.crate.needs use linux_cpu-decimal_mhz-returns-in_err-mhz-goal, linux_cpu-decimal_mhz-returns-goal
+
+pub linux_cpu-decimal_mhz-returns-in_err-mhz {𝓁} : linux_cpu-decimal_mhz-returns-in_err-mhz-goal {𝓁}
+linux_cpu-decimal_mhz-returns-in_err-mhz known =
+  (known.match-split_once.value-field-0.now, known.match-split_once.value-field-1.now, grind, grind)
+
+pub linux_cpu-decimal_mhz-returns {𝓁} : linux_cpu-decimal_mhz-returns-goal {𝓁}
+linux_cpu-decimal_mhz-returns known =
+  (known.match-split_once.value-field-0.now, known.match-split_once.value-field-1.now, grind, grind)

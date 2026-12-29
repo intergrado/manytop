@@ -16,12 +16,18 @@ INVENTORY = PROOFS / "coverage.txt"
 # postcondition per function. Fail closed if a new declaration needs support.
 # Functions with contracts in these modules are verified in the context
 # of the application. Standalone libraries must instead be entirely total.
-MIXED = {"plot", "canvas", "demo", "process", "layout", "input", "feed", "metrics"}
+MIXED = {
+    "app", "canvas", "cli", "collector", "completion", "counters", "cpu", "delta",
+    "demo", "feed", "host_stats", "input", "keys", "layout", "linux_cpu", "macos",
+    "metrics", "os", "plot", "process", "process_stats", "records", "runtime",
+    "sampler", "table", "tile", "ui", "unix_terminal", "win_console_api", "win_input",
+    "windows",
+}
 DEFINITION = re.compile(
     r'(?m)^[ \t]*(?:pub )?(?:unsafe )?(?:extern "C" )?fn\s+(\w+)'
 )
 CONTRACT = re.compile(
-    r"(?ms)^(?P<i> *)#\[total\]\n(?P=i)(?:pub )?fn (?P<name>\w+)\([^{}]*?\n"
+    r"(?ms)^(?P<i> *)#\[total\]\n(?P=i)(?:pub )?fn (?P<name>\w+)(?:<[^>{}]*>)?\([^{}]*?\n"
     r"(?P=i)    ensures \{(.+?)^(?P=i)    \}\n(?P=i)\{"
 )
 
@@ -56,7 +62,7 @@ def inventory(root):
         name = source.stem
         contracts = list(CONTRACT.finditer(production))
         names = [c["name"] for c in contracts]
-        if (len(names) != production.count("#[total]") or len(set(names)) != len(names)
+        if (len(names) != production.count("#[total]")
                 or (name not in MIXED and names != declared)):
             raise SystemExit(f"{source}: expected an explicit ensures clause on every total function")
         if name in MIXED:
@@ -66,11 +72,24 @@ def inventory(root):
         for match in contracts:
             # Protect the specification independently of executable changes.
             header = " ".join(match[0].split())
-            manifest[f"{name}::{match['name']}"] = hashlib.sha256(header.encode()).hexdigest()
+            fn = match["name"]
+            # Use an owner for homonyms (e.g. Reader::new and List::new).
+            # Retain the established keys for existing contracts.
+            if declared.count(fn) > 1:
+                owners = re.findall(r"(?m)^impl (\w+)", production[:match.start()])
+                if not owners:
+                    raise SystemExit(f"Cannot disambiguate {name}::{fn}")
+                fn = f"{owners[-1]}.{fn}"
+            key = f"{name}::{fn}"
+            if key in manifest:
+                raise SystemExit(f"Duplicate proof identity: {key}")
+            manifest[key] = hashlib.sha256(header.encode()).hexdigest()
     for spec in sorted((root / "proofs").glob("*/specs/**/*.antt")):
         module = spec.relative_to(root / "proofs").parts[0]
         if module not in modules:
             raise SystemExit(f"Unattached specification: {spec}")
+        manifest[spec.relative_to(root).as_posix()] = hashlib.sha256(spec.read_bytes()).hexdigest()
+    for spec in sorted((root / "proofs/app").rglob("*.antt")):
         manifest[spec.relative_to(root).as_posix()] = hashlib.sha256(spec.read_bytes()).hexdigest()
     # Keep safety coverage separate from the stronger total contracts.
     # Pin the import interfaces because a stronger assumption could hide
@@ -119,20 +138,27 @@ def check_base(base, current):
     if not subprocess.check_output(["git", "ls-tree", base, "--", "proofs/coverage.txt"], cwd=ROOT):
         return
     old = subprocess.check_output(["git", "show", f"{base}:proofs/coverage.txt"], cwd=ROOT, text=True)
-    missing = {row.split()[0] for row in old.splitlines() if "::" in row}
-    missing.difference_update(row.split()[0] for row in current.splitlines())
-    # Duplicate method names in separate impls still represent distinct
-    # bodies. A stronger, total proof is a valid upgrade of a safety check.
-    counts = dict(r.split() for r in current.splitlines())
-    for row in old.splitlines():
-        key, value = row.split()
+    # In 0.13 only Reader::new had a total proof in process.rt.
+    # Require that same method after disambiguating it from List::new.
+    before = dict(row.split() for row in old.splitlines())
+    after = dict(row.split() for row in current.splitlines())
+    if "process::new" in before:
+        before["process::Reader.new"] = before.pop("process::new")
+    missing = {k for k in before if "::" in k and not k.startswith("safety/") and k not in after}
+
+    def total_count(entries, label):
+        module, fn = label.split("::")
+        return sum(key.startswith(module + "::") and key.rsplit("::", 1)[1].split(".")[-1] == fn
+                   for key in entries)
+
+    for key, value in before.items():
         if key.startswith("safety/"):
-            stronger = key.removeprefix("safety/")
-            available = int(counts.get(key, 0)) + int(stronger in counts)
-            if available < int(value):
+            label = key.removeprefix("safety/")
+            # Credit only *new* upgrades. Previously total methods cannot
+            # mask the removal of another method sharing their name.
+            promoted = total_count(after, label) - total_count(before, label)
+            if int(after.get(key, 0)) + promoted < int(value):
                 missing.add(key)
-            else:
-                missing.discard(key)
     if missing:
         raise SystemExit("Lost proof coverage: " + ", ".join(sorted(missing)))
 

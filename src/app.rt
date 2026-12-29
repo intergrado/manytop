@@ -10,20 +10,58 @@ use crate::metrics::{Panel, State, memory, percent};
 use crate::ui::View;
 use crate::schedule::{adjust, deadline, milliseconds, wait_ms};
 
-fn summary(p: &Panel) -> String {
-    let live = p.stats.as_ref().filter(|_| p.state == State::Live);
-    if let Some((stats, cpu)) = live.and_then(|s| s.cpu.map(|cpu| (s, cpu))) {
-        let source = p.source.label();
-        let mut hardware = stats.cpu_count();
-        if let Some(info) = &stats.hardware {
-            if !info.model.is_empty() { hardware = format!("{}  {hardware}", info.model); }
-            hardware.push_str(&format!("  {}", info.clock()));
-        }
-        return format!("{}  CPU {}  MEM {}  {}  ({hardware}, {source})",
-            p.target.name, percent(cpu), percent(stats.mem), memory(stats));
+// A live line always reports the host's measured CPU and memory. A stale
+// snapshot on a disconnected panel can never be reused as a live report.
+#[total]
+fn summary(p: &Panel) -> String
+    ensures {
+        ((stats : types.metrics-Stats) × (cpu : ℕ) × (rest : List ℕ)
+          × (p.now.state ≡ types.metrics-State.Live) × (p.now.stats ≡ Some stats)
+          × (stats.cpu ≡ Some cpu)
+          × (result ≡ specs.main-live p.now.target.name cpu stats.mem ++ rest))
+        ⊎ (((p.now.state ≢ types.metrics-State.Live) ⊎ (p.now.stats ≡ None)
+             ⊎ ((s : types.metrics-Stats) × (p.now.stats ≡ Some s) × (s.cpu ≡ None)))
+          × (result ≡ p.now.target.name ++ [ 32, 32, 79, 70, 70, 76, 73, 78, 69, 32, 32 ]
+             ++ cond (eqb (length p.now.error) 0)
+                [ 87, 97, 105, 116, 105, 110, 103, 32, 102, 111, 114, 32, 118, 97, 108, 105, 100, 32, 115, 97, 109, 112, 108, 101, 115 ]
+                p.now.error))
     }
-    let reason = if p.error.is_empty() { "Waiting for valid samples" } else { &p.error };
-    format!("{}  OFFLINE  {}", p.target.name, reason)
+{
+    let mut line = p.target.name.clone();
+    if let (State::Live, Some(stats)) = (p.state, &p.stats) {
+        if let Some(cpu) = stats.cpu {
+            line.push_str("  CPU ");
+            line.push_str(&percent(cpu));
+            line.push_str("  MEM ");
+            line.push_str(&percent(stats.mem));
+            line.push_str("  ");
+            let mut rest = memory(stats);
+            rest.push_str("  (");
+            if let Some(info) = &stats.hardware {
+                if !info.model.is_empty() {
+                    rest.push_str(&info.model);
+                    rest.push_str("  ");
+                }
+            }
+            rest.push_str(&stats.cpu_count());
+            if let Some(info) = &stats.hardware {
+                rest.push_str("  ");
+                rest.push_str(&info.clock());
+            }
+            rest.push_str(", ");
+            rest.push_str(p.source.label());
+            rest.push_str(")");
+            line.push_str(&rest);
+            return line;
+        }
+    }
+    line.push_str("  OFFLINE  ");
+    if p.error.is_empty() {
+        line.push_str("Waiting for valid samples");
+    } else {
+        line.push_str(&p.error);
+    }
+    line
 }
 
 #[unconfined]

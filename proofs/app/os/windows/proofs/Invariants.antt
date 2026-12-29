@@ -1,0 +1,22 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use Some, None, ⊤
+from Prim.Native.Nat use ◌+◌, ◌*◌, ◌≤◌, ◌<◌
+from std.Path use ◌≡◌
+from std.Bool use true, false
+from native.List use length
+from Rattle.manytop_windows.crate.given use windows-processes-given, windows-clock_mhz-given
+from Rattle.manytop_windows.specs use os-current
+
+abbrev pub windows-processes {𝓁} : windows-processes-given {𝓁, _}
+windows-processes = record {
+  loop-snapshot = λ now. (length now.result.rows ≤ 16384)
+    × (now.result.truncated ≡ false) × (now.result.uptime_cs ≡ now.result-initial.uptime_cs);
+}
+
+abbrev pub windows-clock_mhz {𝓁} : windows-clock_mhz-given {𝓁, _}
+windows-clock_mhz = record {
+  loop-cpu = λ now. os-current (λ cpu. cpu.current_mhz) now.cpu-iterator now.current.0 now.current.1
+    ≡ os-current (λ cpu. cpu.current_mhz) now.power.now 0 0;
+}

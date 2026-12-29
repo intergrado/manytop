@@ -1,0 +1,35 @@
+from Rattle.core.specs.Text.Str.Whitespace use YieldsFirstWord
+from Rattle.core.specs.Text.Char use is_ascii_whitespace
+pub from Rattle.manytop_wire.specs use counter, number
+pub from Rattle.manytop_platform_rules.specs use has-letter, close
+pub from Rattle.core.specs.Text.Str.Pattern use IsFirstMatch, NoneStarts, StartsWith
+pub from Rattle.core.specs.Numbers.Decimal use of_natural as os-decimal
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌
+from std.List use List, []
+from native.List use length
+from native.Bool use eqb, ltb
+from std.Bool use cond, ◌||◌
+from RattleGenerated.Prelude use Option, Some, None
+
+-- Preserve kHz precision and accept one to three decimal places.
+abbrev pub os-khz : List ℕ → List ℕ → Option ℕ
+os-khz whole fraction = elim (number whole) [
+  None ↦ None
+  | Some m ↦ elim (number fraction) [
+      None ↦ None
+    | Some f ↦
+      let digits = length fraction in
+      let scale : ℕ = cond (eqb digits 1) 100 (cond (eqb digits 2) 10 1) in
+      let khz = m * 1000 + f * scale in
+      cond (eqb digits 0 || ltb 3 digits || ltb 1000 (f * scale + 1) || eqb khz 0 || ltb 100000000 khz)
+        None (Some khz)
+    ]
+  ]
+
+-- ASCII whitespace in procfs separates the elapsed and idle times.
+abbrev pub os-word : List ℕ → List ℕ → List ℕ → Type 0
+os-word source word remaining =
+  YieldsFirstWord is_ascii_whitespace source (Some (record { now = word })) remaining
+
+abbrev pub os-end : List ℕ → Type 0
+os-end source = YieldsFirstWord is_ascii_whitespace source None []

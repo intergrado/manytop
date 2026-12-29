@@ -1,0 +1,23 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use Some, None, ⊤
+from Prim.Native.Nat use ◌+◌, ◌*◌, ◌≤◌, ◌<◌
+from std.Path use ◌≡◌
+from std.Bool use true, false
+from native.List use length
+from Rattle.manytop_linux.crate.given use linux_cpu-parse_model-given, host_stats-memory_counters-given
+from Rattle.manytop_platform_rules.specs use has-letter
+
+abbrev pub linux_cpu-parse_model {𝓁} : linux_cpu-parse_model-given {𝓁, _}
+linux_cpu-parse_model = record {
+  loop-line = λ now. (elim now.processor [ Some p ↦ has-letter p.now ≡ true | None ↦ ⊤ ])
+    × (elim now.hardware [ Some p ↦ has-letter p.now ≡ true | None ↦ ⊤ ])
+    × (elim now.board [ Some p ↦ has-letter p.now ≡ true | None ↦ ⊤ ]);
+}
+
+abbrev pub host_stats-memory_counters {𝓁} : host_stats-memory_counters-given {𝓁, _}
+host_stats-memory_counters = record {
+  loop-field = λ now. length now.slots.rest.old ≤ 4;
+  loop-line = λ now. elim now.total [ Some n ↦ n ≤ 9007199254740991 | None ↦ ⊤ ];
+}

@@ -59,12 +59,9 @@ fn portable(input: &str) -> io::Result<String> {
             if let Some(traits) = line.strip_prefix("#[derive(Drop, ") {
                 result.push_str("#[derive(");
                 result.push_str(traits);
-            } else if let Some(signature) = line.strip_suffix(" + Drop {")
-                && signature.contains("-> impl ")
-            {
+            } else if line.contains("-> impl ") && line.contains(" + Drop") {
                 // Rattle requires an explicit bound to discard an opaque iterator.
-                result.push_str(signature);
-                result.push_str(" {");
+                result.push_str(&line.replace(" + Drop", ""));
             } else {
                 result.push_str(line);
             }
@@ -149,6 +146,16 @@ fn main() -> io::Result<()> {
                 .replace("MaybeNan::new", "")
                 .replace("nominal.0.cast()", "nominal.0 as f64")
                 .replace("(mhz + 0.5).cast()", "(mhz + 0.5) as u64");
+        }
+        // Rattle uses these loop labels as proof names. They have no
+        // corresponding break or continue on the portable path.
+        if name == "delta" {
+            source = source
+                .replace("'seek: while", "while")
+                .replace("'compare: loop", "loop");
+        }
+        if name == "win_input" {
+            source = source.replace("'emit: while", "while");
         }
         if name == "runtime" {
             source = source

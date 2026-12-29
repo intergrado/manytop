@@ -12,7 +12,7 @@ crates=()
 for crate in core os access global alloc heap std; do
     crates+=("$crate=$project/build/std/$crate.rti")
 done
-for module in input layout drawing options win_event_api win_console_api interaction platform_rules stream controls display_math proc_rules sampling schedule wire host_stats cpu linux_cpu metrics process rates records delta counters macos windows win_input; do
+for module in canvas plot table input layout drawing options win_event_api win_console_api interaction platform_rules stream controls display_math proc_rules sampling schedule wire host_stats cpu linux_cpu metrics process rates records delta counters macos windows win_input; do
     ln -s "$project/src/$module.rt" "$scratch/$module.rt"
 done
 # Compile both non-Linux samplers as plain Rattle, substituting only their
@@ -21,7 +21,7 @@ ln -s "$project/tests/fixtures/win_console_api.rt" "$scratch/win_kernel_api.rt"
 for api in macos_api windows_api; do
     ln -s "$project/tests/fixtures/$api.rt" "$scratch/$api.rt"
 done
-for module in proc_rules sampling display_math protocol interaction platform_rules stream; do
+for module in proc_rules sampling display_math protocol interaction platform_rules stream upgrade_display upgrade_os upgrade_stream; do
     ln -s "$project/tests/fixtures/$module.rt" "$scratch/${module}_checks.rt"
 done
 ln -s "$project/tests/fixtures/win_input.rt" "$scratch/win_input_checks.rt"

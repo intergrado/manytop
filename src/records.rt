@@ -5,13 +5,27 @@ use std::fmt::Write;
 pub use crate::proc_rules::ROW_LIMIT;
 const FORMAT_ERROR: &str = "Cannot format sampler record";
 
+#[total]
 pub fn host(
     out: &mut String,
     aggregate: (u64, u64),
     memory_kib: (u64, u64),
     cpus: usize,
     cores: &[(u64, u64)],
-) -> Result<(), &'static str> {
+) -> Result<(), &'static str>
+    ensures {
+        elim result [
+            Ok _ ↦ (0 < cpus) × (cpus ≤ 1048576) × (min 128 cpus ≤ length cores.now)
+                × ((prefix : List ℕ) × (out.new ≡ prefix ++ [ 10 ]))
+          | Err message ↦ (((cpus ≡ 0) ⊎ (1048576 < cpus) ⊎ (length cores.now < min 128 cpus))
+                    × (out.new ≡ out.old) × (message.now ≡ [ 73, 110, 118, 97, 108, 105, 100, 32, 67, 80, 85, 32, 99,
+                        111, 117, 110, 116 ]))
+                ⊎ ((0 < cpus) × (cpus ≤ 1048576) × (min 128 cpus ≤ length cores.now)
+                    × (message.now ≡ [ 67, 97, 110, 110, 111, 116, 32, 102, 111, 114, 109, 97, 116, 32, 115, 97, 109,
+                        112, 108, 101, 114, 32, 114, 101, 99, 111, 114, 100 ]))
+        ]
+    }
+{
     let (total, idle) = aggregate;
     let (memory, available) = memory_kib;
     let n = crate::proc_rules::core_count(cpus, cores.len()).ok_or("Invalid CPU count")?;
@@ -23,8 +37,22 @@ pub fn host(
     Ok(())
 }
 
-pub fn process_header(out: &mut String, uptime_cs: u64, hz: u64, page: u64) -> Result<(), &'static str> {
-    writeln!(out, "TP1 {uptime_cs} {hz} {page}").map_err(|_| FORMAT_ERROR)
+#[total]
+pub fn process_header(out: &mut String, uptime_cs: u64, hz: u64, page: u64) -> Result<(), &'static str>
+    ensures {
+        (result ≡ Ok tt)
+        × (out.new ≡ out.old ++ [ 84, 80, 49, 32 ] ++ specs.stream-decimal uptime_cs
+            ++ [ 32 ] ++ specs.stream-decimal hz ++ [ 32 ] ++ specs.stream-decimal page ++ [ 10 ])
+    }
+{
+    out.push_str("TP1 ");
+    out.push_str(&uptime_cs.to_string());
+    out.push_str(" ");
+    out.push_str(&hz.to_string());
+    out.push_str(" ");
+    out.push_str(&page.to_string());
+    out.push_str("\n");
+    Ok(())
 }
 
 #[derive(Drop)]
@@ -38,14 +66,27 @@ pub struct Row<'a> {
 }
 
 impl Row<'_> {
-    pub fn append(&self, out: &mut String, pid: u32) -> Result<(), &'static str> {
+    #[total]
+    pub fn append(&self, out: &mut String, pid: u32) -> Result<(), &'static str>
+        ensures {
+            elim result [
+                Ok _ ↦ (prefix : List ℕ) × (
+                    ((length self.now.name.now ≡ 0) × (out.new ≡ prefix ++ [ 95, 10 ]))
+                  ⊎ ((0 < length self.now.name.now)
+                        × (out.new ≡ specs.stream-name
+                            (take (min (length self.now.name.now) 64) self.now.name.now) prefix ++ [ 10 ])))
+              | Err message ↦ message.now ≡ [ 67, 97, 110, 110, 111, 116, 32, 102, 111, 114, 109, 97, 116, 32, 115,
+                  97, 109, 112, 108, 101, 114, 32, 114, 101, 99, 111, 114, 100 ]
+            ]
+        }
+    {
         write!(out, "TPR {pid} {} {} {} {} {} ", self.start, self.ticks, self.rss, self.threads, self.state)
             .map_err(|_| FORMAT_ERROR)?;
-        for &byte in self.name.iter().take(crate::proc_rules::NAME_LIMIT) {
+        let n = self.name.len().min(crate::proc_rules::NAME_LIMIT);
+        for &byte in &self.name[..n] {
             out.push(crate::proc_rules::clean_name_byte(byte) as char);
         }
-        if self.name.is_empty() { out.push('_'); }
-        out.push('\n');
+        if self.name.is_empty() { out.push_str("_\n"); } else { out.push('\n'); }
         Ok(())
     }
 }

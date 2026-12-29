@@ -9,19 +9,53 @@ use std::str::from_utf8;
 const PROC: &str = "/proc";
 const STAT_LIMIT: usize = 4096;
 
-fn counter(text: &str) -> Option<u64> {
+#[total]
+fn counter(text: &str) -> Option<u64>
+    ensures {
+        (result ≡ specs.counter text.now)
+        × elim result [ Some n ↦ n ≤ 9007199254740991 | None ↦ ⊤ ]
+    }
+{
     crate::wire::counter(text.as_bytes())
 }
 
-fn uptime(line: &[u8]) -> Option<u64> {
+#[total]
+fn uptime(line: &[u8]) -> Option<u64>
+    ensures {
+        elim result [
+            Some cs ↦ (cs ≤ 9007199254740991) × (0 < length line.now)
+                × (drop (length line.now - 1) line.now ≡ [ 10 ])
+                × ((elapsed tail idle rest whole sep fraction : List ℕ) × (seconds part : ℕ)
+                    × specs.os-word (take (length line.now - 1) line.now) elapsed tail
+                    × specs.os-word tail idle rest × specs.os-end rest
+                    × specs.IsFirstMatch (specs.StartsWith [ 46 ]) elapsed 0 whole sep fraction
+                    × (length fraction ≡ 2) × (specs.counter whole ≡ Some seconds)
+                    × (specs.counter fraction ≡ Some part) × (part < 100) × (cs ≡ seconds * 100 + part))
+          | None ↦ ⊤
+        ]
+    }
+{
     let mut fields = from_utf8(line.strip_suffix(b"\n")?).ok()?.split_ascii_whitespace();
-    let (seconds, hundredths) = fields.next()?.split_once('.')?;
+    let (seconds, hundredths) = fields.next()?.split_once(".")?;
     fields.next()?;
     if hundredths.len() != 2 || fields.next().is_some() { return None; }
     crate::sampling::uptime_cs(counter(seconds)?, counter(hundredths)?, MAX_COUNTER)
 }
 
-fn row<'a>(line: &'a [u8], pid: &str) -> Option<Row<'a>> {
+#[total]
+fn row<'a>(line: &'a [u8], pid: &str) -> Option<Row<'a>>
+    ensures {
+        elim result [
+            Some r ↦ (length pid.now ≤ length line.now)
+                × (take 2 (drop (length pid.now) line.now) ≡ [ 32, 40 ])
+                × (specs.close (drop 2 (drop (length pid.now) line.now)) 0 None ≡ Some (length r.name.now + 1))
+                × (r.name.now ≡ take (length r.name.now) (drop 2 (drop (length pid.now) line.now)))
+                × (0 < r.threads) × (r.threads ≤ 9999999) × (r.ticks ≤ 9007199254740991)
+                × (((65 ≤ r.state) × (r.state ≤ 90)) ⊎ ((97 ≤ r.state) × (r.state ≤ 122)))
+          | None ↦ ⊤
+        ]
+    }
+{
     let content = line.strip_prefix(pid.as_bytes())?.strip_prefix(b" (")?;
     // The final ')' closes the raw comm. It can contain parens, newlines and non-UTF-8 bytes.
     let end = platform_rules::comm_end(content)?;

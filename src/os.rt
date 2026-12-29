@@ -14,7 +14,14 @@ unsafe extern "C" {
     pub safe fn rf_stop(slot: usize);
 }
 
-pub fn hostname() -> Option<String> {
+pub fn hostname() -> Option<String>
+    ensures {
+        elim result [
+            Some name ↦ (0 < length name) × (length name < 256)
+          | None ↦ ⊤
+        ]
+    }
+{
     let mut bytes = [0; 256];
     if gethostname(&mut bytes) != 0 { return None; }
     let end = bytes.iter().position(|&b| b == 0)?;

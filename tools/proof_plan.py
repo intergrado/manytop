@@ -65,6 +65,49 @@ def embedded(root):
     return env
 
 
+def application_proofs(proofs, package, system):
+    """Combine the AnTT contributions for this application target.
+
+    AnTT accepts one file per module, with imports before definitions.
+    Keep the handwritten bodies intact. Only the crate import paths of
+    cross-platform proofs differ across the three application builds.
+    """
+    app = proofs / "app"
+    parts = []
+    for area in sorted(app.iterdir()):
+        if system != "unix":
+            parts.append(area)
+        parts.append(area / system)
+    for section, filename in (("specs", "Lib.antt"), ("proofs", "Lib.antt"),
+                              ("proofs", "Invariants.antt")):
+        files = [part / section / filename for part in parts]
+        if section == "proofs" and filename == "Lib.antt":
+            files.insert(0, proofs / "Lib.antt")
+        header, imports, bodies = {}, {}, []
+        for path in files:
+            if not path.exists():
+                continue
+            lines = []
+            for line in path.read_text(encoding="utf-8").splitlines():
+                if line == "from RattleGenerated.Prelude use ThisTarget" or line.startswith("mod "):
+                    header[line] = None
+                elif line.startswith(("from ", "pub from ")):
+                    origin, names = line.split(" use ", 1)
+                    origin = origin.replace("Rattle.manytop_linux.", f"Rattle.manytop_{system}.")
+                    imports.setdefault(origin, {}).update(dict.fromkeys(names.split(", ")))
+                else:
+                    lines.append(line)
+            body = "\n".join(lines).strip()
+            if body:
+                bodies.append(body)
+        if not imports and not bodies:
+            continue
+        dest = package / section / filename
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        prelude = [*header, *(f"{origin} use {', '.join(names)}" for origin, names in imports.items())]
+        dest.write_text("\n\n".join(["\n".join(prelude), *bodies]) + "\n", encoding="utf-8")
+
+
 def stage(root, work, name, libraries):
     """Stage in a clean package, retaining only Bazel's external cache."""
     package = work / f"manytop_{name}"
@@ -79,6 +122,7 @@ def stage(root, work, name, libraries):
     deps = []
     attrs = ""
     if name in PORTS:
+        application_proofs(proofs, package, name)
         main, sources, boundaries = application(root, libraries, name)
         (src / "lib.rt").write_text(main)
         for module in sorted(sources):

@@ -16,7 +16,14 @@ pub fn load_color(value: u16, normal: u32) -> u32
     if value >= 900 { BAD } else if value >= 750 { WARN } else { normal }
 }
 
-pub fn gauge(c: &mut Canvas, x: usize, y: usize, w: usize, value: u16, color: u32) {
+#[total]
+pub fn gauge(c: &mut Canvas, x: usize, y: usize, w: usize, value: u16, color: u32)
+    ensures {
+        specs.display-paint c.old c.new
+        × (((512 < x + w) ⊎ (192 ≤ y) ⊎ (w ≡ 0))
+            → (c.new.cells ≡ c.old.cells))
+    }
+{
     if !crate::drawing::region(x, y, w, 1) { return; }
     let ticks = scale(value, w * 2);
     for col in 0..w {
@@ -35,7 +42,11 @@ pub fn bar(value: u16, ascii: bool) -> char
     ensures {
         elim ascii [
             true ↦ (32 ≤ result) × (result ≤ 126)
-          | false ↦ ((value ≡ 0) × (result ≡ 183)) ⊎ ((0 < value) × (9601 ≤ result) × (result ≤ 9608))
+                × (specs.display-get [ 46, 58, 45, 61, 43, 42, 35, 64 ]
+                    (min 7 (value * 8 / 1000)) ≡ Some result)
+          | false ↦ ((value ≡ 0) × (result ≡ 183))
+                ⊎ ((0 < value) × (9601 ≤ result) × (result ≤ 9608)
+                    × (result ≡ 9601 + min 7 (value * 8 / 1000)))
         ]
     }
 {
@@ -47,7 +58,13 @@ pub fn bar(value: u16, ascii: bool) -> char
 
 // One palette for the whole plot. The highest occupied row gets the bright
 // endpoint. At a 50% peak the floor starts halfway along the same ramp.
-fn gradient(cpu: bool, peak: u16, top: usize) -> Vec<u32> {
+#[total]
+fn gradient(cpu: bool, peak: u16, top: usize) -> Vec<u32>
+    ensures {
+        (length result ≡ min 768 top + 1)
+        × (length result ≤ 769)
+    }
+{
     let stops = if cpu { [0x19404a, 0x19555e, 0x20747c, 0x299e9e] }
         else { [0x30294b, 0x473b66, 0x624d8c, 0x856aba] };
     let top = top.min(crate::drawing::HEIGHT * 4);
@@ -72,7 +89,13 @@ fn value(p: &Point, cpu: bool) -> u16
     if cpu { p.cpu } else { p.mem }
 }
 
-fn resample(points: &[Point], width: usize, cpu: bool) -> Vec<u16> {
+#[total]
+fn resample(points: &[Point], width: usize, cpu: bool) -> Vec<u16>
+    ensures {
+        ((length points.now < 2) × (result ≡ []))
+        ⊎ ((2 ≤ length points.now) × (length result ≡ width))
+    }
+{
     let mut columns = Vec::with_capacity(width);
     if points.len() < 2 { return columns; }
     let start = points[0].at;
@@ -91,7 +114,14 @@ fn resample(points: &[Point], width: usize, cpu: bool) -> Vec<u16> {
     columns
 }
 
-pub fn chart(c: &mut Canvas, r: Rect, points: &[Point], cpu: bool) {
+#[total]
+pub fn chart(c: &mut Canvas, r: Rect, points: &[Point], cpu: bool)
+    ensures {
+        specs.display-paint c.old c.new
+        × ((specs.display-outside r ⊎ (r.w < 2) ⊎ (r.h ≡ 0) ⊎ (length points.now < 2))
+            → (c.new.cells ≡ c.old.cells))
+    }
+{
     if !crate::drawing::region(r.x, r.y, r.w, r.h) || r.w < 2 || r.h == 0 || points.len() < 2 { return; }
     let points = &points[points.len().saturating_sub(r.w)..];
     let columns = resample(points, r.w, cpu);

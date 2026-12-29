@@ -1,0 +1,43 @@
+pub from native.List use set as display-set, get_elem? as display-get, replicate as display-replicate
+from Rattle.manytop_linux.types use canvas-Canvas, layout-Rect, metrics-Panel, metrics-State
+pub from Rattle.manytop_interaction.types use Action as display-Action, Event as display-Event
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
+from native.List use length
+from std.Path use ◌≡◌
+pub from Rattle.core.specs.Numbers.Decimal use of_natural as display-decimal
+from std.Logic use ◌⊎◌
+from RattleGenerated.Prelude use Option, Some, None, ⊤
+from std.List use List, [], ◌∷◌, reverse
+from native.Bool use leb, ltb
+from std.Bool use cond, ◌&&◌
+
+-- Painting may change cell contents but never resize the display, change
+-- the presentation mode or disturb the shortcuts bound by the caller.
+abbrev pub display-size : canvas-Canvas → canvas-Canvas → Type 0
+display-size a b =
+    (a.w ≡ b.w) × (a.h ≡ b.h) × (a.ascii ≡ b.ascii) × (a.color ≡ b.color)
+    × (length a.cells ≡ length b.cells)
+
+abbrev pub display-paint : canvas-Canvas → canvas-Canvas → Type 0
+display-paint a b = display-size a b × (a.buttons ≡ b.buttons)
+
+-- The most recently painted button covering a position wins.
+abbrev display-hit : List (layout-Rect × ℕ) → ℕ → ℕ → Option ℕ
+display-hit [] _ _ = None
+display-hit ((r, key) ∷ rest) x y =
+  cond (leb r.x x && ltb x (r.x + r.w) && leb r.y y && ltb y (r.y + r.h))
+    (Some key) (display-hit rest x y)
+
+abbrev pub display-key : List (layout-Rect × ℕ) → ℕ → ℕ → Option ℕ
+display-key buttons x y = display-hit (reverse buttons) x y
+
+abbrev pub display-outside : layout-Rect → Type 0
+display-outside r = (512 < r.x + r.w) ⊎ (192 < r.y + r.h)
+
+-- Every panel gets a fresh, live demo sample and the matching process list.
+abbrev pub display-refreshed : ℕ → List metrics-Panel → Type 0
+display-refreshed _ [] = ⊤
+display-refreshed at (p ∷ rest) =
+    (p.sampled_at ≡ at) × (p.state ≡ metrics-State.Live)
+    × (p.processes.updated ≡ at) × (length p.processes.rows ≡ 48)
+    × (p.processes.message ≡ []) × display-refreshed at rest

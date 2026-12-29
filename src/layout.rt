@@ -35,7 +35,20 @@ pub struct Grid {
 }
 
 impl Grid {
-    pub fn new(w: usize, h: usize, count: usize, selected: usize, zoom: bool) -> Self {
+    #[total]
+    pub fn new(w: usize, h: usize, count: usize, selected: usize, zoom: bool) -> Self
+        ensures {
+            (result.width ≡ w) × (result.height ≡ h) × (result.zoom ≡ zoom)
+            × (0 < result.cols) × (result.cols ≤ result.capacity)
+            × (result.first ≡ selected / result.capacity * result.capacity)
+            × (result.first ≤ selected) × (selected < result.first + result.capacity)
+            × (result.visible ≤ result.capacity) × (result.visible ≤ count - result.first)
+            × ((result.visible ≡ result.capacity) ⊎ (result.visible ≡ count - result.first))
+            × (((count ≡ 0) × (result.pages ≡ 0))
+              ⊎ ((0 < count) × (result.pages ≡ 1 + (count - 1) / result.capacity)))
+            × ((zoom ≡ true) → (result.capacity ≡ 1))
+        }
+    {
         let area = h.saturating_sub(2);
         let (max_cols, max_rows, visible) = grid_limits(w, h, count, zoom);
         let mut cols = 1;
@@ -60,7 +73,17 @@ impl Grid {
         }
     }
 
-    pub fn host_at(&self, x: usize, y: usize) -> Option<usize> {
+    #[total]
+    pub fn host_at(&self, x: usize, y: usize) -> Option<usize>
+        ensures {
+            elim result [
+                Some host ↦ (20 ≤ self.now.width) × (7 ≤ self.now.height)
+                    × (self.now.first ≤ host) × (host < self.now.first + self.now.visible)
+                    × (x < self.now.width) × (0 < y) × (y < self.now.height)
+              | None ↦ ⊤
+            ]
+        }
+    {
         if self.width < 20 || self.height < 7 { return None; }
         for i in 0..self.visible {
             if self.tile(i).contains(x, y) { return self.first.checked_add(i); }
@@ -74,6 +97,10 @@ impl Grid {
             (result.w ≤ self.now.width) × (result.h ≤ self.now.height)
             × (result.x + result.w ≤ self.now.width + 1)
             × (result.y + result.h ≤ self.now.height)
+            × ((0 < result.w) → (result.x + result.w ≤ self.now.width))
+            × ((0 < result.h) → (0 < result.y))
+            × (((self.now.visible ≤ index) ⊎ (self.now.cols ≡ 0) ⊎ (self.now.height < 2)) →
+                ((result.x ≡ 0) × (result.y ≡ 0) × (result.w ≡ 0) × (result.h ≡ 0)))
         }
     {
         let (row, col, columns) = grid_slot(index, self.visible, self.cols);

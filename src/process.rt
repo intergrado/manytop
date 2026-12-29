@@ -21,7 +21,14 @@ pub struct List {
 }
 
 impl List {
-    pub fn new() -> Self {
+    #[total]
+    pub fn new() -> Self
+        ensures {
+            (result.rows ≡ []) × (result.updated ≡ 0)
+            × (result.message ≡ [ 77, 101, 97, 115, 117, 114, 105, 110, 103, 32, 112, 114, 111, 99, 101, 115, 115, 32,
+                97, 99, 116, 105, 118, 105, 116, 121, 226, 128, 166 ])
+        }
+    {
         Self { rows: Vec::new(), message: "Measuring process activity…".to_string(), updated: 0 }
     }
 }
@@ -50,6 +57,8 @@ impl Reader {
         ensures {
             (result.native ≡ native) × (result.hz ≡ 0) × (result.previous_hz ≡ 0)
             × (result.bad ≡ false) × (result.next_copy ≡ 0)
+            × (result.previous ≡ []) × (result.previous_time ≡ 0) × (result.time ≡ 0)
+            × (result.page_kib ≡ 0) × (result.incoming ≡ [])
             × (length result.rows ≡ 0) × (length result.baseline ≡ 0) × (length result.counts ≡ 0)
         }
     {
@@ -69,13 +78,56 @@ impl Reader {
         self.previous_hz == 0
     }
 
-    fn usage(&self, current: Count) -> Option<u64> {
+    #[total]
+    fn usage(&self, current: Count) -> Option<u64>
+        ensures {
+            elim result [
+                Some value ↦ (self.now.previous_time < self.now.time)
+                    × (self.now.hz ≡ self.now.previous_hz) × (0 < self.now.hz)
+                    × (self.now.hz ≤ 1000000) × (value ≤ 1048576000)
+                    × ((i : ℕ) × (old : specs.stream-Count)
+                        × (specs.stream-get self.now.previous i ≡ Some old)
+                        × (old.pid ≡ current.pid) × (old.start ≡ current.start)
+                        × (old.ticks ≤ current.ticks)
+                        × (value ≡ ((current.ticks - old.ticks) * 100000
+                            + (self.now.time - self.now.previous_time) * self.now.hz / 2)
+                            / ((self.now.time - self.now.previous_time) * self.now.hz)))
+              | None ↦ ⊤
+            ]
+        }
+    {
         let i = self.previous.binary_search_by_key(&current.pid, |a| a.pid).ok()?;
         let old = *self.previous.get(i)?;
         proc_rules::usage(old, current, self.previous_time, self.time, self.previous_hz, self.hz)
     }
 
-    fn record(&mut self, line: &[u8]) -> Option<()> {
+    #[total]
+    fn record(&mut self, line: &[u8]) -> Option<()>
+        ensures {
+            (self.new.native ≡ self.old.native) × (self.new.bad ≡ self.old.bad)
+            × (self.new.previous ≡ self.old.previous) × (self.new.previous_hz ≡ self.old.previous_hz)
+            × (self.new.previous_time ≡ self.old.previous_time)
+            × (self.new.incoming ≡ self.old.incoming) × (self.new.baseline ≡ self.old.baseline)
+            × (self.new.next_copy ≡ self.old.next_copy)
+            × elim result [
+                None ↦ self.new ≡ self.old
+              | Some _ ↦ (
+                    ((self.old.hz ≡ 0) × (0 < self.new.hz) × (self.new.hz ≤ 1000000)
+                        × (0 < self.new.page_kib) × (self.new.page_kib ≤ 1024)
+                        × (self.new.rows ≡ self.old.rows) × (self.new.counts ≡ self.old.counts))
+                  ⊎ ((0 < self.old.hz) × (self.new.hz ≡ self.old.hz)
+                        × (self.new.time ≡ self.old.time) × (self.new.page_kib ≡ self.old.page_kib)
+                        × (length self.old.rows < 16384)
+                        × (row : types.process-Row) × (count : specs.stream-Count)
+                        × (self.new.counts ≡ self.old.counts ++ [ count ])
+                        × (self.new.rows ≡ self.old.rows ++ [ row ]) × (row.pid ≡ count.pid)
+                        × (0 < row.pid) × (row.pid ≤ 9999999) × (row.threads ≤ 9999999)
+                        × (row.rss_kib ≤ 9223372036854774784) × (0 < length row.name)
+                        × (length row.name ≤ 64) × (length row.state ≡ 1)
+                        × elim row.cpu [ Some cpu ↦ cpu ≤ 1048576000 | None ↦ ⊤ ]))
+            ]
+        }
+    {
         let mut f = std::str::from_utf8(line).ok()?.split_ascii_whitespace();
         match proc_rules::record(f.next()?.as_bytes(), self.hz, self.rows.len())? {
             Record::Header => {
@@ -100,7 +152,16 @@ impl Reader {
         Some(())
     }
 
-    fn accept(&mut self, line: &[u8]) -> Option<()> {
+    #[total]
+    fn accept(&mut self, line: &[u8]) -> Option<()>
+        ensures {
+            (self.new.native ≡ self.old.native) × (self.new.bad ≡ self.old.bad)
+            × (self.new.previous ≡ self.old.previous) × (self.new.previous_hz ≡ self.old.previous_hz)
+            × (self.new.previous_time ≡ self.old.previous_time)
+            × (self.old.next_copy ≤ self.new.next_copy)
+            × (result ≡ Some tt → length line.now ≤ 192)
+        }
+    {
         match proc_rules::data(line, self.native, self.hz) {
             Data::Invalid => return None,
             Data::Literal => return self.record(line),
@@ -128,7 +189,43 @@ impl Reader {
 
     // Only completed batches replace the table. Reject an invalid batch
     // independently of the host-wide CPU and memory stream.
-    pub fn ingest(&mut self, line: &[u8], list: &mut List, now: u64) -> bool {
+    #[total]
+    pub fn ingest(&mut self, line: &[u8], list: &mut List, now: u64) -> bool
+        ensures {
+            (self.new.native ≡ self.old.native) × elim result [
+                false ↦ (take 3 line.now ≢ [ 84, 80, 69 ]) × (list.new ≡ list.old)
+                    × (self.new.previous_hz ≡ self.old.previous_hz) × (self.new.previous ≡ self.old.previous)
+                    × ((self.old.bad ≡ true) → (self.new.bad ≡ true))
+              | true ↦ (take 3 line.now ≡ [ 84, 80, 69 ]) × (list.new.updated ≡ now)
+                    × (self.new.hz ≡ 0) × (self.new.bad ≡ false) × (self.new.next_copy ≡ 0)
+                    × (self.new.rows ≡ []) × (self.new.counts ≡ []) × (self.new.incoming ≡ [])
+                    × (((self.new.previous_hz ≡ 0) × (list.new.rows ≡ [])
+                            × ((self.old.bad ≡ true) ⊎ (self.old.hz ≡ 0)
+                                ⊎ ((line.now ≢ [ 84, 80, 69 ])
+                                    × (line.now ≢ [ 84, 80, 69, 32, 116, 114, 117, 110, 99, 97, 116, 101, 100 ])))
+                            × (list.new.message ≡ [ 80, 114, 111, 99, 101, 115, 115, 32, 99, 111, 117, 110, 116, 101,
+                                114, 115, 32, 117, 110, 97, 118, 97, 105, 108, 97, 98, 108, 101 ])
+                            × (self.new.previous ≡ []) × (self.new.baseline ≡ []))
+                        ⊎ ((self.old.bad ≡ false) × (0 < self.old.hz)
+                            × (self.new.previous_hz ≡ self.old.hz) × (self.new.previous_time ≡ self.old.time)
+                            × (self.new.baseline ≡ self.old.incoming)
+                            × (length list.new.rows ≡ length self.old.rows)
+                            × (length self.new.previous ≡ length self.old.counts)
+                            × ((line.now ≡ [ 84, 80, 69 ]) ⊎ (line.now ≡ [ 84, 80, 69, 32, 116, 114, 117, 110, 99, 97,
+                                116, 101, 100 ]))
+                            × (((self.old.rows ≡ [])
+                                    × (list.new.message ≡ [ 78, 111, 32, 114, 101, 97, 100, 97, 98, 108, 101, 32, 112,
+                                        114, 111, 99, 101, 115, 115, 101, 115 ]))
+                                ⊎ ((0 < length self.old.rows)
+                                    × (((line.now ≢ [ 84, 80, 69 ]) × (list.new.message ≡ [ 112, 97, 114, 116, 105,
+                                        97, 108 ]))
+                                        ⊎ ((line.now ≡ [ 84, 80, 69 ]) × (self.old.previous_hz ≡ 0)
+                                            × (list.new.message ≡ [ 115, 97, 109, 112, 108, 105, 110, 103 ]))
+                                        ⊎ ((line.now ≡ [ 84, 80, 69 ]) × (0 < self.old.previous_hz)
+                                            × (list.new.message ≡ [])))))))
+            ]
+        }
+    {
         match stream::snapshot(line, self.bad, self.hz, self.previous_hz, self.rows.len()) {
             Snapshot::Reading(accept) => {
                 if accept && self.accept(line).is_none() { self.bad = true; }

@@ -66,12 +66,39 @@ fn ascii_char(glyph: char) -> char
     }
 }
 
-fn sgr(prefix: &str, color: u32) -> String {
-    format!("\x1b[{prefix};2;{};{};{}m", (color >> 16) & 255, (color >> 8) & 255, color & 255)
+#[total]
+fn sgr(prefix: &str, color: u32) -> String
+    ensures {
+        result ≡ [ 27, 91 ] ++ prefix.now ++ [ 59, 50, 59 ]
+            ++ specs.display-decimal (color / 65536 % 256) ++ [ 59 ]
+            ++ specs.display-decimal (color / 256 % 256) ++ [ 59 ]
+            ++ specs.display-decimal (color % 256) ++ [ 109 ]
+    }
+{
+    let mut text = "\x1b[".to_string();
+    text.push_str(prefix);
+    text.push_str(";2;");
+    text.push_str(&(color / 65536 % 256).to_string());
+    text.push_str(";");
+    text.push_str(&(color / 256 % 256).to_string());
+    text.push_str(";");
+    text.push_str(&(color % 256).to_string());
+    text.push_str("m");
+    text
 }
 
 impl Canvas {
-    pub fn new(w: usize, h: usize, ascii: bool, color: bool) -> Self {
+    #[total]
+    pub fn new(w: usize, h: usize, ascii: bool, color: bool) -> Self
+        ensures {
+            (result.ascii ≡ ascii) × (result.color ≡ color) × (result.buttons ≡ [])
+            × (result.w ≤ 512) × (result.w ≤ w) × ((result.w ≡ w) ⊎ (result.w ≡ 512))
+            × (result.h ≤ 192) × (result.h ≤ h) × ((result.h ≡ h) ⊎ (result.h ≡ 192))
+            × (length result.cells ≡ result.w * result.h)
+            × (result.cells ≡ specs.display-replicate (result.w * result.h)
+                (record { glyph = 32; ink = 15200764; bg = 528153 }))
+        }
+    {
         let (w, h) = crate::drawing::canvas(w, h);
         Self { w, h, ascii, color, cells: vec![Cell { glyph: ' ', ink: TEXT, bg: BASE }; w * h],
             buttons: Vec::new() }
@@ -79,18 +106,40 @@ impl Canvas {
 
     // Record the shortcut where its label was actually painted. Clipped or
     // omitted controls never get invisible hit areas on smaller terminals.
-    pub fn bind(&mut self, x: usize, y: usize, width: usize, key: u8) {
+    #[total]
+    pub fn bind(&mut self, x: usize, y: usize, width: usize, key: u8)
+        ensures {
+            (self.new.w ≡ self.old.w) × (self.new.h ≡ self.old.h)
+            × (self.new.ascii ≡ self.old.ascii) × (self.new.color ≡ self.old.color)
+            × (self.new.cells ≡ self.old.cells)
+            × (area : types.layout-Rect) × (area.x ≡ x) × (area.y ≡ y)
+            × (area.w ≡ width) × (area.h ≡ 1)
+            × (self.new.buttons ≡ self.old.buttons ++ [ (area, key) ])
+        }
+    {
         self.buttons.push((Rect { x, y, w: width, h: 1 }, key));
     }
 
-    pub fn key_at(&self, x: usize, y: usize) -> Option<u8> {
+    #[total]
+    pub fn key_at(&self, x: usize, y: usize) -> Option<u8>
+        ensures {
+            result ≡ specs.display-key self.now.buttons x y
+        }
+    {
         for (area, key) in self.buttons.iter().rev() {
             if area.contains(x, y) { return Some(*key); }
         }
         None
     }
 
-    pub fn fill(&mut self, r: Rect, bg: u32) {
+    #[total]
+    pub fn fill(&mut self, r: Rect, bg: u32)
+        ensures {
+            specs.display-paint self.old self.new
+            × (((self.old.w ≤ r.x) ⊎ (self.old.h ≤ r.y) ⊎ (r.w ≡ 0) ⊎ (r.h ≡ 0))
+                → (self.new.cells ≡ self.old.cells))
+        }
+    {
         for y in r.y..clip_end(r.y, r.h, self.h) {
             for x in r.x..clip_end(r.x, r.w, self.w) {
                 let Some(i) = cell_index(x, y, self.w, self.cells.len()) else { break; };
@@ -99,7 +148,26 @@ impl Canvas {
         }
     }
 
-    pub fn put(&mut self, x: usize, y: usize, glyph: char, ink: u32) {
+    #[total]
+    pub fn put(&mut self, x: usize, y: usize, glyph: char, ink: u32)
+        ensures {
+            (self.new.w ≡ self.old.w) × (self.new.h ≡ self.old.h)
+            × (self.new.ascii ≡ self.old.ascii) × (self.new.color ≡ self.old.color)
+            × (self.new.buttons ≡ self.old.buttons) × (length self.new.cells ≡ length self.old.cells)
+            × ((((self.old.w ≤ x) ⊎ (length self.old.cells ≤ y * self.old.w + x)
+                ⊎ (glyph < 32) ⊎ ((127 ≤ glyph) × (glyph < 160))) × (self.new.cells ≡ self.old.cells))
+              ⊎ ((x < self.old.w) × (32 ≤ glyph) × ((glyph < 127) ⊎ (160 ≤ glyph))
+                × (i : ℕ) × (i ≡ y * self.old.w + x) × (i < length self.old.cells)
+                × (old cell : types.canvas-Cell)
+                × (specs.display-get self.old.cells i ≡ Some old)
+                × (self.new.cells ≡ specs.display-set self.old.cells i cell)
+                × (cell.ink ≡ ink) × (cell.bg ≡ old.bg)
+                × elim self.old.ascii [
+                    true ↦ (cell.glyph ≤ 127) × ((glyph ≤ 127) → (cell.glyph ≡ glyph))
+                  | false ↦ cell.glyph ≡ glyph
+                ]))
+        }
+    {
         let Some(i) = cell_index(x, y, self.w, self.cells.len()) else { return; };
         if glyph.is_control() { return; }
         let cell = &mut self.cells[i];
@@ -107,30 +175,65 @@ impl Canvas {
         cell.ink = ink;
     }
 
-    pub fn text(&mut self, x: usize, y: usize, label: &str, ink: u32) {
+    #[total]
+    pub fn text(&mut self, x: usize, y: usize, label: &str, ink: u32)
+        ensures {
+            specs.display-paint self.old self.new
+            × (((self.old.w ≤ x) ⊎ (length label.now ≡ 0))
+                → (self.new.cells ≡ self.old.cells))
+        }
+    {
         for (i, glyph) in label.chars().enumerate() {
             self.put(x.saturating_add(i), y, glyph, ink);
         }
     }
 
-    pub fn clipped(&mut self, x: usize, y: usize, width: usize, label: &str, ink: u32) {
+    #[total]
+    pub fn clipped(&mut self, x: usize, y: usize, width: usize, label: &str, ink: u32)
+        ensures {
+            specs.display-paint self.old self.new
+            × (((self.old.w ≤ x) ⊎ (length label.now ≡ 0) ⊎ (width ≡ 0))
+                → (self.new.cells ≡ self.old.cells))
+        }
+    {
         let too_long = label.chars().count() > width;
         for (i, glyph) in label.chars().take(width).enumerate() {
             self.put(x.saturating_add(i), y, if too_long && width != 0 && i == width - 1 { '…' } else { glyph }, ink);
         }
     }
 
-    pub fn right(&mut self, end: usize, y: usize, label: &str, ink: u32) {
+    #[total]
+    pub fn right(&mut self, end: usize, y: usize, label: &str, ink: u32)
+        ensures {
+            specs.display-paint self.old self.new
+            × (((length label.now ≡ 0))
+                → (self.new.cells ≡ self.old.cells))
+        }
+    {
         self.text(end.saturating_sub(label.chars().count()), y, label, ink);
     }
 
-    pub fn line(&mut self, x: usize, y: usize, width: usize, glyph: char, ink: u32) {
+    #[total]
+    pub fn line(&mut self, x: usize, y: usize, width: usize, glyph: char, ink: u32)
+        ensures {
+            specs.display-paint self.old self.new
+            × (((self.old.w ≤ x) ⊎ (width ≡ 0) ⊎ (glyph < 32) ⊎ ((127 ≤ glyph) × (glyph < 160)))
+                → (self.new.cells ≡ self.old.cells))
+        }
+    {
         for i in 0..width {
             self.put(x.saturating_add(i), y, glyph, ink);
         }
     }
 
-    pub fn frame(&mut self, r: Rect, bg: u32, edge: u32) {
+    #[total]
+    pub fn frame(&mut self, r: Rect, bg: u32, edge: u32)
+        ensures {
+            specs.display-paint self.old self.new
+            × (((r.w < 2) ⊎ (r.h < 2) ⊎ (2 ^ usize_bits < r.x + r.w) ⊎ (2 ^ usize_bits < r.y + r.h))
+                → (self.new.cells ≡ self.old.cells))
+        }
+    {
         let Some((right, inner)) = frame_axis(r.x, r.w) else { return; };
         let Some((bottom, _)) = frame_axis(r.y, r.h) else { return; };
         self.fill(r, bg);
@@ -147,7 +250,19 @@ impl Canvas {
     }
 
     // Snapshot output has no cursor motion, so pipes and scrollback work.
-    pub fn encode(&self, before: Option<&Canvas>, snapshot: bool) -> String {
+    #[total]
+    pub fn encode(&self, before: Option<&Canvas>, snapshot: bool) -> String
+        ensures {
+            elim snapshot [
+                true ↦ (self.now.h ≤ length result)
+                    × (((self.now.h ≡ 0) × (result ≡ []))
+                      ⊎ ((0 < self.now.h) × (prefix : List ℕ) × (result ≡ prefix ++ [ 10 ])))
+              | false ↦ ((self.now.color ≡ true) → ((result ≡ [])
+                    ⊎ ((prefix : List ℕ) × (result ≡ prefix ++ [ 27, 91, 48, 109 ]))))
+                    × ((before ≡ None) → (4 ≤ length result))
+            ]
+        }
+    {
         let prev = before.filter(|old| old.w == self.w && old.h == self.h);
         let mut out = String::new();
         if !snapshot && prev.is_none() { out.push_str("\x1b[2J"); }
@@ -158,7 +273,8 @@ impl Canvas {
             for x in 0..self.w {
                 let Some(idx) = cell_index(x, y, self.w, self.cells.len()) else { break; };
                 let cell = self.cells[idx];
-                if !snapshot && prev.and_then(|p| p.cells.get(idx)) == Some(&cell) {
+                if !snapshot && prev.and_then(|p| p.cells.get(idx)).is_some_and(|last|
+                    last.glyph == cell.glyph && last.ink == cell.ink && last.bg == cell.bg) {
                     cursor = false;
                     continue;
                 }

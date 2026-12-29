@@ -9,7 +9,14 @@ use crate::plot::{bar, chart, gauge, load_color};
 
 // A narrow grid gets a second line, reusing the top padding when possible.
 // Prefer a recognizable model ID over cutting off the clock or its units.
-fn hardware(c: &mut Canvas, r: Rect, info: &Hardware, count: &str, clock: &str) {
+#[total]
+fn hardware(c: &mut Canvas, r: Rect, info: &Hardware, count: &str, clock: &str)
+    ensures {
+        specs.display-paint c.old c.new
+        × ((specs.display-outside r ⊎ (r.w ≡ 0))
+            → (c.new.cells ≡ c.old.cells))
+    }
+{
     if !region(r.x, r.y, r.w, r.h) { return; }
     let tail = count.len().saturating_add(clock.len()).saturating_add(2);
     if r.w < tail {
@@ -33,9 +40,20 @@ fn hardware(c: &mut Canvas, r: Rect, info: &Hardware, count: &str, clock: &str) 
     c.text(x + count.len() + 2, r.y, clock, SKY);
 }
 
-fn title(c: &mut Canvas, r: Rect, index: usize, p: &Panel, selected: bool, stale: bool) -> bool {
+#[total]
+fn title(c: &mut Canvas, r: Rect, index: usize, p: &Panel, selected: bool, stale: bool) -> bool
+    ensures {
+        specs.display-paint c.old c.new
+        × ((specs.display-outside r ⊎ (r.w < 20))
+            → (c.new.cells ≡ c.old.cells))
+        × ((result ≡ true) → ((7 ≤ r.h) × (20 ≤ r.w)
+            × (r.x + r.w ≤ 512) × (r.y + r.h ≤ 192)
+            × ((p.now.state ≡ types.metrics-State.Live) ⊎ (p.now.state ≡ types.metrics-State.Warming))
+            × (s : types.metrics-Stats) × (p.now.stats ≡ Some s) × (s.hardware ≢ None)))
+    }
+{
     if !region(r.x, r.y, r.w, r.h) || r.w < 20 { return false; }
-    let edge = if p.state == State::Offline { 0x985456 }
+    let edge = if matches!(p.state, State::Offline) { 0x985456 }
         else if selected { SELECT } else { EDGE };
     c.frame(r, if selected { ACTIVE } else { SURFACE }, edge);
     let mut left = r.x + 2;
@@ -59,15 +77,15 @@ fn title(c: &mut Canvas, r: Rect, index: usize, p: &Panel, selected: bool, stale
     let status = format!(" {dot}{state} ");
     let mut right = end.saturating_sub(status.chars().count());
     c.text(right, r.y, &status, ink);
-    if p.source != Source::Demo && matches!(p.state, State::Live | State::Warming) {
+    if !matches!(p.source, Source::Demo) && matches!(p.state, State::Live | State::Warming) {
         let label = format!(" {} ", p.source.label());
         if right >= label.len().saturating_add(left + p.target.name.len().min(24) + 4) {
             right -= label.len();
-            c.text(right, r.y, &label, if p.source == Source::Native { SKY } else { SOFT });
+            c.text(right, r.y, &label, if matches!(p.source, Source::Native) { SKY } else { SOFT });
         }
     }
     let mut subtitle = false;
-    if let Some(s) = p.stats.as_ref().filter(|_| matches!(p.state, State::Live | State::Warming)) {
+    if let (true, Some(s)) = (matches!(p.state, State::Live | State::Warming), p.stats.as_ref()) {
         let count = s.cpu_count();
         let room = right.saturating_sub(left + p.target.name.len().min(24) + 4);
         if let Some(info) = &s.hardware {
@@ -107,7 +125,14 @@ fn title(c: &mut Canvas, r: Rect, index: usize, p: &Panel, selected: bool, stale
     subtitle
 }
 
-fn metric(c: &mut Canvas, r: Rect, cpu: bool, value: Option<u16>, detail: &str) {
+#[total]
+fn metric(c: &mut Canvas, r: Rect, cpu: bool, value: Option<u16>, detail: &str)
+    ensures {
+        specs.display-paint c.old c.new
+        × ((specs.display-outside r)
+            → (c.new.cells ≡ c.old.cells))
+    }
+{
     if !region(r.x, r.y, r.w, r.h) { return; }
     let ink = if cpu { CPU } else { RAM };
     c.text(r.x, r.y, if cpu { "CPU" } else { "MEM" }, ink | BOLD);
@@ -124,13 +149,30 @@ fn metric(c: &mut Canvas, r: Rect, cpu: bool, value: Option<u16>, detail: &str) 
     }
 }
 
-fn cpu_detail(points: &[Point], width: usize) -> String {
+#[total]
+fn cpu_detail(points: &[Point], width: usize) -> String
+    ensures {
+        ((width < 29) × (result ≡ []))
+        ⊎ ((29 ≤ width) × (peak : ℕ) × (peak ≤ 65535)
+            × (result ≡ [ 112, 101, 97, 107, 32 ] ++ specs.display-decimal (peak / 10)
+                ++ [ 46 ] ++ specs.display-decimal (peak % 10) ++ [ 37 ]))
+    }
+{
     if width < 29 { return String::new(); }
     let peak = points.iter().map(|p| p.cpu).max().unwrap_or(0);
-    format!("peak {}", percent(peak))
+    let mut text = "peak ".to_string();
+    text.push_str(&percent(peak));
+    text
 }
 
-fn timeline(c: &mut Canvas, r: Rect, points: &[Point], delay: u64) {
+#[total]
+fn timeline(c: &mut Canvas, r: Rect, points: &[Point], delay: u64)
+    ensures {
+        specs.display-paint c.old c.new
+        × ((specs.display-outside r ⊎ (r.h ≡ 0) ⊎ (r.w < 29) ⊎ (length points.now < 2))
+            → (c.new.cells ≡ c.old.cells))
+    }
+{
     if !region(r.x, r.y, r.w, r.h) || r.h == 0 { return; }
     if r.w < 29 || points.len() < 2 { return; }
     let seconds = timeline_seconds(points[0].at, points[points.len() - 1].at, delay);
@@ -145,7 +187,14 @@ fn timeline(c: &mut Canvas, r: Rect, points: &[Point], delay: u64) {
     }
 }
 
-fn core_strip(c: &mut Canvas, r: Rect, points: &[Point], stats: &Stats) {
+#[total]
+fn core_strip(c: &mut Canvas, r: Rect, points: &[Point], stats: &Stats)
+    ensures {
+        specs.display-paint c.old c.new
+        × ((specs.display-outside r ⊎ (r.w ≤ 21) ⊎ (length stats.now.cores ≡ 0))
+            → (c.new.cells ≡ c.old.cells))
+    }
+{
     if !region(r.x, r.y, r.w, r.h) { return; }
     let available = r.w.saturating_sub(21);
     if stats.cores.is_empty() || available == 0 { return; }
@@ -167,13 +216,23 @@ fn core_strip(c: &mut Canvas, r: Rect, points: &[Point], stats: &Stats) {
     }
     let samples = points.len();
     if samples != 0 {
-        let sum: u64 = points.iter().map(|v| v.cpu as u64).sum();
+        let mut sum = 0u64;
+        for point in points {
+            sum = sum.saturating_add(point.cpu as u64);
+        }
         let avg = average(sum, samples as u64);
         c.right(r.x + r.w, r.y, &format!("avg {}", percent(avg)), DIM);
     }
 }
 
-fn core_table(c: &mut Canvas, r: Rect, stats: &Stats, columns: usize) {
+#[total]
+fn core_table(c: &mut Canvas, r: Rect, stats: &Stats, columns: usize)
+    ensures {
+        specs.display-paint c.old c.new
+        × ((specs.display-outside r ⊎ (r.h ≡ 0) ⊎ (columns ≡ 0) ⊎ (r.w < columns))
+            → (c.new.cells ≡ c.old.cells))
+    }
+{
     if !region(r.x, r.y, r.w, r.h) || r.h == 0 || columns == 0 || columns > r.w { return; }
     let shown = (r.h - 1) * columns;
     let count = stats.cores.len().min(shown);
@@ -199,7 +258,14 @@ fn core_table(c: &mut Canvas, r: Rect, stats: &Stats, columns: usize) {
 
 // Until two CPU observations are available the chart has no time span.
 // Show the current values instead. This is also the single-frame layout.
-fn current(c: &mut Canvas, area: Rect, stats: &Stats) {
+#[total]
+fn current(c: &mut Canvas, area: Rect, stats: &Stats)
+    ensures {
+        specs.display-paint c.old c.new
+        × ((specs.display-outside area ⊎ (area.h < 2))
+            → (c.new.cells ≡ c.old.cells))
+    }
+{
     let Rect { x, y, w, h } = area;
     if !region(x, y, w, h) || h < 2 { return; }
     let mem_y = y + h - 2;
@@ -220,12 +286,19 @@ fn current(c: &mut Canvas, area: Rect, stats: &Stats) {
     c.clipped(x, mem_y + 1, w, &available(stats), SOFT);
 }
 
-fn message(c: &mut Canvas, r: Rect, p: &Panel, now: u64) {
+#[total]
+fn message(c: &mut Canvas, r: Rect, p: &Panel, now: u64)
+    ensures {
+        specs.display-paint c.old c.new
+        × ((specs.display-outside r ⊎ (r.h < 4) ⊎ (r.w < 4))
+            → (c.new.cells ≡ c.old.cells))
+    }
+{
     if !region(r.x, r.y, r.w, r.h) || r.h < 4 || r.w < 4 { return; }
     let x = r.x + 2;
     let y = r.y + (r.h - 1) / 2;
     let width = r.w - 4;
-    if p.state == State::Offline {
+    if matches!(p.state, State::Offline) {
         let retry = retry_seconds(p.retry_at, now);
         let label = if retry != 0 { format!("Retry in {retry}s") } else { "Offline".to_string() };
         c.clipped(x, y, width, &p.error, BAD | BOLD);
@@ -242,11 +315,18 @@ fn message(c: &mut Canvas, r: Rect, p: &Panel, now: u64) {
     }
 }
 
+#[total]
 pub fn draw(c: &mut Canvas, r: Rect, index: usize, p: &Panel, selected: bool, detail: bool,
-            now: u64, late: bool, window: usize) {
+            now: u64, late: bool, window: usize)
+    ensures {
+        specs.display-paint c.old c.new
+        × ((specs.display-outside r ⊎ (r.h < 5) ⊎ (r.w < 20))
+            → (c.new.cells ≡ c.old.cells))
+    }
+{
     if !region(r.x, r.y, r.w, r.h) || r.w < 20 || r.h < 5 { return; }
     let subtitle = title(c, r, index, p, selected, late);
-    if p.state == State::Connecting || p.state == State::Offline {
+    if matches!(p.state, State::Connecting | State::Offline) {
         message(c, r, p, now);
         return;
     }

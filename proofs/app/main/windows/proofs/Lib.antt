@@ -1,0 +1,12 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.manytop_windows.crate.needs use win_input-key-emit-preserved-goal
+from native.List use get_or-append, length-append
+from std.List use [], ◌∷◌
+
+-- Appending each byte leaves every earlier queue position intact.
+pub win_input-key-emit-preserved {𝓁} : win_input-key-emit-preserved-goal {𝓁}
+win_input-key-emit-preserved known =
+    (grind, grind (length-append known.emit.bytes [ known.element-sequence.value ]), λ i h. grind (get_or-append known.emit.bytes [ known.element-sequence.value ] 0 i))

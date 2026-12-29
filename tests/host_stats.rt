@@ -1,4 +1,10 @@
 mod host_stats;
+mod canvas;
+mod plot;
+mod table;
+mod upgrade_display_checks;
+mod upgrade_os_checks;
+mod upgrade_stream_checks;
 mod cpu;
 mod linux_cpu;
 mod linux_cpu_checks;
@@ -170,6 +176,9 @@ fn main() -> u8 {
     windows_api::check();
     win_input_checks::check();
     protocol_checks::check();
+    upgrade_os_checks::check();
+    upgrade_display_checks::check();
+    upgrade_stream_checks::check();
     protocol_checks::routing_and_coordinates();
     proc_rules_checks::check();
     sampling_checks::check();

@@ -15,7 +15,15 @@ fn read(path: &str, limit: usize) -> Option<String> {
     if text.len() > limit { None } else { Some(text) }
 }
 
-pub fn parse_model(info: &str) -> Option<&str> {
+#[total]
+pub fn parse_model(info: &str) -> Option<&str>
+    ensures {
+        elim result [
+            Some model ↦ specs.has-letter model.now ≡ true
+          | None ↦ ⊤
+        ]
+    }
+{
     let (mut processor, mut hardware, mut board) = (None, None, None);
     for line in info.lines() {
         let Some((key, raw)) = line.split_once(':') else { continue; };
@@ -44,14 +52,35 @@ pub fn cpu_model() -> String {
 
 // Keep the kernel's kHz precision until after averaging, including on x86
 // where /proc/cpuinfo writes decimal MHz.
-fn decimal_mhz(raw: &str) -> Option<u64> {
-    let (whole, fraction) = raw.split_once('.').unwrap_or((raw, "000"));
+#[total]
+fn decimal_mhz(raw: &str) -> Option<u64>
+    ensures {
+        let split : List ℕ → List ℕ → Type 0 = λ whole fraction.
+            ((sep : List ℕ) × specs.IsFirstMatch (specs.StartsWith [ 46 ]) raw.now 0 whole sep fraction)
+            ⊎ ((whole ≡ raw.now) × (fraction ≡ [ 48, 48, 48 ])
+                × specs.NoneStarts (specs.StartsWith [ 46 ]) raw.now 0 (length raw.now + 1)) in
+        (whole fraction : List ℕ) × split whole fraction
+        × (result ≡ specs.os-khz whole fraction)
+    }
+{
+    let (whole, fraction) = match raw.split_once(".") {
+        Some(parts) => parts,
+        None => (raw, "000"),
+    };
     let mhz = wire::decimal(whole.as_bytes())?;
     let part = wire::decimal(fraction.as_bytes())?;
     sampling::linux_khz(mhz, part, fraction.len())
 }
 
-pub fn parse_frequency(info: &str) -> Option<u64> {
+#[total]
+pub fn parse_frequency(info: &str) -> Option<u64>
+    ensures {
+        elim result [
+            Some mhz ↦ (0 < mhz) × (mhz ≤ 100000)
+          | None ↦ ⊤
+        ]
+    }
+{
     let mut sample = (0, 0);
     for line in info.lines() {
         let Some(raw) = line.strip_prefix("cpu MHz") else { continue; };

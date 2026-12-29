@@ -1,0 +1,43 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from std.List use reverse-append, [], ◌∷◌
+from Rattle.manytop_linux.crate.needs use table-draw-loop-i-preserved-goal, tile-title-returns-goal, ui-header-returns-goal
+from Rattle.manytop_linux.specs use display-paint
+from Rattle.manytop_linux.crate.needs use canvas-impl-Canvas-key_at-returns-then-contains-goal, canvas-impl-Canvas-key_at-loop-area-preserved-goal
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+-- Each reverse iterator step peels exactly the last painted button.
+pub canvas-impl-Canvas-key_at-returns-then-contains {𝓁} : canvas-impl-Canvas-key_at-returns-then-contains-goal {𝓁}
+canvas-impl-Canvas-key_at-returns-then-contains known =
+  grind_qf (reverse-append known.borrow-next.new [ known.in-Some.field-0.now ])
+
+pub canvas-impl-Canvas-key_at-loop-area-preserved {𝓁} : canvas-impl-Canvas-key_at-loop-area-preserved-goal {𝓁}
+canvas-impl-Canvas-key_at-loop-area-preserved known =
+  grind_qf (reverse-append known.borrow-next.new [ known.in-Some.field-0.now ])
+
+-- Carry only canvas effects across the optional columns, independent of
+-- the arithmetic used to position the labels and format their text.
+pub table-draw-loop-i-preserved {𝓁} : table-draw-loop-i-preserved-goal {𝓁}
+table-draw-loop-i-preserved known =
+  let before : display-paint known.args.c.old known.borrow-clipped-2.new =
+      grind_qf only (known.loop-i.invariant, known.if-i-eq0, known.if-pid-3, known.clipped-2.ensures.value) in
+  grind_qf only (before, known.if-state-3, known.if-threads-3, known.if-rss-3,
+    known.right-3.ensures.value, known.after-if-meter-gt0)
+
+pub tile-title-returns {𝓁} : tile-title-returns-goal {𝓁}
+tile-title-returns known =
+  let before : display-paint known.args.c.old known.after-match-source.c =
+      grind_qf only (known.frame.ensures.value, known.if-selected-3, known.if-w-ge30,
+        known.text-2.ensures.value, known.after-match-source) in
+  grind_qf only (before, known.region.ensures.value, known.if-not-region, known.if-w-lt20,
+    known.as_ref.ensures.value, known.matches!match-state-2, known.after-match-state-2,
+    known.after-match-compact_name, known.put-2.ensures.value)
+
+pub ui-header-returns {𝓁} : ui-header-returns-goal {𝓁}
+ui-header-returns known =
+  let before : display-paint known.args.c.old known.if-width-ge60.c =
+      grind_qf only (known.if-width-ge32, known.if-compact_freeze, known.if-width-ge60) in
+  let after : display-paint known.if-not-snapshot.c known.args.c.new =
+      grind_qf only (known.after-if-frozen-2, known.after-if-demo-gt0, known.if-left-right, known.after-if-len-gt1) in
+  grind_qf only (before, after, known.if-width-lt20, known.right, known.if-width-ge60, known.if-not-snapshot)

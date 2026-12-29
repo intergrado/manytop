@@ -1,0 +1,69 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from std.Path use ◌≡◌
+from Rattle.manytop_linux.crate.given use records-impl-Row-append-given
+from Rattle.manytop_linux.specs use stream-name
+from Rattle.manytop_linux.crate.given use delta-pack-given
+from Prim.Native.Nat use ℕ
+from std.List use List, [], ◌++◌, ◌∷◌
+from Rattle.manytop_linux.crate.given use feed-impl-Feed-ingest-given
+from std.Bool use false
+from std.Logic use ◌⊎◌
+from native.List use length
+from Prim.Native.Nat use ◌+◌, ◌≤◌, ◌-◌
+from Rattle.manytop_linux.crate.given use metrics-decode-given, metrics-impl-Sample-measure-given
+from Rattle.manytop_linux.crate.given use process-impl-Reader-accept-given
+
+abbrev pub process-impl-Reader-accept {𝓁} : process-impl-Reader-accept-given {𝓁, _}
+process-impl-Reader-accept = record {
+  loop-i = λ now. (now.self.old.native ≡ now.args.self.old.native)
+    × (now.self.old.bad ≡ now.args.self.old.bad)
+    × (now.self.old.previous ≡ now.args.self.old.previous)
+    × (now.self.old.previous_time ≡ now.args.self.old.previous_time)
+    × (now.self.old.previous_hz ≡ now.args.self.old.previous_hz)
+    × (now.self.old.next_copy ≡ now.args.self.old.next_copy);
+}
+
+abbrev pub metrics-decode {𝓁} : metrics-decode-given {𝓁, _}
+metrics-decode = record {
+  loop-fields = λ now. length now.cores ≡ now.for-counter;
+  loop-word = λ now. length now.model ≤ 96;
+  loop-word-measure = λ now. 96 - length now.model;
+}
+
+abbrev pub metrics-impl-Sample-measure {𝓁} : metrics-impl-Sample-measure-given {𝓁, _}
+metrics-impl-Sample-measure = record {
+  loop-a = λ now. (length now.stats.cores + length now.a-iterator.left ≡ length now.old.now.cores)
+    × (length now.stats.cores + length now.a-iterator.right ≡ length now.self.now.cores);
+}
+
+abbrev pub feed-impl-Feed-ingest {𝓁} : feed-impl-Feed-ingest-given {𝓁, _}
+feed-impl-Feed-ingest = record {
+  loop-byte = λ it. (it.panel.old.target ≡ it.args.panel.old.target)
+    × (it.panel.old.retry_at ≡ it.args.panel.old.retry_at)
+    × (it.self.old.interval ≡ it.args.self.old.interval) × (it.self.old.slot ≡ it.args.self.old.slot)
+    × (it.self.old.backend ≡ it.args.self.old.backend) × (it.self.old.argv ≡ it.args.self.old.argv)
+    × (length it.args.self.old.line ≤ 8192 → length it.self.old.line ≤ 8192)
+    × ((it.panel.old.sampled_at ≡ it.args.panel.old.sampled_at) ⊎ (it.panel.old.sampled_at ≡ it.now))
+    × ((it.panel.old.processes.updated ≡ it.args.panel.old.processes.updated) ⊎ (it.panel.old.processes.updated ≡ it.now))
+    × ((it.args.self.old.process_pending ≡ false) → (it.self.old.process_pending ≡ false))
+    × ((it.args.self.old.waiting ≡ false) → (it.self.old.waiting ≡ false));
+}
+
+abbrev pub delta-pack {𝓁} : delta-pack-given {𝓁, _}
+delta-pack = record {
+  rows = λ it. (it.run.count ≤ it.run.offset) × (it.run.offset ≤ 16384)
+    × ((it.out.old ≡ []) ⊎ ((prefix : List ℕ) × (it.out.old ≡ prefix ++ [ 10 ])));
+  compare = λ it. (it.run.count ≤ it.run.offset) × (it.run.offset ≤ 16384)
+    × ((it.out.old ≡ []) ⊎ ((prefix : List ℕ) × (it.out.old ≡ prefix ++ [ 10 ])));
+  seek = λ it. (it.run.count ≤ it.run.offset) × (it.run.offset ≤ 16384);
+  seek-measure = λ it. length it.remaining.now;
+  compare-measure = λ it. 16384 - it.run.offset;
+}
+
+abbrev pub records-impl-Row-append {𝓁} : records-impl-Row-append-given {𝓁, _}
+records-impl-Row-append = record {
+  loop-byte = λ it. (stream-name it.byte-iterator it.out.old
+    ≡ stream-name it.byte-iterator-initial it.out-initial.old);
+}

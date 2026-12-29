@@ -33,7 +33,18 @@ pub struct Task {
 }
 
 // The caller owns the Mach buffer and frees it once the counters are copied.
-pub fn core_times(processors: u32, ticks: &[u32]) -> Result<Vec<(u64, u64)>, &'static str> {
+#[total]
+pub fn core_times(processors: u32, ticks: &[u32]) -> Result<Vec<(u64, u64)>, &'static str>
+    ensures {
+        elim result [
+            Ok cores ↦ (0 < processors) × (processors ≤ 1048576)
+                × (length ticks.now ≡ processors * 4) × (length cores ≡ processors)
+                × (specs.os-cores processors ticks.now [] ≡ Some cores)
+          | Err e ↦ (processors ≡ 0) ⊎ (1048576 < processors) ⊎ (length ticks.now ≢ processors * 4)
+                ⊎ (specs.os-cores processors ticks.now [] ≡ None)
+        ]
+    }
+{
     if !sampling::mach_layout(processors, ticks.len(), api::STATES, api::IDLE) {
         return Err("Invalid macOS CPU count");
     }
@@ -44,7 +55,14 @@ pub fn core_times(processors: u32, ticks: &[u32]) -> Result<Vec<(u64, u64)>, &'s
     Ok(cores)
 }
 
-pub fn host() -> Result<Host, &'static str> {
+pub fn host() -> Result<Host, &'static str>
+    ensures {
+        elim result [
+            Ok h ↦ (0 < h.memory_kib) × (h.available_kib ≤ h.memory_kib)
+          | Err e ↦ ⊤
+        ]
+    }
+{
     let (vm, cores) = api::host_counters()?;
     if vm.bytes < 1024 || vm.page_bytes < 1024 {
         return Err("Cannot read macOS RAM or page size");
@@ -64,17 +82,42 @@ pub struct Timebase {
 }
 
 impl Timebase {
-    pub fn new(numer: u32, denom: u32) -> Result<Self, &'static str> {
+    #[total]
+    pub fn new(numer: u32, denom: u32) -> Result<Self, &'static str>
+        ensures {
+            elim result [
+                Ok base ↦ (0 < numer) × (0 < denom) × (base.numer ≡ numer) × (base.denom ≡ denom)
+              | Err e ↦ (numer ≡ 0) ⊎ (denom ≡ 0)
+            ]
+        }
+    {
         if numer == 0 || denom == 0 { return Err("Invalid macOS timebase"); }
         Ok(Self { numer, denom })
     }
 
-    pub fn micros(&self, ticks: u64) -> u64 {
+    #[total]
+    pub fn micros(&self, ticks: u64) -> u64
+        ensures {
+            let us = ticks * self.now.numer / (self.now.denom * 1000) in
+            ((self.now.denom ≡ 0) → (result ≡ 0))
+            × ((0 < self.now.denom) → (((us ≤ 18446744073709551615) × (result ≡ us))
+                ⊎ ((18446744073709551615 < us) × (result ≡ 18446744073709551615))))
+        }
+    {
         sampling::mach_us(ticks, self.numer, self.denom)
     }
 }
 
-fn process(pid: i32, base: &Timebase) -> Option<Process> {
+fn process(pid: i32, base: &Timebase) -> Option<Process>
+    ensures {
+        elim result [
+            Some p ↦ (0 < p.pid) × (pos p.pid ≡ pid)
+                × ((p.state ≡ 73) ⊎ (p.state ≡ 82) ⊎ (p.state ≡ 83) ⊎ (p.state ≡ 84)
+                    ⊎ (p.state ≡ 90) ⊎ (p.state ≡ 85))
+          | None ↦ ⊤
+        ]
+    }
+{
     let task = api::task(pid)?;
     let threads = sampling::mach_threads(pid, task.pid, task.threads)?;
     let name = if task.name[0] == 0 { &task.command[..] } else { &task.name[..] };
@@ -98,7 +141,14 @@ fn process(pid: i32, base: &Timebase) -> Option<Process> {
     })
 }
 
-pub fn processes() -> Result<Processes, &'static str> {
+pub fn processes() -> Result<Processes, &'static str>
+    ensures {
+        elim result [
+            Ok sample ↦ (length sample.rows ≤ 16384) × (sample.uptime_cs ≤ 18446744073709551615 / 10000)
+          | Err e ↦ ⊤
+        ]
+    }
+{
     let (numer, denom, now) = api::clock()?;
     let base = Timebase::new(numer, denom)?;
     let mut sample = Processes::new(base.micros(now) / 10_000);
@@ -115,7 +165,11 @@ pub fn processes() -> Result<Processes, &'static str> {
     Ok(sample)
 }
 
-pub fn cpu_model() -> String {
+pub fn cpu_model() -> String
+    ensures {
+        (name : List ℕ) × specs.os-trims specs.os-space name result
+    }
+{
     api::brand().trim().to_string()
 }
 
@@ -126,9 +180,17 @@ pub type Frequencies = Vec<(u64, u64, u64)>;
 
 // Even a failed read must replace the baseline. This prevents a later
 // sample from combining counters across a gap in the stream.
+#[total]
 pub fn record_clock(previous: &mut Option<Frequencies>, next: Option<Frequencies>) -> Option<u64>
     ensures {
         (previous.new ≡ next)
+        × (elim previous.old [
+            None ↦ result ≡ None
+          | Some prior ↦ elim next [
+                None ↦ result ≡ None
+              | Some current ↦ result ≡ specs.os-clock prior current
+            ]
+        ])
         × (elim result [
             Some mhz ↦ (0 < mhz) × (mhz ≤ 20000)
                 × (previous.old ≢ None) × (next ≢ None)
@@ -140,9 +202,11 @@ pub fn record_clock(previous: &mut Option<Frequencies>, next: Option<Frequencies
     clock_delta(&prior, previous.as_ref()?)
 }
 
+#[total]
 pub fn clock_delta(previous: &Frequencies, current: &Frequencies) -> Option<u64>
     ensures {
-        elim result [
+        (result ≡ specs.os-clock previous.now current.now)
+        × elim result [
             Some mhz ↦ (0 < mhz) × (mhz ≤ 20000)
                 × (length previous.now ≡ length current.now)
           | None ↦ ⊤
@@ -165,7 +229,12 @@ pub struct IntelCounters {
 }
 
 impl IntelCounters {
-    pub fn new() -> Self {
+    #[total]
+    pub fn new() -> Self
+        ensures {
+            specs.intel-entries result.cores ≡ []
+        }
+    {
         Self { cores: std::collections::BTreeMap::new() }
     }
 
@@ -180,7 +249,15 @@ impl IntelCounters {
         Some(())
     }
 
-    pub fn finish(self, khz: u64) -> Option<Frequencies> {
+    #[total]
+    pub fn finish(self, khz: u64) -> Option<Frequencies>
+        ensures {
+            elim result [
+                Some rows ↦ (0 < length rows) × (length rows ≡ length (specs.intel-entries self.cores))
+              | None ↦ ⊤
+            ]
+        }
+    {
         if self.cores.is_empty() { return None; }
         let mut counters = Vec::with_capacity(self.cores.len());
         for (actual, reference) in self.cores.into_values() {
@@ -192,7 +269,18 @@ impl IntelCounters {
 
 // The first word of each pmgr voltage-state entry is a frequency in
 // Hz or kHz, depending on the SoC. Reject unknown or nonmonotone tables.
-pub fn table_khz(bytes: &[u8]) -> Option<Vec<u64>> {
+#[total]
+pub fn table_khz(bytes: &[u8]) -> Option<Vec<u64>>
+    ensures {
+        let n = length bytes.now in
+        let parsed = specs.os-table (n / 8) bytes.now [] false 0 in
+        elim result [
+            Some table ↦ (parsed ≡ Some table) × (8 ≤ length bytes.now) × (length bytes.now ≤ 1024)
+                × (length bytes.now ≡ length table * 8)
+          | None ↦ ⊤
+        ]
+    }
+{
     if !(8..=1024).contains(&bytes.len()) || bytes.len() % 8 != 0 { return None; }
     let mut table = Vec::with_capacity(bytes.len() / 8);
     let mut hz = false;

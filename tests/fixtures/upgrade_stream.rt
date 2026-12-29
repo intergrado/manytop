@@ -1,0 +1,50 @@
+//! Boundary values for the exact text and history contracts.
+use crate::cli::Target;
+use crate::metrics::{self, Panel, State, HISTORY};
+use crate::records;
+
+pub fn check() {
+    assert_eq!(metrics::percent(0).as_str(), "0.0%");
+    assert_eq!(metrics::percent(u16::MAX).as_str(), "6553.5%");
+    let sample = metrics::decode(b"TT1 10 5 1024 512 1 10 5").unwrap();
+    let mut stats = sample.measure(None);
+    assert_eq!(stats.cpu_count().as_str(), "1 CPU");
+    assert_eq!(metrics::memory(&stats).as_str(), "0.5 / 1.0 MiB");
+    stats.total_kib = 1_048_576;
+    assert_eq!(metrics::available(&stats).as_str(), "1.0 GiB available");
+    stats.cpus = 0;
+    stats.total_kib = 1_073_741_824;
+    stats.used_kib = stats.total_kib + 1;
+    assert_eq!(stats.cpu_count().as_str(), "0 CPUs");
+    assert_eq!(metrics::memory(&stats).as_str(), "1.0 / 1.0 TiB");
+    assert_eq!(metrics::available(&stats).as_str(), "0.0 GiB available");
+
+    let mut panel = Panel::new(Target {});
+    stats.cpu = Some(155);
+    panel.error = "old".to_string();
+    for i in 0..=HISTORY {
+        panel.update(stats.clone(), i as u64);
+    }
+    assert!(matches!(panel.state, State::Live) && panel.error.is_empty());
+    assert_eq!(panel.history.len(), HISTORY);
+    assert_eq!(panel.history[0].at, 1);
+    assert_eq!(panel.history[HISTORY - 1].at, HISTORY as u64);
+    panel.update(sample.measure(None), 999);
+    assert!(matches!(panel.state, State::Warming) && panel.history.is_empty());
+    assert_eq!(panel.sampled_at, 999);
+
+    let mut out = "prefix\n".to_string();
+    records::process_header(&mut out, u64::MAX, 0, 4096).unwrap();
+    assert_eq!(out.as_str(), "prefix\nTP1 18446744073709551615 0 4096\n");
+    let mut row = records::Row { start: 1, ticks: 2, rss: 3, threads: 4, state: 'R', name: b"bad \x1b\xff" };
+    out.clear();
+    row.append(&mut out, 5).unwrap();
+    row.name = b"";
+    row.append(&mut out, 6).unwrap();
+    assert_eq!(out.as_str(), "TPR 5 1 2 3 4 R bad___\nTPR 6 1 2 3 4 R _\n");
+    assert!(records::host(&mut out, (1, 0), (1, 0), 2, &[(1, 0)]).is_err());
+    assert_eq!(out.as_str(), "TPR 5 1 2 3 4 R bad___\nTPR 6 1 2 3 4 R _\n");
+    let rows = "TPR 1 a\nTPR 2 b\nTPR 3 c\nTPE\n";
+    crate::delta::pack(rows, rows, &mut out).unwrap();
+    assert_eq!(out.as_str(), "TPK 0 3\nTPE\n");
+}

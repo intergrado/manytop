@@ -7,14 +7,20 @@ use crate::tile;
 
 pub use crate::interaction::View;
 
-fn totals(panels: &[Panel], now: u64, options: &Options) -> (usize, u16, u16) {
+#[total]
+fn totals(panels: &[Panel], now: u64, options: &Options) -> (usize, u16, u16)
+    ensures {
+        (result.0 ≤ length panels.now) × (result.1 ≤ 1000) × (result.2 ≤ 1000)
+        × ((result.0 ≡ 0) → (result ≡ (0, 0, 0)))
+    }
+{
     // Match the share of all live logical CPUs and all live RAM in use.
     let mut online = 0usize;
     let (mut busy, mut cpus) = (0u64, 0u64);
     // Up to 64 hosts with 53-bit counters fit in a u64 before scaling.
     let (mut used, mut total) = (0u64, 0u64);
     for p in panels {
-        if p.state != State::Live || (!options.snapshot && p.late(now, options.interval)) { continue; }
+        if !matches!(p.state, State::Live) || (!options.snapshot && p.late(now, options.interval)) { continue; }
         if let Some(s) = &p.stats {
             online = online.saturating_add(1);
             busy = busy.saturating_add((s.cpu.unwrap_or(0) as u64).saturating_mul(s.cpus as u64));
@@ -28,7 +34,20 @@ fn totals(panels: &[Panel], now: u64, options: &Options) -> (usize, u16, u16) {
     (online, cpu, mem)
 }
 
-fn header(c: &mut Canvas, panels: &[Panel], options: &Options, view: &View, now: u64, clock: i32) {
+#[total]
+fn header(c: &mut Canvas, panels: &[Panel], options: &Options, view: &View, now: u64, clock: i32)
+    ensures {
+        specs.display-size c.old c.new
+        × ((c.old.w < 20) → (c.new ≡ c.old))
+        × ((((c.old.w < 20) ⊎ (options.now.snapshot ≡ true) ⊎ (view.now.help ≡ true))
+            × (c.new.buttons ≡ c.old.buttons))
+          ⊎ ((20 ≤ c.old.w) × (options.now.snapshot ≡ false) × (view.now.help ≡ false)
+            × let end = cond (ltb c.old.w 60) (c.old.w - 1) (c.old.w - 11) in
+              let plus : types.layout-Rect = record { x = end - 11; y = 0; w = 3; h = 1 } in
+              let minus : types.layout-Rect = record { x = end - 3; y = 0; w = 3; h = 1 } in
+              c.new.buttons ≡ (c.old.buttons ++ [ (plus, 43) ]) ++ [ (minus, 45) ]))
+    }
+{
     let width = c.w;
     if width < 20 { return; }
     if width >= 32 {
@@ -88,7 +107,15 @@ fn header(c: &mut Canvas, panels: &[Panel], options: &Options, view: &View, now:
     }
 }
 
-fn footer(c: &mut Canvas, grid: Grid, options: &Options, view: &View) {
+#[total]
+fn footer(c: &mut Canvas, grid: Grid, options: &Options, view: &View)
+    ensures {
+        specs.display-size c.old c.new
+        × (((c.old.w ≡ 0) ⊎ (c.old.h ≡ 0)) → (c.new ≡ c.old))
+        × ((options.now.snapshot ≡ true) → (c.new.buttons ≡ c.old.buttons))
+        × (length c.old.buttons ≤ length c.new.buttons)
+    }
+{
     if c.h == 0 || c.w == 0 { return; }
     let y = c.h - 1;
     let mut right = c.w - 1;
@@ -134,7 +161,19 @@ fn footer(c: &mut Canvas, grid: Grid, options: &Options, view: &View) {
     }
 }
 
-fn help(c: &mut Canvas) {
+#[total]
+fn help(c: &mut Canvas)
+    ensures {
+        specs.display-size c.old c.new
+        × (((c.old.w < 12) ⊎ (c.old.h < 4)) → (c.new ≡ c.old))
+        × ((((c.old.w < 26) ⊎ (c.old.h < 4)) × (c.new.buttons ≡ c.old.buttons))
+          ⊎ ((26 ≤ c.old.w) × (4 ≤ c.old.h) × (area : types.layout-Rect)
+            × (area.h ≡ 1) × (area.w ≡ 3)
+            × (area.x ≡ (c.old.w - min 60 (c.old.w - 2)) / 2 + min 60 (c.old.w - 2) - 5)
+            × (area.y ≡ (c.old.h - min 21 (c.old.h - 2)) / 2)
+            × (c.new.buttons ≡ c.old.buttons ++ [ (area, 63) ])))
+    }
+{
     let w = c.w.saturating_sub(2).min(60);
     let h = c.h.saturating_sub(2).min(21);
     if w < 10 || h < 2 { return; }
@@ -176,7 +215,21 @@ fn help(c: &mut Canvas) {
     }
 }
 
-pub fn render(grid: Grid, panels: &[Panel], options: &Options, view: &View, now: u64, clock: i32) -> Canvas {
+#[total]
+pub fn render(grid: Grid, panels: &[Panel], options: &Options, view: &View, now: u64, clock: i32) -> Canvas
+    ensures {
+        (result.w ≡ min grid.width 512) × (result.h ≡ min grid.height 192)
+        × (length result.cells ≡ result.w * result.h)
+        × (result.ascii ≡ options.now.ascii) × (result.color ≡ options.now.color)
+        × (((result.w < 20) ⊎ (result.h < 7)) → (
+            ((result.h ≤ 1) × (result.buttons ≡ []))
+          ⊎ ((1 < result.h) × (area : types.layout-Rect)
+            × (result.buttons ≡ [ (area, 113) ]) × (area.x ≡ 0) × (area.y ≡ 1)
+            × (area.w ≡ min result.w 6) × (area.h ≡ 1))))
+        × (((20 ≤ result.w) × (7 ≤ result.h) × (view.now.help ≡ false)
+            × (options.now.snapshot ≡ true)) → (result.buttons ≡ []))
+    }
+{
     let mut c = Canvas::new(grid.width, grid.height, options.ascii, options.color);
     if c.w < 20 || c.h < 7 {
         let width = c.w;

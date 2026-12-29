@@ -24,7 +24,34 @@ For persistent setup, see the Shell completions section of the README.
 Tab suggests options, values, host files and SSH destinations.
 Host suggestions use local files only. No SSH connections are opened.";
 
-pub fn script(shell: &str) -> Result<String, String> {
+#[total]
+pub fn script(shell: &str) -> Result<String, String>
+    ensures {
+        elim result [
+            Ok text ↦ ((body : List ℕ) × (text ≡ body ++ [ 10 ])) ×
+                ((shell.now ≡ [ 98, 97, 115, 104 ])
+                  ⊎ (shell.now ≡ [ 122, 115, 104 ])
+                  ⊎ (shell.now ≡ [ 102, 105, 115, 104 ])
+                  ⊎ (shell.now ≡ [ 112, 111, 119, 101, 114, 115, 104, 101, 108, 108 ])
+                  ⊎ (shell.now ≡ [ 112, 119, 115, 104 ])
+                  ⊎ (shell.now ≡ [ 110, 117, 115, 104, 101, 108, 108 ])
+                  ⊎ (shell.now ≡ [ 110, 117 ])
+                  ⊎ (shell.now ≡ [ 101, 108, 118, 105, 115, 104 ])
+                  ⊎ (shell.now ≡ [ 45, 104 ])
+                  ⊎ (shell.now ≡ [ 45, 45, 104, 101, 108, 112 ]))
+          | Err _ ↦ (shell.now ≢ [ 98, 97, 115, 104 ])
+                × (shell.now ≢ [ 122, 115, 104 ])
+                × (shell.now ≢ [ 102, 105, 115, 104 ])
+                × (shell.now ≢ [ 112, 111, 119, 101, 114, 115, 104, 101, 108, 108 ])
+                × (shell.now ≢ [ 112, 119, 115, 104 ])
+                × (shell.now ≢ [ 110, 117, 115, 104, 101, 108, 108 ])
+                × (shell.now ≢ [ 110, 117 ])
+                × (shell.now ≢ [ 101, 108, 118, 105, 115, 104 ])
+                × (shell.now ≢ [ 45, 104 ])
+                × (shell.now ≢ [ 45, 45, 104, 101, 108, 112 ])
+        ]
+    }
+{
     let source = match shell {
         "bash" => scripts::BASH,
         "zsh" => scripts::ZSH,
@@ -35,16 +62,47 @@ pub fn script(shell: &str) -> Result<String, String> {
         "-h" | "--help" => HELP,
         _ => return Err("--completions expects one shell: bash, zsh, fish, powershell, nushell or elvish".to_string()),
     };
-    Ok(format!("{}\n", source.trim_end()))
+    let mut output = source.trim_end().to_string();
+    output.push_str("\n");
+    Ok(output)
 }
 
-fn offer(out: &mut String, current: &str, prefix: &str, value: &str, description: &str) {
-    if value.starts_with(current) {
-        out.push_str(&format!("{prefix}{value}\t{description}\n"));
+#[total]
+fn offer(out: &mut String, current: &str, prefix: &str, value: &str, description: &str)
+    ensures {
+        ((take (length current.now) value.now ≡ current.now) ×
+           (out.new ≡ ((((out.old ++ prefix.now) ++ value.now) ++ [ 9 ]) ++ description.now) ++ [ 10 ]))
+        ⊎ ((take (length current.now) value.now ≢ current.now) × (out.new ≡ out.old))
     }
+{
+    if !value.starts_with(current) { return; }
+    out.push_str(prefix);
+    out.push_str(value);
+    out.push_str("\t");
+    out.push_str(description);
+    out.push_str("\n");
 }
 
-fn values(out: &mut String, option: &str, prefix: &str, current: &str) {
+#[total]
+fn values(out: &mut String, option: &str, prefix: &str, current: &str)
+    ensures {
+        (length out.old ≤ length out.new) ×
+        (((option.now ≡ [ 45, 45, 102, 105, 108, 101 ]) ⊎ (option.now ≡ [ 45, 102 ]))
+          → (((length prefix.now ≡ 0) × (out.new ≡ out.old ++ [ 64, 102, 105, 108, 101, 115, 10 ]))
+             ⊎ ((0 < length prefix.now) × (out.new ≡ (out.old ++ [ 64, 102, 105, 108, 101, 115, 9 ])
+                ++ prefix.now ++ [ 10 ]))))
+    }
+{
+    if option.as_bytes() == b"--file" || option.as_bytes() == b"-f" {
+        if prefix.is_empty() {
+            out.push_str("@files\n");
+            return;
+        }
+        out.push_str("@files\t");
+        out.push_str(prefix);
+        out.push_str("\n");
+        return;
+    }
     match option {
         "--backend" => {
             offer(out, current, prefix, "auto", "Prefer native collection, allow Linux shell fallback");
@@ -60,10 +118,6 @@ fn values(out: &mut String, option: &str, prefix: &str, current: &str) {
                 offer(out, current, "", "-h", "Show shell setup instructions");
             }
         }
-        "--file" | "-f" => {
-            if prefix.is_empty() { out.push_str("@files\n"); }
-            else { out.push_str(&format!("@files\t{prefix}\n")); }
-        }
         "--interval" | "-i" | "--demo" | "-d" => {
             let demo = matches!(option, "--demo" | "-d");
             let limit = if demo { cli::MAX_HOSTS } else { 60 };
@@ -78,15 +132,27 @@ fn values(out: &mut String, option: &str, prefix: &str, current: &str) {
     }
 }
 
-fn host(out: &mut String, names: &mut Vec<String>, name: &str, user: &str, current: &str) {
+#[total]
+fn host(out: &mut String, names: &mut Vec<String>, name: &str, user: &str, current: &str)
+    ensures {
+        ((names.new ≡ names.old) × (out.new ≡ out.old)) ⊎
+        ((length names.old < 512) × (length user.now + length name.now ≤ 255)
+          × (specs.cli-destination name.now ≡ true)
+          × (take (length current.now) name.now ≡ current.now)
+          × (names.new ≡ names.old ++ [ name.now ])
+          × (out.new ≡ ((out.old ++ user.now) ++ name.now) ++ [ 9, 83, 83, 72, 32, 100, 101, 115, 116, 105, 110, 97, 116, 105, 111, 110, 10 ]))
+    }
+{
     if names.len() >= 512 || name.contains('@') || name.contains('[') || name.contains(']')
         || !name.starts_with(current)
         || !cli::valid_destination(name) || user.len() + name.len() > 255 {
         return;
     }
-    if !names.iter().any(|other| other == name) {
+    if !names.iter().any(|other| other.as_str() == name) {
         names.push(name.to_string());
-        out.push_str(&format!("{user}{name}\tSSH destination\n"));
+        out.push_str(user);
+        out.push_str(name);
+        out.push_str("\tSSH destination\n");
     }
 }
 

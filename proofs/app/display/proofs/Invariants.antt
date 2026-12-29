@@ -1,0 +1,185 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.manytop_linux.crate.given use layout-impl-Grid-new-given
+from Rattle.manytop_linux.crate.given use canvas-impl-Canvas-fill-given
+from Rattle.manytop_linux.crate.given use canvas-impl-Canvas-text-given
+from Rattle.manytop_linux.crate.given use canvas-impl-Canvas-clipped-given
+from Rattle.manytop_linux.crate.given use canvas-impl-Canvas-line-given
+from Rattle.manytop_linux.crate.given use canvas-impl-Canvas-frame-given
+from native.List use length
+from std.Logic use ◌⊎◌
+from Rattle.manytop_linux.specs use display-refreshed, display-paint, display-key, display-size
+from Rattle.manytop_linux.crate.given use canvas-impl-Canvas-key_at-given
+from Rattle.manytop_linux.crate.given use plot-resample-given
+from Rattle.manytop_linux.crate.given use plot-gradient-given
+from Rattle.manytop_linux.crate.given use demo-processes-given
+from Rattle.manytop_linux.crate.given use demo-stats-given
+from Rattle.manytop_linux.crate.given use demo-seed-given
+from Rattle.manytop_linux.crate.given use plot-gauge-given
+from Rattle.manytop_linux.crate.given use plot-chart-given
+from Rattle.manytop_linux.crate.given use table-draw-given
+from Rattle.manytop_linux.crate.given use tile-core_strip-given
+from Rattle.manytop_linux.crate.given use tile-core_table-given
+from Rattle.manytop_linux.crate.given use ui-totals-given
+from Rattle.manytop_linux.crate.given use ui-footer-given
+from Rattle.manytop_linux.crate.given use ui-help-given
+from Rattle.manytop_linux.crate.given use ui-render-given
+from Rattle.manytop_linux.crate.given use demo-advance-given
+from Rattle.manytop_linux.crate.given use canvas-impl-Canvas-encode-given
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌, ◌+◌, ◌-◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from RattleGenerated.Prelude use None
+from std.Path use ◌≡◌
+from std.Bool use true, false
+
+abbrev pub layout-impl-Grid-new {𝓁} : layout-impl-Grid-new-given {𝓁, _}
+layout-impl-Grid-new = record {
+  loop-c = λ now. (0 < now.cols) × (0 < now.c-iterator.start)
+    × (now.c-iterator.end ≤ now.max_cols) × (now.c-iterator.end ≤ now.visible)
+    × (now.cols ≤ now.max_cols) × ((now.zoom ≡ true) → (now.cols ≡ 1));
+}
+
+abbrev pub canvas-impl-Canvas-fill {𝓁} : canvas-impl-Canvas-fill-given {𝓁, _}
+canvas-impl-Canvas-fill = record {
+  loop-y = λ now. display-paint now.args.self.old now.self.old
+    × (((now.self.old.w ≤ now.r.x) ⊎ (now.self.old.h ≤ now.r.y) ⊎ (now.r.w ≡ 0) ⊎ (now.r.h ≡ 0))
+        → (now.self.old.cells ≡ now.args.self.old.cells));
+  loop-x = λ now. display-paint now.args.self.old now.self.old
+    × (((now.self.old.w ≤ now.r.x) ⊎ (now.self.old.h ≤ now.r.y) ⊎ (now.r.w ≡ 0) ⊎ (now.r.h ≡ 0))
+        → (now.self.old.cells ≡ now.args.self.old.cells));
+}
+
+abbrev pub canvas-impl-Canvas-text {𝓁} : canvas-impl-Canvas-text-given {𝓁, _}
+canvas-impl-Canvas-text = record {
+  loop-i = λ now. display-paint now.args.self.old now.self.old
+    × (((now.self.old.w ≤ now.x) ⊎ (length now.label.now ≡ 0))
+        → (now.self.old.cells ≡ now.args.self.old.cells))
+    × ((length now.label.now ≡ 0) → (now.i-iterator.source ≡ now.label.now));
+}
+
+abbrev pub canvas-impl-Canvas-clipped {𝓁} : canvas-impl-Canvas-clipped-given {𝓁, _}
+canvas-impl-Canvas-clipped = record {
+  loop-i = λ now. display-paint now.args.self.old now.self.old
+    × (((now.self.old.w ≤ now.x) ⊎ (length now.label.now ≡ 0) ⊎ (now.width ≡ 0))
+        → (now.self.old.cells ≡ now.args.self.old.cells))
+    × (now.i-iterator.source.count ≤ now.width)
+    × ((length now.label.now ≡ 0) → (now.i-iterator.source.source ≡ now.label.now));
+}
+
+abbrev pub canvas-impl-Canvas-line {𝓁} : canvas-impl-Canvas-line-given {𝓁, _}
+canvas-impl-Canvas-line = record {
+  loop-i = λ now. display-paint now.args.self.old now.self.old
+    × (((now.self.old.w ≤ now.x) ⊎ (now.args.width ≡ 0) ⊎ (now.glyph < 32) ⊎ ((127 ≤ now.glyph) × (now.glyph < 160)))
+        → (now.self.old.cells ≡ now.args.self.old.cells));
+}
+
+abbrev pub canvas-impl-Canvas-frame {𝓁} : canvas-impl-Canvas-frame-given {𝓁, _}
+canvas-impl-Canvas-frame = record {
+  loop-y = λ now. display-paint now.args.self.old now.self.old;
+}
+
+abbrev pub canvas-impl-Canvas-key_at {𝓁} : canvas-impl-Canvas-key_at-given {𝓁, _}
+canvas-impl-Canvas-key_at = record {
+  loop-area = λ now. display-key now.area-iterator now.x now.y ≡ display-key now.self.now.buttons now.x now.y;
+}
+
+abbrev pub plot-resample {𝓁} : plot-resample-given {𝓁, _}
+plot-resample = record {
+  loop-x = λ now. (length now.columns ≡ now.x) × (0 < now.next) × (now.next < length now.points.now);
+  loop-next = λ now. (0 < now.next) × (now.next < length now.points.now);
+  loop-next-measure = λ now. length now.points - now.next;
+}
+
+abbrev pub plot-gradient {𝓁} : plot-gradient-given {𝓁, _}
+plot-gradient = record {
+  loop-row = λ now. (now.row-iterator.end ≡ now.top) × (now.row-iterator.start ≤ now.top)
+    × elim now.row-iterator.is_exhausted [
+        true ↦ length now.colors ≡ now.top + 1
+      | false ↦ length now.colors ≡ now.row-iterator.start
+    ];
+}
+
+abbrev pub demo-processes {𝓁} : demo-processes-given {𝓁, _}
+demo-processes = record {
+  loop-i = λ now. length now.rows ≡ now.i;
+}
+
+abbrev pub demo-stats {𝓁} : demo-stats-given {𝓁, _}
+demo-stats = record {
+  loop-core = λ now. length now.cores ≡ now.core;
+}
+
+abbrev pub demo-seed {𝓁} : demo-seed-given {𝓁, _}
+demo-seed = record {
+  loop-index = λ now. length now.panels ≡ now.index;
+  loop-i = λ now. length now.panels ≡ now.index;
+}
+
+abbrev pub plot-gauge {𝓁} : plot-gauge-given {𝓁, _}
+plot-gauge = record {
+  loop-col = λ now. display-paint now.args.c.old now.c.old
+    × ((now.w ≡ 0) → (now.args.c.old.cells ≡ now.c.old.cells));
+}
+
+abbrev pub plot-chart {𝓁} : plot-chart-given {𝓁, _}
+plot-chart = record {
+  loop-x = λ now. display-paint now.args.c.old now.c.old;
+  loop-y = λ now. display-paint now.args.c.old now.c.old;
+  loop-row = λ now. display-paint now.args.c.old now.c.old;
+  loop-dy = λ now. display-paint now.args.c.old now.c.old;
+}
+
+abbrev pub table-draw {𝓁} : table-draw-given {𝓁, _}
+table-draw = record {
+  loop-i = λ now. display-paint now.args.c.old now.c.old;
+}
+
+abbrev pub tile-core_strip {𝓁} : tile-core_strip-given {𝓁, _}
+tile-core_strip = record {
+  loop-point = λ now. display-paint now.args.c.old now.c.old;
+  loop-i = λ now. display-paint now.args.c.old now.c.old;
+}
+
+abbrev pub tile-core_table {𝓁} : tile-core_table-given {𝓁, _}
+tile-core_table = record {
+  loop-i = λ now. display-paint now.args.c.old now.c.old;
+}
+
+abbrev pub ui-totals {𝓁} : ui-totals-given {𝓁, _}
+ui-totals = record {
+  loop-p = λ now. (now.online + length now.p-iterator ≤ length now.panels.now)
+    × ((now.online ≡ 0) → ((now.busy ≡ 0) × (now.cpus ≡ 0) × (now.used ≡ 0) × (now.total ≡ 0)));
+}
+
+abbrev pub ui-footer {𝓁} : ui-footer-given {𝓁, _}
+ui-footer = record {
+  loop-key = λ now. display-size now.args.c.old now.c.old
+    × (length now.args.c.old.buttons ≤ length now.c.old.buttons);
+}
+
+abbrev pub ui-help {𝓁} : ui-help-given {𝓁, _}
+ui-help = record {
+  loop-i = λ now. display-paint now.c-initial.old now.c.old;
+}
+
+abbrev pub ui-render {𝓁} : ui-render-given {𝓁, _}
+ui-render = record {
+  loop-i = λ now. display-paint now.c-initial now.c;
+}
+
+abbrev pub demo-advance {𝓁} : demo-advance-given {𝓁, _}
+demo-advance = record {
+  loop-index = λ now. display-refreshed now.now now.index-iterator.source.rest.new
+    → display-refreshed now.now now.panels.old;
+}
+
+abbrev pub canvas-impl-Canvas-encode {𝓁} : canvas-impl-Canvas-encode-given {𝓁, _}
+canvas-impl-Canvas-encode = record {
+  loop-y = λ now. ((now.snapshot ≡ true) → ((now.y ≤ length now.out)
+    × (((now.y ≡ 0) × (now.out ≡ []))
+      ⊎ ((0 < now.y) × (prefix : List ℕ) × (now.out ≡ prefix ++ [ 10 ])))))
+    × (((now.snapshot ≡ false) × (now.args.before ≡ None)) → (4 ≤ length now.out));
+  loop-x = λ now. ((now.snapshot ≡ true) → (now.y ≤ length now.out))
+    × (((now.snapshot ≡ false) × (now.args.before ≡ None)) → (4 ≤ length now.out));
+}

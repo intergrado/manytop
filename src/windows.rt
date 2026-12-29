@@ -8,12 +8,15 @@ const CPU_ERROR: &str = "Cannot read Windows processor counters";
 const PROCESS_ERROR: &str = "Cannot enumerate Windows processes";
 
 // Registry and PDH paths include a trailing UTF-16 zero.
+#[total]
 pub fn wide(text: &str) -> Vec<u16>
     ensures {
         (units : List ℕ) × (result ≡ units ++ [ 0 ])
     }
 {
-    let mut result: Vec<u16> = text.encode_utf16().collect();
+    let mut result = Vec::new();
+    let mut units = [0u16; 2];
+    for c in text.chars() { result.extend_from_slice(c.encode_utf16(&mut units)); }
     result.push(0);
     result
 }
@@ -23,18 +26,39 @@ pub fn name_from_buffer(name: &[u16]) -> String {
     String::from_utf16_lossy(&name[..end])
 }
 
-pub fn cpu_model() -> String {
+pub fn cpu_model() -> String
+    ensures {
+        (name : List ℕ) × specs.os-trims specs.os-space name result
+    }
+{
     api::processor_name().trim().to_string()
 }
 
-pub fn frequency_mhz() -> Option<u64> {
+pub fn frequency_mhz() -> Option<u64>
+    ensures {
+        elim result [
+            Some mhz ↦ (0 < mhz) × (mhz ≤ 100000)
+          | None ↦ ⊤
+        ]
+    }
+{
     let power = api::processor_power()?;
     clock_mhz(&power, api::performance_percent())
 }
 
 // Processor Performance measures the processor's speed relative to nominal
 // over the last sampling interval. Values above 100% reflect boost.
-pub fn clock_mhz(power: &[api::Power], performance: Option<f64>) -> Option<u64> {
+#[total]
+pub fn clock_mhz(power: &[api::Power], performance: Option<f64>) -> Option<u64>
+    ensures {
+        ((performance ≡ None) → result ≡ cond (ltb 65536 (length power.now)) None
+            (specs.os-current (λ cpu. cpu.current_mhz) power.now 0 0))
+        × elim result [
+            Some mhz ↦ (0 < length power.now) × (length power.now ≤ 65536) × (0 < mhz) × (mhz ≤ 100000)
+          | None ↦ ⊤
+        ]
+    }
+{
     let count = power.len() as u64;
     if count == 0 || count > 65_536 { return None; }
     let mut nominal = (0, 0);
@@ -49,7 +73,10 @@ pub fn clock_mhz(power: &[api::Power], performance: Option<f64>) -> Option<u64> 
         // build and reject non-finite results before rounding.
         let sum: MaybeNan<f64> = nominal.0.cast();
         let mhz = sum * MaybeNan::new(percent) / MaybeNan::new(count as f64 * 100.0);
-        if mhz >= 1.0 && mhz <= 100_000.0 { return Some((mhz + 0.5).cast()); }
+        if mhz >= 1.0 && mhz <= 100_000.0 {
+            let rounded: u64 = (mhz + 0.5).cast();
+            if rounded > 0 && rounded <= 100_000 { return Some(rounded); }
+        }
     }
     // Before the second reading, or when PDH is unavailable, use only
     // current_mhz. A nominal frequency by itself is never a live reading.
@@ -67,7 +94,20 @@ pub struct ProcessReading {
     pub active: bool,
 }
 
-pub fn cpu_ticks(cpu: &api::Cpu) -> Result<(u64, u64), &'static str> {
+#[total]
+pub fn cpu_ticks(cpu: &api::Cpu) -> Result<(u64, u64), &'static str>
+    ensures {
+        let total = cpu.now.kernel +ℤ cpu.now.user in
+        elim result [
+            Ok pair ↦ (pos 0 ≤ℤ cpu.now.kernel) × (pos 0 ≤ℤ cpu.now.user) × (pos 0 ≤ℤ cpu.now.idle)
+                × (cpu.now.idle ≤ℤ total) × (pair.1 ≤ pair.0)
+                × (pos (pair.0 * 10000) ≤ℤ total) × (total <ℤ pos ((pair.0 + 1) * 10000))
+                × (pos (pair.1 * 10000) ≤ℤ cpu.now.idle) × (cpu.now.idle <ℤ pos ((pair.1 + 1) * 10000))
+          | Err e ↦ (cpu.now.kernel <ℤ pos 0) ⊎ (cpu.now.user <ℤ pos 0)
+                ⊎ (cpu.now.idle <ℤ pos 0) ⊎ (total <ℤ cpu.now.idle)
+        ]
+    }
+{
     // Windows includes idle time in kernel time. Scale to milliseconds
     // before summing cores so long uptimes fit the protocol's 53-bit limit.
     sampling::windows_ticks(cpu.kernel, cpu.user, cpu.idle).ok_or(CPU_ERROR)
@@ -93,7 +133,17 @@ pub fn host() -> Result<Host, &'static str> {
     })
 }
 
-fn process(snapshot: &api::Snapshot, pid: u32, threads: u32) -> Option<Process> {
+fn process(snapshot: &api::Snapshot, pid: u32, threads: u32) -> Option<Process>
+    ensures {
+        elim result [
+            Some p ↦ (0 < pid) × (p.pid ≡ pid) × (0 < threads) × (p.threads ≡ threads)
+                × (p.state ≡ 65) × (p.cpu_us ≤ 18446744073709551615 / 10)
+                × (p.started_us ≤ (18446744073709551615 - 116444736000000000) / 10)
+                × (p.rss_kib ≤ 18446744073709551615 / 1024)
+          | None ↦ ⊤
+        ]
+    }
+{
     if pid == 0 || threads == 0 { return None; }
     // A process may be protected or have exited since the snapshot.
     let reading = api::read_process(pid)?;
@@ -110,7 +160,16 @@ fn process(snapshot: &api::Snapshot, pid: u32, threads: u32) -> Option<Process> 
     })
 }
 
-pub fn processes() -> Result<Processes, &'static str> {
+pub fn processes() -> Result<Processes, &'static str>
+    ensures {
+        elim result [
+            Ok sample ↦ (length sample.rows ≤ 16384)
+                × ((sample.truncated ≡ true) → (length sample.rows ≡ 16384))
+                × (sample.uptime_cs ≤ 18446744073709551615 / 10)
+          | Err e ↦ ⊤
+        ]
+    }
+{
     let mut snapshot = api::Snapshot::open().ok_or(PROCESS_ERROR)?;
     let mut result = Processes::new(api::uptime_ms() / 10);
     while let Some((pid, threads)) = snapshot.next().map_err(|_| PROCESS_ERROR)? {

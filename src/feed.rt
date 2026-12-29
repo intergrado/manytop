@@ -10,7 +10,12 @@ use crate::wire::Reply;
 use crate::PROBE;
 use crate::stream::{self, Action, Delivery, Frame, LINE_LIMIT, Zoom};
 
-fn arg(argv: &mut String, word: &str) {
+#[total]
+fn arg(argv: &mut String, word: &str)
+    ensures {
+        argv.new ≡ argv.old ++ word.now ++ [ 0 ]
+    }
+{
     argv.push_str(word);
     argv.push('\0');
 }
@@ -18,7 +23,15 @@ fn arg(argv: &mut String, word: &str) {
 // A single ASCII argument carries the embedded POSIX fallback. Encode shell
 // syntax and line breaks so a non-POSIX login shell never interprets the
 // contents as separate commands. Only fixed program text is encoded here.
-fn posix_probe(mode: &str) -> String {
+#[total]
+fn posix_probe(mode: &str) -> String
+    ensures {
+        (payload : List ℕ) × (result ≡ [ 115, 104, 32, 45, 99, 32, 39, 101, 120, 101, 99, 32, 115, 104, 32, 45, 99,
+            32, 34, 36, 40, 112, 114, 105, 110, 116, 102, 32, 37, 98, 32, 34, 36, 49, 34, 41, 34, 32, 109, 97, 110,
+            121, 116, 111, 112, 32 ]
+            ++ mode.now ++ [ 39, 32, 109, 97, 110, 121, 116, 111, 112, 32, 39 ] ++ payload ++ [ 39 ])
+    }
+{
     let mut payload = String::new();
     for c in PROBE.bytes() {
         if c.is_ascii_alphanumeric() || b" ._/-".contains(&c) {
@@ -30,43 +43,70 @@ fn posix_probe(mode: &str) -> String {
             payload.push((b'0' + (c & 7)) as char);
         }
     }
-    format!("sh -c 'exec sh -c \"$(printf %b \"$1\")\" manytop {mode}' manytop '{payload}'")
+    let mut command = "sh -c 'exec sh -c \"$(printf %b \"$1\")\" manytop ".to_string();
+    command.push_str(mode);
+    command.push_str("' manytop '");
+    command.push_str(&payload);
+    command.push_str("'");
+    command
 }
 
-fn command(target: &Target, backend: Backend, direct: bool) -> String {
+#[total]
+fn command(target: &Target, backend: Backend, direct: bool) -> String
+    ensures {
+        ((target.now.local ≡ true) × (backend ≢ specs.stream-Backend.Shell)
+            × (result ≡ [ 47, 112, 114, 111, 99, 47, 115, 101, 108, 102, 47, 101, 120, 101, 0, 45, 45, 99, 111, 108,
+                108, 101, 99, 116, 111, 114, 0, 45, 45, 104, 97, 114, 100, 119, 97, 114, 101, 0 ]))
+      ⊎ ((target.now.local ≡ true) × (backend ≡ specs.stream-Backend.Shell)
+            × (take 6 result ≡ [ 115, 104, 0, 45, 99, 0 ])
+            × (drop (length result - 15) result ≡ [ 0, 109, 97, 110, 121, 116, 111, 112, 0, 115, 104, 101, 108, 108,
+                0 ]))
+      ⊎ ((target.now.local ≡ false)
+            × (length target.now.name + 5 ≤ length result)
+            × ((direct ≡ true) → (prefix : List ℕ) × (result ≡ prefix ++ [ 109, 97, 110, 121, 116, 111, 112, 32, 45,
+                45, 99, 111, 108, 108, 101, 99, 116, 111, 114, 32, 45, 45, 104, 97, 114, 100, 119, 97, 114,
+                101 ] ++ [ 0 ])))
+    }
+{
     let mut argv = String::new();
     let mode = match backend {
         Backend::Native => "native", Backend::Shell => "shell", Backend::Auto => "auto",
     };
-    if target.local && backend != Backend::Shell {
+    if target.local && !matches!(backend, Backend::Shell) {
         // Even a renamed or unpacked binary can start its own collector.
         arg(&mut argv, "/proc/self/exe");
         arg(&mut argv, "--collector");
         arg(&mut argv, "--hardware");
-    } else if target.local {
-        for word in ["sh", "-c", PROBE, "manytop", "shell"] {
-            arg(&mut argv, word);
-        }
-    } else {
-        for word in [
-            "ssh", "-T", "-a", "-x", "-S", "none",
-            "-o", "StdinNull=no",
-            "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
-            "-o", "UpdateHostKeys=no", "-o", "ClearAllForwardings=yes",
-            "-o", "PermitLocalCommand=no", "-o", "ConnectionAttempts=1",
-            "-o", "ConnectTimeout=5", "-o", "ServerAliveInterval=5",
-            "-o", "ServerAliveCountMax=2", "--", &target.name,
-        ] {
-            arg(&mut argv, word);
-        }
-        // The first command works unmodified in cmd.exe, PowerShell and sh.
-        // User input is always a separate destination argument to local ssh.
-        if direct {
-            arg(&mut argv, "manytop --collector --hardware");
-        } else {
-            arg(&mut argv, &posix_probe(mode));
-        }
+        return argv;
     }
+    if target.local {
+        arg(&mut argv, "sh");
+        arg(&mut argv, "-c");
+        arg(&mut argv, PROBE);
+        arg(&mut argv, "manytop");
+        arg(&mut argv, "shell");
+        return argv;
+    }
+    for word in [
+        "ssh", "-T", "-a", "-x", "-S", "none",
+        "-o", "StdinNull=no",
+        "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
+        "-o", "UpdateHostKeys=no", "-o", "ClearAllForwardings=yes",
+        "-o", "PermitLocalCommand=no", "-o", "ConnectionAttempts=1",
+        "-o", "ConnectTimeout=5", "-o", "ServerAliveInterval=5",
+        "-o", "ServerAliveCountMax=2",
+    ] {
+        arg(&mut argv, word);
+    }
+    arg(&mut argv, "--");
+    arg(&mut argv, &target.name);
+    // The first command works unmodified in cmd.exe, PowerShell and sh.
+    // User input is always a separate destination argument to local ssh.
+    if direct {
+        arg(&mut argv, "manytop --collector --hardware");
+        return argv;
+    }
+    arg(&mut argv, &posix_probe(mode));
     argv
 }
 
@@ -95,8 +135,20 @@ pub struct Feed {
 }
 
 impl Feed {
-    pub fn new(slot: usize, target: &Target, seconds: u64, backend: Backend) -> Self {
-        let direct = !target.local && backend != Backend::Shell;
+    #[total]
+    pub fn new(slot: usize, target: &Target, seconds: u64, backend: Backend) -> Self
+        ensures {
+            (result.slot ≡ slot) × (result.backend ≡ backend)
+            × (result.direct ≡ true ↔ (target.now.local ≡ false) × (backend ≢ specs.stream-Backend.Shell))
+            × (result.running ≡ false) × (result.previous ≡ None) × (result.waiting ≡ false)
+            × (result.last_poll ≡ 0) × (result.details ≡ None) × (result.process_poll ≡ 0)
+            × (result.process_pending ≡ false) × (result.first_pair ≡ false) × (result.discard ≡ false)
+            × (result.timeout ≡ 0) × (result.backoff ≡ 2) × (result.window ≡ 0) × (result.traffic ≡ 0)
+            × (result.line ≡ []) × (result.diagnostic ≡ [])
+            × (result.interval ≡ max 1 (min 60 seconds) * 1000)
+        }
+    {
+        let direct = !target.local && !matches!(backend, Backend::Shell);
         Self {
             slot, argv: command(target, backend, direct), backend, direct, running: false,
             last_poll: 0, waiting: false, details: None,
@@ -112,6 +164,10 @@ impl Feed {
         ensures {
             (1000 ≤ self.new.interval) × (self.new.interval ≤ 60000)
             × ((0 < seconds) → (seconds ≤ 60) → (self.new.interval ≡ seconds * 1000))
+            × (self.new.interval ≡ max 1 (min 60 seconds) * 1000)
+            × (self.new.running ≡ self.old.running) × (self.new.timeout ≡ self.old.timeout)
+            × (self.new.process_poll ≡ self.old.process_poll) × (self.new.details ≡ self.old.details)
+            × (self.new.first_pair ≡ self.old.first_pair) × (self.new.discard ≡ self.old.discard)
             × (self.new.waiting ≡ self.old.waiting) × (self.new.last_poll ≡ self.old.last_poll)
             × (self.new.process_pending ≡ self.old.process_pending)
         }
@@ -124,6 +180,11 @@ impl Feed {
         ensures {
             (self.now.process_poll ≤ result)
             × ((self.now.details ≡ None) → (result ≡ 18446744073709551615))
+            × (result ≡ elim self.now.details [
+                None ↦ 18446744073709551615
+              | Some reader ↦ specs.stream-due self.now.process_poll self.now.process_pending
+                    self.now.first_pair reader.previous_hz self.now.interval
+            ])
         }
     {
         let Some(reader) = &self.details else { return u64::MAX; };
@@ -136,6 +197,15 @@ impl Feed {
         ensures {
             ((self.now.running ≡ false) → (result ≡ panel.now.retry_at))
             × ((self.now.running ≡ true) → (self.now.waiting ≡ true) → (result ≤ self.now.timeout))
+            × ((self.now.running ≡ true) →
+                let host = cond self.now.waiting self.now.timeout
+                    (min 18446744073709551615 (self.now.last_poll + self.now.interval)) in
+                let detail : ℕ = elim self.now.details [
+                    None ↦ 18446744073709551615
+                  | Some reader ↦ specs.stream-due self.now.process_poll self.now.process_pending
+                        self.now.first_pair reader.previous_hz self.now.interval
+                ] in
+                result ≡ min host detail)
         }
     {
         let host = if self.waiting { self.timeout } else { deadline(self.last_poll, self.interval) };
@@ -264,17 +334,30 @@ impl Feed {
         }
     }
 
-    fn reason(&self) -> String {
-        let text = std::str::from_utf8(&self.diagnostic).unwrap_or("");
-        if text.contains("Permission denied") { return "Permission denied. Check SSH keys.".to_string(); }
-        if text.contains("Host key verification failed") || text.contains("HOST IDENTIFICATION HAS CHANGED") {
-            return "Host key not trusted. Verify with ssh.".to_string();
+    #[total]
+    fn reason(&self) -> String
+        ensures {
+            (self.now.diagnostic ≡ []) → elim self.now.previous [
+                None ↦ result ≡ [ 78, 111, 32, 115, 97, 109, 112, 108, 101, 115, 46, 32, 67, 104, 101, 99, 107, 32,
+                    116, 104, 101, 32, 114, 101, 109, 111, 116, 101, 32, 77, 97, 110, 121, 84, 111, 112, 32, 105, 110,
+                    115, 116, 97, 108, 108, 97, 116, 105, 111, 110, 46 ]
+              | Some _ ↦ result ≡ [ 83, 97, 109, 112, 108, 101, 114, 32, 100, 105, 115, 99, 111, 110, 110, 101, 99,
+                  116, 101, 100 ]
+            ]
         }
-        if text.contains("Could not resolve hostname") { return "Hostname not found".to_string(); }
-        if text.contains("Connection refused") { return "SSH connection refused".to_string(); }
-        if text.contains("/proc/") { return "Linux /proc counters unavailable".to_string(); }
-        let line = text.trim().lines().last().unwrap_or("").trim();
-        if !line.is_empty() { return line.chars().take(180).collect(); }
+    {
+        let text = std::str::from_utf8(&self.diagnostic).unwrap_or("");
+        if !self.diagnostic.is_empty() {
+            if text.contains("Permission denied") { return "Permission denied. Check SSH keys.".to_string(); }
+            if text.contains("Host key verification failed") || text.contains("HOST IDENTIFICATION HAS CHANGED") {
+                return "Host key not trusted. Verify with ssh.".to_string();
+            }
+            if text.contains("Could not resolve hostname") { return "Hostname not found".to_string(); }
+            if text.contains("Connection refused") { return "SSH connection refused".to_string(); }
+            if text.contains("/proc/") { return "Linux /proc counters unavailable".to_string(); }
+            let line = text.trim().lines().next_back().unwrap_or("").trim();
+            if !line.is_empty() { return line.chars().take(180).collect(); }
+        }
         if self.previous.is_none() {
             "No samples. Check the remote ManyTop installation.".to_string()
         } else {
@@ -282,7 +365,19 @@ impl Feed {
         }
     }
 
-    fn ingest(&mut self, panel: &mut Panel, now: u64, bytes: &[u8]) -> bool {
+    #[total]
+    fn ingest(&mut self, panel: &mut Panel, now: u64, bytes: &[u8]) -> bool
+        ensures {
+            (panel.new.target ≡ panel.old.target) × (panel.new.retry_at ≡ panel.old.retry_at)
+            × (self.new.interval ≡ self.old.interval) × (self.new.slot ≡ self.old.slot)
+            × (self.new.backend ≡ self.old.backend) × (self.new.argv ≡ self.old.argv)
+            × (length self.old.line ≤ 8192 → length self.new.line ≤ 8192)
+            × ((panel.new.sampled_at ≡ panel.old.sampled_at) ⊎ (panel.new.sampled_at ≡ now))
+            × ((panel.new.processes.updated ≡ panel.old.processes.updated) ⊎ (panel.new.processes.updated ≡ now))
+            × ((self.old.process_pending ≡ false) → (self.new.process_pending ≡ false))
+            × ((self.old.waiting ≡ false) → (self.new.waiting ≡ false))
+        }
+    {
         for &byte in bytes {
             match stream::frame(&self.line, byte) {
                 Frame::Overflow => return false,
@@ -294,21 +389,21 @@ impl Feed {
             }
             match crate::wire::reply(&self.line, self.previous.is_none(), self.process_pending) {
                 Reply::Native => {
-                    if self.backend == Backend::Shell { return false; }
+                    if matches!(self.backend, Backend::Shell) { return false; }
                     panel.source = Source::Native;
                 }
                 Reply::Shell => {
-                    if self.backend == Backend::Native { return false; }
+                    if matches!(self.backend, Backend::Native) { return false; }
                     panel.source = Source::Shell;
                 }
                 Reply::Host => {
-                    if self.backend == Backend::Native && panel.source != Source::Native { return false; }
+                    if matches!(self.backend, Backend::Native) && !matches!(panel.source, Source::Native) { return false; }
                     let Some(raw) = decode(&self.line) else { return false; };
                     if self.previous.is_none() { self.last_poll = now; }
                     self.waiting = false;
                     panel.update(raw.measure(self.previous.as_ref()), now);
                     self.previous = Some(raw);
-                    if panel.state == State::Live { self.backoff = 2; }
+                    if matches!(panel.state, State::Live) { self.backoff = 2; }
                 }
                 Reply::Processes => {
                     match stream::delivery(&self.line, self.discard, self.details.is_some(), self.process_poll) {

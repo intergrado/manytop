@@ -1,0 +1,46 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.manytop_macos.crate.given use macos-impl-IntelCounters-finish-given
+from Rattle.manytop_macos.specs use intel-entries
+
+from RattleGenerated.Prelude use Some, None, ⊤
+from Prim.Native.Nat use ◌+◌, ◌/◌, ◌-◌, ◌*◌, ◌≤◌, ◌<◌
+from std.Path use ◌≡◌
+from std.Bool use true, false
+from native.List use length
+from std.List use []
+from Rattle.manytop_macos.specs use os-weighted, os-cores, os-table
+from Rattle.manytop_macos.crate.given use macos-clock_delta-given, macos-processes-given, macos-core_times-given, macos-table_khz-given
+
+abbrev pub macos-processes {𝓁} : macos-processes-given {𝓁, _}
+macos-processes = record {
+  loop-pid = λ now. (length now.sample.rows ≤ 16384) × (now.sample.uptime_cs ≡ now.sample-initial.uptime_cs);
+}
+
+abbrev pub macos-core_times {𝓁} : macos-core_times-given {𝓁, _}
+macos-core_times = record {
+  loop-cpu = λ now. (now.cpu-iterator.size ≡ 4)
+    × (length now.cpu-iterator.rest + length now.cores * 4 ≡ length now.ticks.now)
+    × (os-cores (now.args.processors - length now.cores) now.cpu-iterator.rest now.cores
+        ≡ os-cores now.args.processors now.ticks.now []);
+}
+
+abbrev pub macos-table_khz {𝓁} : macos-table_khz-given {𝓁, _}
+macos-table_khz = record {
+  loop-row = λ now. (now.row-iterator.size ≡ 8)
+    × (length now.row-iterator.rest + length now.table * 8 ≡ length now.bytes.now)
+    × (os-table (length now.bytes.now / 8 - length now.table) now.row-iterator.rest now.table now.hz now.last
+        ≡ os-table (length now.bytes.now / 8) now.bytes.now [] false 0);
+}
+
+abbrev pub macos-clock_delta {𝓁} : macos-clock_delta-given {𝓁, _}
+macos-clock_delta = record {
+  loop-old = λ now. (length now.old-iterator.left ≡ length now.old-iterator.right)
+    × (os-weighted now.old-iterator.left now.old-iterator.right now.sample.0 now.sample.1
+        ≡ os-weighted now.previous.now now.current.now 0 0);
+}
+
+abbrev pub macos-impl-IntelCounters-finish {𝓁} : macos-impl-IntelCounters-finish-given {𝓁, _}
+macos-impl-IntelCounters-finish = record {
+  loop-actual = λ it. length it.counters + it.actual-iterator.len ≡ length (intel-entries it.self.cores);
+}

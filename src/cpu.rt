@@ -8,14 +8,34 @@ pub struct Hardware {
 pub const MODEL_LIMIT: usize = 96;
 
 // Keep a single printable line on the wire even for firmware-supplied names.
-pub fn clean(raw: &str) -> String {
+#[total]
+pub fn clean(raw: &str) -> String
+    ensures {
+        let cleaned = specs.main-clean raw.now (specs.main-fill 96 0) 0 false in
+        let text = take cleaned.1 cleaned.0 in
+        (length result ≤ 96) × ((specs.main-utf8 text × (result ≡ text))
+                              ⊎ ((¬ specs.main-utf8 text) × (result ≡ [])))
+    }
+{
     let mut bytes = [0u8; MODEL_LIMIT];
     let len = crate::platform_rules::clean_model(raw.as_bytes(), &mut bytes);
-    String::from_utf8_lossy(&bytes[..len]).into_owned()
+    // The cleaning pass emits only ASCII. Reject a malformed result.
+    match std::str::from_utf8(&bytes[..len]) {
+        Ok(value) => value.to_string(),
+        Err(_) => String::new(),
+    }
 }
 
 impl Hardware {
-    pub fn new(raw: &str, mhz: u64) -> Self {
+    #[total]
+    pub fn new(raw: &str, mhz: u64) -> Self
+        ensures {
+            elim result.mhz [
+                Some n ↦ (n ≡ mhz) × (0 < n)
+              | None ↦ mhz ≡ 0
+            ]
+        }
+    {
         // Remove the advertised clock, trademark marks and redundant core
         // count so there is only one frequency and one logical CPU count.
         let mut model = String::new();
@@ -29,12 +49,19 @@ impl Hardware {
         Self { model, mhz: if mhz == 0 { None } else { Some(mhz) } }
     }
 
-    pub fn short_model(&self) -> &str {
+    #[total]
+    pub fn short_model(&self) -> &str
+        ensures {
+            (n : ℕ) × ((result.now ≡ drop n self.now.model)
+                ⊎ ((before sep : List ℕ) × (drop n self.now.model ≡ before ++ (sep ++ result.now))
+                    × (length sep ≡ 1) × (take 1 (sep ++ result.now) ≡ [ 32 ])))
+        }
+    {
         let name = self.model.as_str();
         for prefix in ["AMD Ryzen ", "Intel Core ", "Intel Xeon ", "Intel ", "AMD ", "Apple "] {
             if let Some(part) = name.strip_prefix(prefix) {
                 if prefix == "AMD Ryzen " {
-                    return part.split_once(' ').map(|(_, id)| id).unwrap_or(part);
+                    if let Some((_, id)) = part.split_once(" ") { return id; }
                 }
                 return part;
             }
@@ -42,13 +69,33 @@ impl Hardware {
         name
     }
 
-    pub fn clock(&self) -> String {
+    #[total]
+    pub fn clock(&self) -> String
+        ensures {
+            elim self.now.mhz [
+                None ↦ result ≡ [ 45, 45, 32, 71, 72, 122 ]
+              | Some mhz ↦ let scaled = (mhz + 5) / 10 in
+                    result ≡ cond (ltb mhz 1000)
+                        (specs.os-decimal mhz ++ [ 32, 77, 72, 122 ])
+                        (specs.os-decimal (scaled / 100) ++ cond (ltb (scaled % 100) 10) [ 46, 48 ] [ 46 ]
+                            ++ specs.os-decimal (scaled % 100) ++ [ 32, 71, 72, 122 ])
+            ]
+        }
+    {
         match self.mhz {
             None => "-- GHz".to_string(),
-            Some(mhz) if mhz < 1000 => format!("{mhz} MHz"),
+            Some(mhz) if mhz < 1000 => {
+                let mut text = mhz.to_string();
+                text.push_str(" MHz");
+                text
+            }
             Some(mhz) => {
                 let hundredths = crate::sampling::ghz_hundredths(mhz);
-                format!("{}.{:02} GHz", hundredths / 100, hundredths % 100)
+                let mut text = (hundredths / 100).to_string();
+                text.push_str(if hundredths % 100 < 10 { ".0" } else { "." });
+                text.push_str(&(hundredths % 100).to_string());
+                text.push_str(" GHz");
+                text
             }
         }
     }

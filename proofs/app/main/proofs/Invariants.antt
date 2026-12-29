@@ -1,0 +1,12 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.manytop_linux.crate.given use completion-values-given
+from Prim.Native.Nat use ◌≤◌
+from native.List use length
+
+abbrev pub completion-values {𝓁} : completion-values-given {𝓁, _}
+completion-values = record {
+  loop-shell = λ now. length now.args.out.old ≤ length now.out.old;
+  loop-n = λ now. length now.args.out.old ≤ length now.out.old;
+}

@@ -1,0 +1,37 @@
+use crate::canvas::{Canvas, BOLD, TEXT};
+use crate::layout::Rect;
+use crate::{plot, table};
+
+pub fn check() {
+    // A later binding takes precedence only where it was painted.
+    let mut c = Canvas::new(6, 2, true, false);
+    c.bind(0, 0, 6, b'?');
+    c.bind(2, 0, 2, b'q');
+    assert_eq!(c.key_at(1, 0), Some(b'?'));
+    assert_eq!(c.key_at(2, 0), Some(b'q'));
+    assert_eq!(c.key_at(4, 0), Some(b'?'));
+    assert_eq!(c.key_at(2, 1), None);
+
+    c.clipped(0, 0, 4, "abcdef", TEXT);
+    c.put(0, 0, '\n', TEXT);
+    c.put(1, 0, '\u{9f}', TEXT);
+    c.put(usize::MAX, usize::MAX, 'x', TEXT);
+    plot::gauge(&mut c, 0, 1, 6, 750, TEXT);
+    assert_eq!(c.encode(None, true).as_str(), "abc~  \n####>-\n");
+    assert_eq!(c.key_at(3, 0), Some(b'q'));
+
+    // Style bits must not leak into the RGB components.
+    let mut color = Canvas::new(1, 1, false, true);
+    color.put(0, 0, 'X', BOLD | 0x0102ff);
+    assert_eq!(color.encode(None, true).as_str(), "\x1b[48;2;8;15;25m\x1b[1;38;2;1;2;255mX\x1b[0m\n");
+    assert!(color.encode(Some(&color), false).is_empty());
+
+    let (main, other) = table::split(Rect { x: 9, y: 1, w: 132, h: 11 });
+    let side = other.unwrap();
+    assert_eq!((main.w, side.x, side.w), (65, 75, 66));
+    let (main, other) = table::split(Rect { x: 9, y: 1, w: 131, h: 11 });
+    let lower = other.unwrap();
+    assert_eq!((main.h, lower.y, lower.h), (5, 6, 6));
+    let (_, other) = table::split(Rect { x: usize::MAX, y: 1, w: 132, h: 11 });
+    assert!(other.is_none());
+}

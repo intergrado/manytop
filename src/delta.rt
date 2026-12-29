@@ -3,38 +3,80 @@
 //! whole. A missing row is gone. Never infer identity from a PID alone.
 use crate::proc_rules::{self, Run, Step};
 use crate::stream::pid;
-use std::fmt::Write;
 
 const INVALID: &str = "cannot encode process changes";
 
-fn flush(out: &mut String, run: &mut Run) -> Result<(), &'static str> {
+#[total]
+fn flush(out: &mut String, run: &mut Run) -> Result<(), &'static str>
+    ensures {
+        (run.new.offset ≡ run.old.offset) × elim result [
+            Ok _ ↦ (run.new.count ≡ 0) × (
+                ((run.old.count ≡ 0) × (out.new ≡ out.old))
+                ⊎ ((0 < run.old.count) × (run.old.count ≤ run.old.offset) × (run.old.offset ≤ 16384)
+                    × (out.new ≡ out.old ++ [ 84, 80, 75, 32 ] ++ specs.stream-decimal (run.old.offset - run.old.count)
+                        ++ [ 32 ] ++ specs.stream-decimal run.old.count ++ [ 10 ])))
+          | Err message ↦ (message.now ≡ [ 99, 97, 110, 110, 111, 116, 32, 101, 110, 99, 111, 100, 101, 32, 112, 114,
+              111, 99, 101, 115, 115, 32, 99, 104, 97, 110, 103, 101, 115 ])
+                × (out.new ≡ out.old) × (run.new.count ≡ run.old.count)
+                × (0 < run.old.count) × ((run.old.offset < run.old.count) ⊎ (16384 < run.old.offset))
+        ]
+    }
+{
     if run.count > 0 {
         let start = proc_rules::run_start(*run).ok_or(INVALID)?;
-        writeln!(out, "TPK {start} {}", run.count).map_err(|_| INVALID)?;
+        out.push_str("TPK ");
+        out.push_str(&start.to_string());
+        out.push_str(" ");
+        out.push_str(&run.count.to_string());
+        out.push_str("\n");
         run.count = 0;
     }
     Ok(())
 }
 
-pub fn pack(old: &str, new: &str, out: &mut String) -> Result<(), &'static str> {
+#[total]
+pub fn pack(old: &str, new: &str, out: &mut String) -> Result<(), &'static str>
+    ensures {
+        elim result [
+            Ok _ ↦ (out.new ≡ []) ⊎ ((prefix : List ℕ) × (out.new ≡ prefix ++ [ 10 ]))
+          | Err message ↦ message.now ≡ [ 99, 97, 110, 110, 111, 116, 32, 101, 110, 99, 111, 100, 101, 32, 112, 114,
+              111, 99, 101, 115, 115, 32, 99, 104, 97, 110, 103, 101, 115 ]
+        ]
+    }
+{
     out.clear();
-    let mut previous = old.lines().filter_map(|line| pid(line).map(|id| (id, line))).peekable();
+    let mut remaining = old;
+    let mut candidate = None;
     let mut run = Run { offset: 0, count: 0 };
-    'lines: for line in new.lines() {
+    'rows: for line in new.lines() {
         if let Some(id) = pid(line) {
             // Procfs normally lists PIDs in order. With any other order the
             // match still requires identical bytes, so it only costs space.
-            while let Some(&(previous_pid, old_line)) = previous.peek() {
+            'compare: loop {
+                // Consume each old line at most once. A literal can leave
+                // the same candidate available for the next new PID.
+                'seek: while candidate.is_none() && !remaining.is_empty() {
+                    let row = if let Some((head, tail)) = remaining.split_once("\n") {
+                        remaining = tail;
+                        head.strip_suffix('\r').unwrap_or(head)
+                    } else {
+                        let head = remaining;
+                        remaining = "";
+                        head
+                    };
+                    if let Some(pid) = pid(row) { candidate = Some((pid, row)); }
+                }
+                let Some((previous_pid, old_line)) = candidate else { break; };
                 match proc_rules::step(run, previous_pid, id, old_line, line).ok_or(INVALID)? {
                     Step::Skip(next) => {
                         flush(out, &mut run)?;
-                        previous.next();
+                        candidate = None;
                         run = next;
                     }
                     Step::Copy(next) => {
-                        previous.next();
+                        candidate = None;
                         run = next;
-                        continue 'lines;
+                        continue 'rows;
                     }
                     Step::Literal => break,
                 }

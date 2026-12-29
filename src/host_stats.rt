@@ -11,21 +11,51 @@ const MEMINFO_LIMIT: usize = 64 * 1024;
 const CPU_ERROR: &str = "Invalid /proc/stat counters";
 const MEMORY_ERROR: &str = "Invalid /proc/meminfo counters";
 
-fn fields(line: &str) -> impl Iterator<Item = &str> + Drop {
+#[total]
+fn fields(line: &str) -> impl Iterator<Item = &str> + Drop
+    ensures {
+        elim result [
+            Some split ↦ (split.rest ≡ line.now) × (split.skipped ≡ 0)
+          | None ↦ ⊥
+        ]
+    }
+{
     // The remote probe's awk splits a line on spaces and tabs.
-    line.split(|c| c == ' ' || c == '\t').filter(|field| !field.is_empty())
+    line.split(|c| c == ' ' || c == '\t')
 }
 
-fn counter(field: &str) -> Option<u64> {
+#[total]
+fn counter(field: &str) -> Option<u64>
+    ensures {
+        (result ≡ specs.number field.now)
+        × elim result [ Some n ↦ n ≤ 9007199254740991 | None ↦ ⊤ ]
+    }
+{
     crate::wire::decimal(field.as_bytes())
 }
 
-fn memory_counters(memory: &str) -> Option<(u64, u64)> {
+#[total]
+fn memory_counters(memory: &str) -> Option<(u64, u64)>
+    ensures {
+        elim result [
+            Some pair ↦ (0 < pair.0) × (pair.0 ≤ 9007199254740991) × (pair.1 ≤ pair.0)
+          | None ↦ ⊤
+        ]
+    }
+{
     let (mut total, mut available, mut free, mut buffers, mut cached, mut reclaimable, mut shared) =
         (None, None, None, None, None, None, None);
     for line in memory.split('\n') {
-        let mut fields = fields(line);
-        let slot = match fields.next() {
+        // Retain a fourth field only to reject trailing input.
+        let mut words = [None; 4];
+        let mut slots = words.iter_mut();
+        for field in fields(line) {
+            if field.is_empty() { continue; }
+            let Some(slot) = slots.next() else { break; };
+            *slot = Some(field);
+        }
+        let [key, count, unit, extra] = words;
+        let slot = match key {
             Some("MemTotal:") => &mut total,
             Some("MemAvailable:") => &mut available,
             Some("MemFree:") => &mut free,
@@ -35,8 +65,8 @@ fn memory_counters(memory: &str) -> Option<(u64, u64)> {
             Some("Shmem:") => &mut shared,
             _ => continue,
         };
-        let value = counter(fields.next()?)?;
-        if slot.is_some() || fields.next() != Some("kB") || fields.next().is_some() {
+        let value = counter(count?)?;
+        if slot.is_some() || unit != Some("kB") || extra.is_some() {
             return None;
         }
         *slot = Some(value);
@@ -61,7 +91,16 @@ fn memory_counters(memory: &str) -> Option<(u64, u64)> {
     Some((total, available))
 }
 
-pub fn parse(stats: &str, memory: &str, out: &mut String) -> Result<(), &'static str> {
+#[total]
+pub fn parse(stats: &str, memory: &str, out: &mut String) -> Result<(), &'static str>
+    ensures {
+        let fits = (length stats.now ≤ 4194304) × (length memory.now ≤ 65536) in
+        elim result [
+            Ok _ ↦ fits × ((prefix : List ℕ) × (out.new ≡ prefix ++ [ 10 ]))
+          | Err e ↦ (out.new ≡ out.old) ⊎ fits
+        ]
+    }
+{
     if stats.len() > STAT_LIMIT { return Err(CPU_ERROR); }
     if memory.len() > MEMINFO_LIMIT { return Err(MEMORY_ERROR); }
     let (mem_total, available) = memory_counters(memory).ok_or(MEMORY_ERROR)?;
@@ -69,20 +108,28 @@ pub fn parse(stats: &str, memory: &str, out: &mut String) -> Result<(), &'static
     let mut cpus = 0usize;
     let mut pairs = [(0u64, 0u64); CORE_LIMIT];
 
-    for line in stats.split('\n') {
-        let mut fields = fields(line);
-        let Some(id) = fields.next().and_then(|label| label.strip_prefix("cpu")) else { continue; };
-        if !id.is_empty() && !platform_rules::digits(id.as_bytes()) { continue; }
-
+    'lines: for line in stats.split('\n') {
         let mut counters = [0u64; 8];
-        for field in &mut counters {
-            *field = fields.next().and_then(counter).ok_or(CPU_ERROR)?;
+        let mut slots = counters.iter_mut();
+        let mut aggregate_line = None;
+        for field in fields(line) {
+            if field.is_empty() { continue; }
+            if aggregate_line.is_none() {
+                let Some(id) = field.strip_prefix("cpu") else { continue 'lines; };
+                if !id.is_empty() && !platform_rules::digits(id.as_bytes()) { continue 'lines; }
+                aggregate_line = Some(id.is_empty());
+                continue;
+            }
+            let Some(slot) = slots.next() else { break; };
+            *slot = counter(field).ok_or(CPU_ERROR)?;
         }
+        let Some(is_aggregate) = aggregate_line else { continue; };
+        if slots.next().is_some() { return Err(CPU_ERROR); }
         let [user, nice, system, idle, wait, irq, softirq, steal] = counters;
         let ticks = platform_rules::linux_ticks(
             user, nice, system, idle, wait, irq, softirq, steal, MAX_COUNTER,
         ).ok_or(CPU_ERROR)?;
-        if id.is_empty() {
+        if is_aggregate {
             if aggregate.is_some() { return Err(CPU_ERROR); }
             aggregate = Some(ticks);
         } else {

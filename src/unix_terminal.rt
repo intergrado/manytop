@@ -85,7 +85,12 @@ impl Terminal {
         Ok(terminal)
     }
 
-    pub fn waker(&self) -> Arc<Wake> {
+    #[total]
+    pub fn waker(&self) -> Arc<Wake>
+        ensures {
+            result ≡ self.now.wake
+        }
+    {
         self.wake.clone()
     }
 

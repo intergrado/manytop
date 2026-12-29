@@ -1,0 +1,40 @@
+//! Exercise the wire units and native text conversions at their boundaries.
+use crate::{cpu::Hardware, host_stats, linux_cpu, macos, windows, windows_api::Power};
+
+pub fn check() {
+    assert_eq!(Hardware::new("", 1000).clock().as_str(), "1.00 GHz");
+    assert_eq!(Hardware::new("", 1095).clock().as_str(), "1.10 GHz");
+    assert_eq!(Hardware::new("", u64::MAX).clock().as_str(), "18446744073709551.62 GHz");
+    assert_eq!(Hardware::new("AMD Ryzen 9", 0).short_model(), "9");
+    assert_eq!(Hardware::new("Intel Core 1234", 0).short_model(), "1234");
+
+    assert_eq!(linux_cpu::parse_frequency("cpu MHz: 1.2345\ncpu MHz: 4.12.3\ncpu MHz: 99999.999"), Some(100000));
+    assert_eq!(linux_cpu::parse_frequency("cpu MHz: .5\ncpu MHz: 1.\ncpu MHz: 100000.001"), None);
+    assert_eq!(linux_cpu::parse_model("Hardware: 123\nProcessor: ARM\nModel: Board"), Some("ARM"));
+
+    let stats = "  cpu\t1 2 3  4 5 6 7 8 9\n cpu7 8 7 6 5 4 3 2 1 extra\n";
+    let memory = "  MemTotal:\t 20   kB\nMemFree:  12\t kB\n";
+    let mut out = String::new();
+    assert!(host_stats::parse(stats, memory, &mut out).is_ok());
+    assert_eq!(out.as_str(), "TT1 36 9 20 12 1 36 9\n");
+    assert!(host_stats::parse("cpu 1 2 3 4 5 6 7 8\ncpu7 1 2 3 4 5 6 7", memory, &mut out).is_err());
+    assert_eq!(out.as_str(), "TT1 36 9 20 12 1 36 9\n");
+
+    assert_eq!(windows::wide("A\u{1f642}\0Z"), vec![65u16, 0xd83d, 0xde42, 0, 90, 0]);
+    let power = [
+        Power { max_mhz: 0, current_mhz: 0 },
+        Power { max_mhz: 1500, current_mhz: 100_001 },
+        Power { max_mhz: 1500, current_mhz: 799 },
+        Power { max_mhz: 1500, current_mhz: 800 },
+    ];
+    assert_eq!(windows::clock_mhz(&power, None), Some(800));
+    assert_eq!(windows::clock_mhz(&power, Some(100.0)), Some(800));
+
+    let mut previous = Some(vec![(1_000_000, 10, 10), (2_000_000, 10, 10)]);
+    let next = Some(vec![(1_000_000, 13, 13), (2_000_000, 11, 11)]);
+    assert_eq!(macos::record_clock(&mut previous, next), Some(1250));
+    assert_eq!(macos::record_clock(&mut previous, None), None);
+    assert!(previous.is_none());
+    assert_eq!(macos::record_clock(&mut previous, Some(vec![(1_000_000, 20, 20)])), None);
+    assert_eq!(macos::record_clock(&mut previous, Some(vec![(1_000_000, 22, 21)])), Some(2000));
+}

@@ -15,17 +15,37 @@ pub fn hostname() -> Option<String> {
     None
 }
 
-pub fn clock() -> i32 {
+pub fn clock() -> i32
+    ensures {
+        (hour minute second : ℕ) × (hour ≤ 23) × (minute ≤ 59) × (second ≤ 60)
+        × (result ≡ pos (hour * 10000 + minute * 100 + second))
+    }
+{
     let time = local_time();
+    if time[4] > 23 || time[5] > 59 || time[6] > 60 { return 0; }
     i32::from(time[4]) * 10000 + i32::from(time[5]) * 100 + i32::from(time[6])
 }
 
-fn window() -> Option<[i16; 4]> {
+fn window() -> Option<[i16; 4]>
+    ensures {
+        elim result [
+            Some rect ↦ (left top right bottom : ℤ) × (rect ≡ [ left, top, right, bottom ])
+                × (left ≤ℤ right) × (top ≤ℤ bottom)
+          | None ↦ ⊤
+        ]
+    }
+{
     let info = screen_info()?;
+    if info[7] < info[5] || info[8] < info[6] { return None; }
     Some([info[5], info[6], info[7], info[8]])
 }
 
-pub fn size(w: &mut i32, h: &mut i32) {
+pub fn size(w: &mut i32, h: &mut i32)
+    ensures {
+        ((w.new ≡ w.old) × (h.new ≡ h.old)) ⊎
+        ((pos 0 <ℤ w.new) × (w.new ≤ℤ pos 65536) × (pos 0 <ℤ h.new) × (h.new ≤ℤ pos 65536))
+    }
+{
     if let Some([left, top, right, bottom]) = window() {
         *w = i32::from(right) - i32::from(left) + 1;
         *h = i32::from(bottom) - i32::from(top) + 1;
@@ -88,7 +108,6 @@ impl Console {
     fn read(&mut self, pending: &mut VecDeque<u8>) -> Result<(), ()> {
         let mut events = [Record { kind: 0, data: [0; 4] }; 32];
         let count = read_events(&mut events)?;
-        if count == 0 || count > events.len() as u32 { return Err(()); }
         let view = window();
         for record in events.iter().take(count as usize) {
             match record.kind {
@@ -119,32 +138,54 @@ const CTRL: u32 = 0x0c;
 const ALT: u32 = 0x03;
 const SHIFT: u32 = 0x10;
 
-fn key(data: [u32; 4], bytes: &mut VecDeque<u8>) {
-    let [down, key_repeat, char_scan, modifiers] = data;
+#[total]
+fn key(keys: [u32; 4], bytes: &mut VecDeque<u8>)
+    ensures {
+        ((i : ℕ) → i < length bytes.old → specs.main-at bytes.new i 0 ≡ specs.main-at bytes.old i 0)
+        × (length bytes.old ≤ length bytes.new)
+        × (length bytes.new ≤ length bytes.old + 256)
+        × ((specs.main-get keys 0 ≡ Some 0) → bytes.new ≡ bytes.old)
+    }
+{
+    let [down, key_repeat, char_scan, modifiers] = keys;
     let repeats = key_repeats(down, key_repeat);
     if repeats == 0 { return; }
     let control = modifiers & CTRL != 0 && modifiers & ALT == 0;
     let shift = modifiers & SHIFT != 0;
     let Some((sequence, len)) = console_key(key_repeat >> 16, char_scan >> 16, control, shift) else { return; };
-    for _ in 0..repeats {
-        bytes.extend(sequence.iter().take(len));
+    let count = repeats as usize * len;
+    let mut done = 0;
+    'emit: while done < count {
+        bytes.push_back(sequence[done % len]);
+        done += 1;
     }
 }
 
-fn mouse(data: [u32; 4], view: [i16; 4], held: &mut u32, bytes: &mut VecDeque<u8>) {
-    let [point, state, modifiers, flags] = data;
+#[total]
+fn mouse(fields: [u32; 4], view: [i16; 4], held: &mut u32, bytes: &mut VecDeque<u8>)
+    ensures {
+        ((state : ℕ) → specs.main-get fields 1 ≡ Some state → held.new ≡ state % 65536)
+        × (length bytes.old ≤ length bytes.new)
+        × ((bytes.new ≢ bytes.old) →
+              (specs.main-get fields 3 ≡ Some 0) ⊎ (specs.main-get fields 3 ≡ Some 2)
+              ⊎ (specs.main-get fields 3 ≡ Some 4))
+    }
+{
+    let [point, state, modifiers, flags] = fields;
     let [left, top, right, bottom] = view;
     // COORD packs two signed little-endian WORDs in the first DWORD.
     let [xl, xh, yl, yh] = point.to_le_bytes();
     let (x, y) = (i16::from_le_bytes([xl, xh]), i16::from_le_bytes([yl, yh]));
-    let buttons = state & 0xffff;
+    let buttons = state % 65536;
     let pressed = buttons & !*held;
     *held = buttons;
+    if !matches!(flags, 0 | 2 | 4) { return; }
     let modified = modifiers & (SHIFT | CTRL | ALT) != 0;
     let Some(button) = console_button(flags, state, pressed, modified) else { return; };
     let Some(col) = console_offset(x, left, right) else { return; };
     let Some(row) = console_offset(y, top, bottom) else { return; };
-    bytes.extend(format!("\x1b[<{button};{col};{row}M").bytes());
+    let report = format!("\x1b[<{button};{col};{row}M");
+    for &byte in report.as_bytes() { bytes.push_back(byte); }
 }
 
 #[derive(Drop)]
@@ -164,9 +205,21 @@ impl Terminal {
         })
     }
 
-    pub fn waker(&self) -> Arc<Wake> { Arc::clone(&self.wake) }
+    #[total]
+    pub fn waker(&self) -> Arc<Wake>
+        ensures {
+            result ≡ self.now.wake
+        }
+    {
+        Arc::clone(&self.wake)
+    }
 
-    pub fn wait(&mut self, timeout_ms: i32, keys: &mut [u8]) -> i32 {
+    pub fn wait(&mut self, timeout_ms: i32, keys: &mut [u8]) -> i32
+        ensures {
+            ((result ≡ pos 0 -ℤ pos 1) × (keys.new ≡ keys.old))
+            ⊎ ((n : ℕ) × (result ≡ pos n) × (n ≤ length keys.old) × (n ≤ 2147483647))
+        }
+    {
         if self.pending.is_empty() {
             let status = self.wake.wait(self.console.is_some(), timeout_ms);
             // WAIT_TIMEOUT or WAIT_OBJECT_0 plus the event's index.

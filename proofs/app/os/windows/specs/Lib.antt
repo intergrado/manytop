@@ -1,0 +1,22 @@
+pub from Rattle.core.specs.Text.Str.Pattern use Trims as os-trims
+pub from Rattle.core.specs.Text.Char use is_whitespace as os-space
+pub from Rattle.core.specs.Numbers.Decimal use of_natural as os-decimal
+from Prim.Native.Nat use ℕ, ◌+◌, ◌/◌
+from std.List use List, [], ◌∷◌
+from native.List use length
+from native.Bool use eqb, ltb
+from std.Bool use cond, ◌||◌
+from RattleGenerated.Prelude use Option, Some, None
+
+-- Average only valid live readings when performance data is absent.
+abbrev pub os-current : {A : Type 0} → (A → ℕ) → List A → ℕ → ℕ → Option ℕ
+os-current get [] total count =
+  let rounded = total + count / 2 in
+  let mhz = rounded / count in
+  cond (eqb count 0 || ltb 340282366920938463463374607431768211455 rounded
+    || eqb mhz 0 || ltb 100000 mhz) None (Some mhz)
+os-current get (cpu ∷ rest) total count =
+  let mhz = get cpu in
+  let limit : ℕ = 18446744073709551615 in
+  cond (eqb mhz 0 || ltb 100000 mhz || ltb limit (total + mhz) || eqb count limit)
+    (os-current get rest total count) (os-current get rest (total + mhz) (count + 1))

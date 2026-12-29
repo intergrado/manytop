@@ -8,12 +8,19 @@ pub use crate::win_kernel_api::write_console;
 pub use crate::win_event_api::{Event, create_event, signal};
 use crate::win_event_api::raw_event;
 
-pub fn computer_name(kind: i32, name: &mut [u16; 256]) -> Option<u32> {
+pub fn computer_name(kind: i32, name: &mut [u16; 256]) -> Option<u32>
+    ensures {
+        elim result [
+            Some n ↦ (pos 0 ≤ℤ kind) × (kind ≤ℤ pos 3) × (0 < n) × (n ≤ length name.new)
+          | None ↦ (((kind <ℤ pos 0) ⊎ (pos 3 <ℤ kind)) → name.new ≡ name.old)
+        ]
+    }
+{
     if !(0..=3).contains(&kind) { return None; }
     let mut length = name.len() as u32;
     // SAFETY: length counts writable UTF-16 elements, including space for NUL.
     let ok = unsafe { GetComputerNameExW(kind, name, &mut length) };
-    (ok != 0).then_some(length)
+    (ok != 0 && length > 0 && length <= name.len() as u32).then_some(length)
 }
 
 pub fn local_time() -> [u16; 8] {
@@ -55,12 +62,20 @@ pub fn set_mode(channel: Channel, flags: u32) -> Result<(), ()> {
     if unsafe { SetConsoleMode(handle(channel)?, flags) } == 0 { Err(()) } else { Ok(()) }
 }
 
-pub fn read_events(events: &mut [Record; 32]) -> Result<u32, ()> {
+pub fn read_events(events: &mut [Record; 32]) -> Result<u32, ()>
+    ensures {
+        elim result [
+            Ok count ↦ (0 < count) × (count ≤ 32)
+          | Err _ ↦ ⊤
+        ]
+    }
+{
     let capacity = events.len() as u32;
     let mut count = 0;
     // SAFETY: capacity is in records. Only the dashboard reads the console.
     let ok = unsafe { ReadConsoleInputW(handle(Channel::Input)?, events, capacity, &mut count) };
-    if ok == 0 { Err(()) } else { Ok(count) }
+    if ok == 0 || count == 0 || count > capacity { return Err(()); }
+    Ok(count)
 }
 
 // Only win_event_api takes ownership of a successful result.

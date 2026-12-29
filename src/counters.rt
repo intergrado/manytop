@@ -32,12 +32,28 @@ pub struct Process {
 }
 
 impl Processes {
-    pub fn new(uptime_cs: u64) -> Self {
+    #[total]
+    pub fn new(uptime_cs: u64) -> Self
+        ensures {
+            (result.uptime_cs ≡ uptime_cs) × (result.rows ≡ []) × (result.truncated ≡ false)
+        }
+    {
         Self { uptime_cs, rows: Vec::new(), truncated: false }
     }
 
     /// Probe one extra readable process to distinguish a full list from a partial list.
-    pub fn push(&mut self, row: Process) -> bool {
+    #[total]
+    pub fn push(&mut self, row: Process) -> bool
+        ensures {
+            (self.new.uptime_cs ≡ self.old.uptime_cs)
+            × elim result [
+                true ↦ (length self.old.rows ≢ 16384) × (self.new.rows ≡ self.old.rows ++ [ row ])
+                    × (self.new.truncated ≡ self.old.truncated)
+              | false ↦ (length self.old.rows ≡ 16384) × (self.new.rows ≡ self.old.rows)
+                    × (self.new.truncated ≡ true)
+            ]
+        }
+    {
         if self.rows.len() == ROW_LIMIT {
             self.truncated = true;
             return false;
@@ -47,7 +63,18 @@ impl Processes {
     }
 }
 
-pub fn host_record(host: Host, out: &mut String) -> Result<(), &'static str> {
+#[total]
+pub fn host_record(host: Host, out: &mut String) -> Result<(), &'static str>
+    ensures {
+        let n = length host.cores in
+        let valid = (0 < n) × (n ≤ 1048576) × (0 < host.memory_kib)
+            × (host.memory_kib ≤ 9007199254740991) × (host.available_kib ≤ host.memory_kib) in
+        elim result [
+            Ok _ ↦ valid × ((prefix : List ℕ) × (out.new ≡ prefix ++ [ 10 ]))
+          | Err e ↦ (out.new ≡ out.old) ⊎ valid
+        ]
+    }
+{
     let n = host.cores.len();
     if !proc_rules::host_ok(n, host.memory_kib, host.available_kib, MAX_COUNTER) {
         return Err(INVALID);
@@ -59,7 +86,17 @@ pub fn host_record(host: Host, out: &mut String) -> Result<(), &'static str> {
     records::host(out, sum, (host.memory_kib, host.available_kib), n, &host.cores)
 }
 
-pub fn process_records(mut sample: Processes, out: &mut String) -> Result<(), &'static str> {
+#[total]
+pub fn process_records(mut sample: Processes, out: &mut String) -> Result<(), &'static str>
+    ensures {
+        elim result [
+            Ok _ ↦ (sample.uptime_cs ≤ 9007199254740991)
+                × ((prefix : List ℕ) × (((sample.truncated ≡ false) × (out.new ≡ prefix ++ [ 84, 80, 69, 10 ]))
+                    ⊎ (out.new ≡ prefix ++ [ 84, 80, 69, 32, 116, 114, 117, 110, 99, 97, 116, 101, 100, 10 ])))
+          | Err e ↦ (sample.uptime_cs ≤ 9007199254740991) ⊎ (out.new ≡ out.old)
+        ]
+    }
+{
     if sample.uptime_cs > MAX_COUNTER {
         return Err(INVALID);
     }

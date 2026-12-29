@@ -30,21 +30,21 @@ Install ManyTop 0.10.0 or newer on both ends for hardware details. Older collect
 - **Agentless Linux monitoring.** ManyTop can read Linux `/proc` counters over SSH with `sh` and `awk`. You can try it on an existing homelab or VPS without installing a remote agent.
 - **Native collectors for all three operating systems.** The same executable runs the dashboard and the collector. Your grid can mix x86 and ARM machines. SSH starts the collector on demand, with no background service or extra listening port.
 
-## Install ManyTop 0.13.0
+## Install ManyTop 0.14.0
 
 ManyTop was previously called Rackfinch. Install the new package and launch it with `manytop`. If you installed the old executable manually, update your scripts to use `manytop` before removing it.
 
-Choose the build for the machine where you will run it. [All downloads](https://github.com/intergrado/manytop/releases/tag/v0.13.0) include ManyTop, the MIT license and third-party notices. The packages are unsigned. The Mac executable has a local ad hoc signature and is not notarized. [SHA256SUMS](https://github.com/intergrado/manytop/releases/download/v0.13.0/SHA256SUMS) lists the checksums of the downloads.
+Choose the build for the machine where you will run it. [All downloads](https://github.com/intergrado/manytop/releases/tag/v0.14.0) include ManyTop, the MIT license and third-party notices. The packages are unsigned. The Mac executable has a local ad hoc signature and is not notarized. [SHA256SUMS](https://github.com/intergrado/manytop/releases/download/v0.14.0/SHA256SUMS) lists the checksums of the downloads.
 
 ### Windows
 
 | Processor | Download |
 | --- | --- |
-| 64-bit Intel or AMD | [Windows x64 ZIP](https://github.com/intergrado/manytop/releases/download/v0.13.0/manytop-0.13.0-windows-x86_64.zip) |
-| Windows on ARM | [Windows ARM64 ZIP](https://github.com/intergrado/manytop/releases/download/v0.13.0/manytop-0.13.0-windows-aarch64.zip) |
-| 32-bit x86 | [Windows x86 ZIP](https://github.com/intergrado/manytop/releases/download/v0.13.0/manytop-0.13.0-windows-i686.zip) |
+| 64-bit Intel or AMD | [Windows x64 ZIP](https://github.com/intergrado/manytop/releases/download/v0.14.0/manytop-0.14.0-windows-x86_64.zip) |
+| Windows on ARM | [Windows ARM64 ZIP](https://github.com/intergrado/manytop/releases/download/v0.14.0/manytop-0.14.0-windows-aarch64.zip) |
+| 32-bit x86 | [Windows x86 ZIP](https://github.com/intergrado/manytop/releases/download/v0.14.0/manytop-0.14.0-windows-i686.zip) |
 
-Check a download in PowerShell with `Get-FileHash .\manytop-0.13.0-windows-x86_64.zip -Algorithm SHA256`, substituting your ZIP name. Compare the hash with the matching line in `SHA256SUMS`.
+Check a download in PowerShell with `Get-FileHash .\manytop-0.14.0-windows-x86_64.zip -Algorithm SHA256`, substituting your ZIP name. Compare the hash with the matching line in `SHA256SUMS`.
 
 Extract the ZIP, open **Windows Terminal** in the folder containing `manytop.exe` and run the following PowerShell command.
 
@@ -56,13 +56,13 @@ Add that folder to your user `Path` and open a fresh terminal to use `manytop` f
 
 ### macOS
 
-[**Download the universal Mac archive**](https://github.com/intergrado/manytop/releases/download/v0.13.0/manytop-0.13.0-macos-universal.tar.gz) for Apple Silicon and Intel Macs. Both architectures are in the same executable. From your download directory, run the following commands.
+[**Download the universal Mac archive**](https://github.com/intergrado/manytop/releases/download/v0.14.0/manytop-0.14.0-macos-universal.tar.gz) for Apple Silicon and Intel Macs. Both architectures are in the same executable. From your download directory, run the following commands.
 
 ```sh
-shasum -a 256 manytop-0.13.0-macos-universal.tar.gz
-tar -xzf manytop-0.13.0-macos-universal.tar.gz
+shasum -a 256 manytop-0.14.0-macos-universal.tar.gz
+tar -xzf manytop-0.14.0-macos-universal.tar.gz
 mkdir -p "$HOME/.local/bin"
-install -m 755 manytop-0.13.0-macos-universal/manytop "$HOME/.local/bin/manytop"
+install -m 755 manytop-0.14.0-macos-universal/manytop "$HOME/.local/bin/manytop"
 "$HOME/.local/bin/manytop" --demo
 ```
 
@@ -74,24 +74,24 @@ Run `uname -m` to check your CPU. All Linux downloads are statically linked. Eve
 
 | CPU | Debian / Ubuntu | Fedora / DNF | Arch family | Portable |
 | --- | --- | --- | --- | --- |
-| x86-64 | [DEB](https://github.com/intergrado/manytop/releases/download/v0.13.0/manytop_0.13.0-1_amd64.deb) | [RPM](https://github.com/intergrado/manytop/releases/download/v0.13.0/manytop-0.13.0-1.x86_64.rpm) | [Arch](https://github.com/intergrado/manytop/releases/download/v0.13.0/manytop-0.13.0-1-x86_64.pkg.tar.zst) | [tar.gz](https://github.com/intergrado/manytop/releases/download/v0.13.0/manytop-0.13.0-linux-x86_64.tar.gz) |
-| ARM64 | [DEB](https://github.com/intergrado/manytop/releases/download/v0.13.0/manytop_0.13.0-1_arm64.deb) | [RPM](https://github.com/intergrado/manytop/releases/download/v0.13.0/manytop-0.13.0-1.aarch64.rpm) | [Arch](https://github.com/intergrado/manytop/releases/download/v0.13.0/manytop-0.13.0-1-aarch64.pkg.tar.zst) | [tar.gz](https://github.com/intergrado/manytop/releases/download/v0.13.0/manytop-0.13.0-linux-aarch64.tar.gz) |
-| 32-bit x86 (i686) | [DEB](https://github.com/intergrado/manytop/releases/download/v0.13.0/manytop_0.13.0-1_i386.deb) | [RPM](https://github.com/intergrado/manytop/releases/download/v0.13.0/manytop-0.13.0-1.i686.rpm) | [Arch](https://github.com/intergrado/manytop/releases/download/v0.13.0/manytop-0.13.0-1-i686.pkg.tar.zst) | [tar.gz](https://github.com/intergrado/manytop/releases/download/v0.13.0/manytop-0.13.0-linux-i686.tar.gz) |
-| ARMv7 hard-float | [DEB](https://github.com/intergrado/manytop/releases/download/v0.13.0/manytop_0.13.0-1_armhf.deb) | [RPM](https://github.com/intergrado/manytop/releases/download/v0.13.0/manytop-0.13.0-1.armv7hl.rpm) | [Arch](https://github.com/intergrado/manytop/releases/download/v0.13.0/manytop-0.13.0-1-armv7h.pkg.tar.zst) | [tar.gz](https://github.com/intergrado/manytop/releases/download/v0.13.0/manytop-0.13.0-linux-armv7hf.tar.gz) |
+| x86-64 | [DEB](https://github.com/intergrado/manytop/releases/download/v0.14.0/manytop_0.14.0-1_amd64.deb) | [RPM](https://github.com/intergrado/manytop/releases/download/v0.14.0/manytop-0.14.0-1.x86_64.rpm) | [Arch](https://github.com/intergrado/manytop/releases/download/v0.14.0/manytop-0.14.0-1-x86_64.pkg.tar.zst) | [tar.gz](https://github.com/intergrado/manytop/releases/download/v0.14.0/manytop-0.14.0-linux-x86_64.tar.gz) |
+| ARM64 | [DEB](https://github.com/intergrado/manytop/releases/download/v0.14.0/manytop_0.14.0-1_arm64.deb) | [RPM](https://github.com/intergrado/manytop/releases/download/v0.14.0/manytop-0.14.0-1.aarch64.rpm) | [Arch](https://github.com/intergrado/manytop/releases/download/v0.14.0/manytop-0.14.0-1-aarch64.pkg.tar.zst) | [tar.gz](https://github.com/intergrado/manytop/releases/download/v0.14.0/manytop-0.14.0-linux-aarch64.tar.gz) |
+| 32-bit x86 (i686) | [DEB](https://github.com/intergrado/manytop/releases/download/v0.14.0/manytop_0.14.0-1_i386.deb) | [RPM](https://github.com/intergrado/manytop/releases/download/v0.14.0/manytop-0.14.0-1.i686.rpm) | [Arch](https://github.com/intergrado/manytop/releases/download/v0.14.0/manytop-0.14.0-1-i686.pkg.tar.zst) | [tar.gz](https://github.com/intergrado/manytop/releases/download/v0.14.0/manytop-0.14.0-linux-i686.tar.gz) |
+| ARMv7 hard-float | [DEB](https://github.com/intergrado/manytop/releases/download/v0.14.0/manytop_0.14.0-1_armhf.deb) | [RPM](https://github.com/intergrado/manytop/releases/download/v0.14.0/manytop-0.14.0-1.armv7hl.rpm) | [Arch](https://github.com/intergrado/manytop/releases/download/v0.14.0/manytop-0.14.0-1-armv7h.pkg.tar.zst) | [tar.gz](https://github.com/intergrado/manytop/releases/download/v0.14.0/manytop-0.14.0-linux-armv7hf.tar.gz) |
 
-Download one file and [SHA256SUMS](https://github.com/intergrado/manytop/releases/download/v0.13.0/SHA256SUMS) into the same directory. Run `sha256sum --check --ignore-missing SHA256SUMS` and look for `OK` beside the chosen file. Use the command for your package manager, substituting the file you downloaded for the x86-64 example.
+Download one file and [SHA256SUMS](https://github.com/intergrado/manytop/releases/download/v0.14.0/SHA256SUMS) into the same directory. Run `sha256sum --check --ignore-missing SHA256SUMS` and look for `OK` beside the chosen file. Use the command for your package manager, substituting the file you downloaded for the x86-64 example.
 
 ```sh
-sudo apt install ./manytop_0.13.0-1_amd64.deb
-sudo dnf install ./manytop-0.13.0-1.x86_64.rpm
-sudo pacman -U ./manytop-0.13.0-1-x86_64.pkg.tar.zst
+sudo apt install ./manytop_0.14.0-1_amd64.deb
+sudo dnf install ./manytop-0.14.0-1.x86_64.rpm
+sudo pacman -U ./manytop-0.14.0-1-x86_64.pkg.tar.zst
 ```
 
 For a portable installation without root, use the tar archive for your CPU.
 
 ```sh
-tar -xzf manytop-0.13.0-linux-x86_64.tar.gz
-install -Dm755 manytop-0.13.0-linux-x86_64/manytop "$HOME/.local/bin/manytop"
+tar -xzf manytop-0.14.0-linux-x86_64.tar.gz
+install -Dm755 manytop-0.14.0-linux-x86_64/manytop "$HOME/.local/bin/manytop"
 ```
 
 On Linux or macOS, add `~/.local/bin` to `PATH` or run `~/.local/bin/manytop` directly.
@@ -217,7 +217,7 @@ On x86-64-v3 Linux, the distributed executable runs code produced by the [Rattle
 
 ### What is formally verified
 
-Rattle checks **385 of 439 named Rattle functions (87.7%)**. It proves termination, freedom from panics and explicit postconditions for 184 functions. Another 201 have safety checks that allow panics or nontermination. The remaining 54 handle native APIs and resources. These checks cover source libraries under stated assumptions. The shipped executable has no end-to-end proof. See the [proof inventory and limits](https://github.com/intergrado/manytop/tree/main/proofs) or run `make proof` on a supported Linux build host.
+Rattle proves termination, freedom from panics and explicit result or state guarantees for **293 of 439 named Rattle functions (66.7%)**. Another 92 have safety checks, including 19 with guarantees that apply if the function returns. That brings combined coverage to 385 functions (87.7%). The remaining 54 handle platform APIs and resources. The checks apply to source libraries under stated assumptions. The final executable has no end-to-end proof. See the [proof inventory and limits](https://github.com/intergrado/manytop/tree/main/proofs) or run `make proof` on a supported Linux build host.
 
 See the [build and packaging guide](https://github.com/intergrado/manytop/blob/main/packaging/README.md) for the Rattle build, native tests, proof scope and distribution packages.
 

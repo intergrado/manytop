@@ -38,8 +38,19 @@ pub struct Stats {
 }
 
 impl Stats {
-    pub fn cpu_count(&self) -> String {
-        if self.cpus == 1 { "1 CPU".to_string() } else { format!("{} CPUs", self.cpus) }
+    #[total]
+    pub fn cpu_count(&self) -> String
+        ensures {
+            elim (eqb self.now.cpus 1) [
+                true ↦ result ≡ [ 49, 32, 67, 80, 85 ]
+              | false ↦ result ≡ specs.stream-decimal self.now.cpus ++ [ 32, 67, 80, 85, 115 ]
+            ]
+        }
+    {
+        if self.cpus == 1 { return "1 CPU".to_string(); }
+        let mut text = self.cpus.to_string();
+        text.push_str(" CPUs");
+        text
     }
 }
 
@@ -91,7 +102,15 @@ pub struct Panel {
 }
 
 impl Panel {
-    pub fn new(target: Target) -> Self {
+    #[total]
+    pub fn new(target: Target) -> Self
+        ensures {
+            (result.target ≡ target) × (result.source ≡ types.metrics-Source.Demo)
+            × (result.state ≡ types.metrics-State.Connecting) × (result.stats ≡ None)
+            × (result.history ≡ []) × (result.sampled_at ≡ 0) × (result.retry_at ≡ 0)
+            × (result.error ≡ []) × (result.processes.rows ≡ []) × (result.processes.updated ≡ 0)
+        }
+    {
         Self {
             target, source: Source::Demo, state: State::Connecting, stats: None, history: Vec::new(),
             sampled_at: 0, retry_at: 0, error: String::new(),
@@ -99,7 +118,22 @@ impl Panel {
         }
     }
 
-    pub fn update(&mut self, stats: Stats, now: u64) {
+    #[total]
+    pub fn update(&mut self, stats: Stats, now: u64)
+        ensures {
+            (self.new.sampled_at ≡ now) × (self.new.error ≡ []) × (self.new.stats ≡ Some stats)
+            × (self.new.target ≡ self.old.target) × (self.new.source ≡ self.old.source)
+            × (self.new.processes ≡ self.old.processes) × (self.new.retry_at ≡ self.old.retry_at)
+            × elim stats.cpu [
+                None ↦ (self.new.state ≡ types.metrics-State.Warming) × (self.new.history ≡ [])
+              | Some cpu ↦ (self.new.state ≡ types.metrics-State.Live)
+                    × ((point : types.metrics-Point) × (point.cpu ≡ cpu) × (point.mem ≡ stats.mem)
+                        × (point.at ≡ now)
+                        × (((length self.old.history < 480) × (self.new.history ≡ self.old.history ++ [ point ]))
+                            ⊎ ((480 ≤ length self.old.history) × (self.new.history ≡ drop 1 self.old.history ++ [ point ]))))
+            ]
+        }
+    {
         self.sampled_at = now;
         self.error.clear();
         if let Some(cpu) = stats.cpu {
@@ -127,7 +161,23 @@ impl Panel {
     }
 }
 
-pub fn decode(line: &[u8]) -> Option<Sample> {
+#[total]
+pub fn decode(line: &[u8]) -> Option<Sample>
+    ensures {
+        elim result [
+            None ↦ ⊤
+          | Some sample ↦ (sample.aggregate.idle ≤ sample.aggregate.total)
+                × (0 < sample.total_kib) × (sample.used_kib ≤ sample.total_kib)
+                × (sample.mem ≡ (sample.used_kib * 1000 + sample.total_kib / 2) / sample.total_kib)
+                × (sample.mem ≤ 1000) × (0 < sample.cpus) × (sample.cpus ≤ 1048576)
+                × (length sample.cores ≡ min 128 sample.cpus)
+                × elim sample.hardware [
+                    None ↦ ⊤
+                  | Some hw ↦ elim hw.mhz [ Some n ↦ (0 < n) × (n ≤ 100000) | None ↦ ⊤ ]
+                ]
+        ]
+    }
+{
     let text = std::str::from_utf8(line).ok()?;
     let mut fields = text.split_ascii_whitespace();
     let host = stream::host(
@@ -172,7 +222,32 @@ fn busy(old: Ticks, new: Ticks) -> Option<u16>
 }
 
 impl Sample {
-    pub fn measure(&self, previous: Option<&Sample>) -> Stats {
+    #[total]
+    pub fn measure(&self, previous: Option<&Sample>) -> Stats
+        ensures {
+            (result.mem ≡ self.now.mem) × (result.total_kib ≡ self.now.total_kib)
+            × (result.used_kib ≡ self.now.used_kib) × (result.cpus ≡ self.now.cpus)
+            × (result.hardware ≡ self.now.hardware)
+            × elim previous [
+                None ↦ (result.cpu ≡ None) × (result.cores ≡ [])
+              | Some old ↦ ((old.now.cpus ≢ self.now.cpus) → (result.cpu ≡ None) × (result.cores ≡ []))
+                    × ((old.now.cpus ≡ self.now.cpus)
+                      → (length result.cores ≡ min (length old.now.cores) (length self.now.cores))
+                      × elim result.cpu [
+                            Some value ↦ (old.now.aggregate.total < self.now.aggregate.total)
+                                × (old.now.aggregate.idle ≤ self.now.aggregate.idle) × (value ≤ 1000)
+                                × (value ≡ ((self.now.aggregate.total - old.now.aggregate.total
+                                    - (self.now.aggregate.idle - old.now.aggregate.idle)) * 1000
+                                    + (self.now.aggregate.total - old.now.aggregate.total) / 2)
+                                    / (self.now.aggregate.total - old.now.aggregate.total))
+                          | None ↦ (self.now.aggregate.total ≤ old.now.aggregate.total)
+                                ⊎ (self.now.aggregate.idle < old.now.aggregate.idle)
+                                ⊎ (self.now.aggregate.total - old.now.aggregate.total < self.now.aggregate.idle - old.now.aggregate.idle)
+                                ⊎ (9007199254740991 < self.now.aggregate.total - old.now.aggregate.total)
+                        ])
+            ]
+        }
+    {
         let mut stats = Stats {
             cpu: None, mem: self.mem, total_kib: self.total_kib,
             used_kib: self.used_kib, cpus: self.cpus, hardware: self.hardware.clone(), cores: Vec::new(),
@@ -189,16 +264,44 @@ impl Sample {
     }
 }
 
-pub fn percent(tenths: u16) -> String {
-    format!("{}.{}%", tenths / 10, tenths % 10)
+#[total]
+pub fn percent(tenths: u16) -> String
+    ensures {
+        result ≡ specs.stream-decimal (tenths / 10) ++ [ 46 ] ++ specs.stream-decimal (tenths % 10) ++ [ 37 ]
+    }
+{
+    let mut text = (tenths / 10).to_string();
+    text.push_str(".");
+    text.push_str(&(tenths % 10).to_string());
+    text.push_str("%");
+    text
 }
 
-fn amount(kib: u64, unit: u64) -> String {
+#[total]
+fn amount(kib: u64, unit: u64) -> String
+    ensures {
+        result ≡ specs.stream-amount kib unit
+    }
+{
     let scaled = crate::wire::tenths(kib, unit);
-    format!("{}.{}", scaled / 10, scaled % 10)
+    let mut text = (scaled / 10).to_string();
+    text.push_str(".");
+    text.push_str(&(scaled % 10).to_string());
+    text
 }
 
-pub fn memory(stats: &Stats) -> String {
+#[total]
+pub fn memory(stats: &Stats) -> String
+    ensures {
+        (unit : ℕ) × (label : List ℕ) × (
+            ((1073741824 ≤ stats.now.total_kib) × (unit ≡ 1073741824) × (label ≡ [ 84, 105, 66 ]))
+          ⊎ ((1048576 ≤ stats.now.total_kib) × (stats.now.total_kib < 1073741824)
+                × (unit ≡ 1048576) × (label ≡ [ 71, 105, 66 ]))
+          ⊎ ((stats.now.total_kib < 1048576) × (unit ≡ 1024) × (label ≡ [ 77, 105, 66 ])))
+        × (result ≡ specs.stream-amount stats.now.used_kib unit ++ [ 32, 47, 32 ]
+            ++ specs.stream-amount stats.now.total_kib unit ++ [ 32 ] ++ label)
+    }
+{
     let (unit, label) = if stats.total_kib >= 1_073_741_824 {
         (1_073_741_824, "TiB")
     } else if stats.total_kib >= 1_048_576 {
@@ -206,10 +309,28 @@ pub fn memory(stats: &Stats) -> String {
     } else {
         (1024, "MiB")
     };
-    format!("{} / {} {label}", amount(stats.used_kib, unit), amount(stats.total_kib, unit))
+    let mut text = amount(stats.used_kib, unit);
+    text.push_str(" / ");
+    text.push_str(&amount(stats.total_kib, unit));
+    text.push_str(" ");
+    text.push_str(label);
+    text
 }
 
-pub fn available(stats: &Stats) -> String {
+#[total]
+pub fn available(stats: &Stats) -> String
+    ensures {
+        (unit : ℕ) × (label : List ℕ) × (
+            ((1048576 ≤ stats.now.total_kib) × (unit ≡ 1048576) × (label ≡ [ 71, 105, 66 ]))
+          ⊎ ((stats.now.total_kib < 1048576) × (unit ≡ 1024) × (label ≡ [ 77, 105, 66 ])))
+        × (result ≡ specs.stream-amount (stats.now.total_kib - stats.now.used_kib) unit
+            ++ [ 32 ] ++ label ++ [ 32, 97, 118, 97, 105, 108, 97, 98, 108, 101 ])
+    }
+{
     let (unit, label) = if stats.total_kib >= 1_048_576 { (1_048_576, "GiB") } else { (1024, "MiB") };
-    format!("{} {label} available", amount(stats.total_kib.saturating_sub(stats.used_kib), unit))
+    let mut text = amount(stats.total_kib.saturating_sub(stats.used_kib), unit);
+    text.push_str(" ");
+    text.push_str(label);
+    text.push_str(" available");
+    text
 }

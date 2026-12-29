@@ -1,0 +1,117 @@
+use crate::input::Decoder;
+use crate::interaction::*;
+use crate::layout::Grid;
+
+fn stream() {
+    // Split a press across reads. The final 'M' is the only actionable byte.
+    let mut decoder = Decoder::new();
+    for &byte in b"\x1b[<00002;99999;1" {
+        assert!(decoder.byte(byte, 0).is_none());
+    }
+    assert!(!decoder.expire(999));
+    assert!(matches!(decoder.byte(b'M', 999), Some(Event::Mouse(2, 99998, 0))));
+    // Releases, extra fields, invalid digits, overflow and out-of-range values.
+    for seq in [
+        "\x1b[<0;2;3m", "\x1b[<0;2;3;4M", "\x1b[<0;;3M", "\x1b[<;2;3M", "\x1b[<0;2;M",
+        "\x1b[<0;2;3qM", "\x1b[<0;2;0M", "\x1b[<256;2;3M", "\x1b[<0;000001;2M",
+        "\x1b[<0;1234567890123456789012345678901234567890;qM",
+    ] {
+        for &byte in seq.as_bytes() { assert!(decoder.byte(byte, 1000).is_none()); }
+        assert!(matches!(decoder.byte(b'q', 1000), Some(Event::Key(b'q'))));
+    }
+    // A legacy 'q' is a coordinate, never a shortcut.
+    for &byte in b"\x1b[M q" { assert!(decoder.byte(byte, 2000).is_none()); }
+    assert!(matches!(decoder.byte(b'!', 2000), Some(Event::Mouse(0, 80, 0))));
+    assert!(decoder.byte(27, 2100).is_none());
+    assert!(!decoder.expire(2199));
+    assert!(decoder.expire(2200));
+    assert!(!decoder.expire(2300));
+    for &byte in b"\x1b[<" { assert!(decoder.byte(byte, 3000).is_none()); }
+    assert!(!decoder.expire(4000));
+    assert!(matches!(decoder.byte(b'q', 4000), Some(Event::Key(b'q'))));
+}
+
+fn console() {
+    // Decode the exact escape sequences sent by the Windows adapter.
+    for (vk, expected) in [(9, b'h'), (33, b'['), (34, b']'), (35, b'G'), (36, b'g'),
+        (37, b'h'), (38, b'k'), (39, b'l'), (40, b'j'), (107, b'+'), (109, b'-')]
+    {
+        let (seq, len) = console_key(vk, 0, false, true).unwrap();
+        let mut decoder = Decoder::new();
+        for &byte in &seq[..len - 1] { assert!(decoder.byte(byte, 0).is_none()); }
+        assert!(matches!(decoder.byte(seq[len - 1], 0), Some(Event::Key(k)) if k == expected));
+    }
+    assert!(console_key(0, 128, false, false).is_none());
+    assert_eq!(key_repeats(0, 1), 0);
+    assert_eq!(key_repeats(1, 0x430000), 1);
+    assert_eq!(key_repeats(1, u32::MAX), 64);
+    assert_eq!(console_offset(i16::MAX, i16::MIN, i16::MAX), Some(65536));
+    assert_eq!(console_offset(-2, -1, 10), None);
+    assert_eq!(console_button(2, 1, 0, false), Some(0));
+    assert_eq!(console_button(0, 1, 0, false), None);
+    assert_eq!(console_button(4, 0x80000000, 0, false), Some(65));
+    assert_eq!(console_button(4, 0x7fff0000, 0, false), Some(64));
+    assert_eq!(console_button(4, 0x7fff0000, 0, true), None);
+}
+
+fn navigation() {
+    let mut view = View::new();
+    assert!(matches!(shortcut(b'3', false, false, 2), Command::Send(Action::None)));
+    assert!(matches!(shortcut(b'3', false, false, 3), Command::Select(2)));
+    assert!(matches!(shortcut(b']', false, false, 3), Command::Page(true)));
+    assert!(matches!(shortcut(b']', false, true, 3), Command::Scroll(true)));
+    assert!(matches!(shortcut(b']', true, true, 3), Command::Send(Action::None)));
+    assert!(matches!(shortcut(b'q', true, true, 3), Command::Send(Action::Quit)));
+    view.apply(Change::Zoom);
+    view.apply(Change::Scroll(5));
+    view.apply(Change::Help);
+    view.back();
+    assert!(view.zoom && !view.help && view.process_page == 5);
+    view.apply(Change::Select(0));
+    assert_eq!(view.process_page, 5);
+    view.apply(Change::Select(1));
+    assert_eq!(view.process_page, 0);
+    view.back();
+    assert!(!view.zoom);
+    let a = Click { index: 0, x: 10, y: 1, at: 1 };
+    let b = Click { index: 1, x: 11, y: 1, at: 2 };
+    let mut pending = Some(a);
+    assert!(matches!(gesture(Event::Key(12), &mut pending, 80, 20, None, false), Gesture::Key(12)));
+    assert!(pending.is_some());
+    let outside = Event::Mouse(0, 80, 1);
+    assert!(matches!(gesture(outside, &mut pending, 80, 20, Some(b'q'), false), Gesture::Ignore));
+    assert!(pending.is_none());
+    let press = Event::Mouse(0, 79, 1);
+    assert!(matches!(gesture(press, &mut pending, 80, 20, Some(b'?'), true), Gesture::Key(b'?')));
+    assert!(matches!(gesture(press, &mut pending, 80, 20, None, true), Gesture::Ignore));
+    assert!(matches!(gesture(press, &mut pending, 80, 20, None, false), Gesture::Pick(79, 1, None)));
+    let last = view.pick(a, None, false);
+    let last = view.pick(b, last, true);
+    assert!(!view.zoom && view.selected == 1);
+    assert!(view.pick(b, last, true).is_none());
+    assert!(view.zoom);
+}
+
+fn grids() {
+    let grid = Grid::new(80, 32, 4, 0, false);
+    assert_eq!(grid.cols, 2);
+    assert_eq!(grid.host_at(39, 1), None); // Horizontal gap.
+    assert_eq!(grid.host_at(40, 15), None); // Vertical gap.
+    assert_eq!(grid.host_at(79, 30), Some(3));
+    assert_eq!(grid.host_at(79, 31), None);
+    let tiny = Grid::new(20, 1, 1, 0, false);
+    assert_eq!(tiny.tile(0).h, 0);
+    assert!(tiny.host_at(0, 0).is_none());
+    let huge = Grid::new(usize::MAX, usize::MAX, 4, 0, false);
+    assert!(huge.tile(3).w > 0);
+    let mut invalid = grid;
+    invalid.first = usize::MAX;
+    assert!(invalid.host_at(79, 30).is_none());
+}
+
+pub fn check() {
+    stream();
+    console();
+    navigation();
+    grids();
+}

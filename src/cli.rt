@@ -67,25 +67,11 @@ pub struct Target {
     pub local: bool,
 }
 
-#[derive(Drop, Copy, Clone, PartialEq, Eq)]
-pub enum Backend { Auto, Native, Shell }
+pub use crate::options::Backend;
+use crate::options::{self, Output};
 
 #[derive(Drop)]
 pub enum Command { Console(Options), Collector(crate::collector::Mode), Output(String) }
-
-// Compare the host part only. Keep the original destination as the label.
-// A short local name must not match an unrelated, fully qualified host.
-fn is_local(destination: &str, hostname: &str) -> bool {
-    let host = destination.split_once('@').map(|(_, host)| host).unwrap_or(destination);
-    let host = host.strip_suffix('.').unwrap_or(host);
-    if host.is_empty() { return false; }
-    if host.eq_ignore_ascii_case("localhost") || matches!(host, "127.0.0.1" | "::1" | "[::1]") {
-        return true;
-    }
-    let full = hostname.strip_suffix('.').unwrap_or(hostname);
-    let short = full.split_once('.').map(|(name, _)| name).unwrap_or(full);
-    host.eq_ignore_ascii_case(full) || host.eq_ignore_ascii_case(short)
-}
 
 #[derive(Drop)]
 pub struct Options {
@@ -129,7 +115,7 @@ fn hosts_file(targets: &mut Vec<Target>, path: &str) -> Result<(), String> {
     for (number, line) in text.lines().enumerate() {
         let name = line.split('#').next().unwrap_or("").trim();
         if !name.is_empty() {
-            append(targets, name, false).map_err(|e| format!("line {} of hosts file: {e}", number + 1))?;
+            append(targets, name, false).map_err(|e| format!("line {} of hosts file: {e}", number.saturating_add(1)))?;
         }
     }
     if before == targets.len() {
@@ -197,12 +183,9 @@ pub fn parse(tty: bool, arguments: Vec<String>) -> Result<Command, String> {
             "--no-color" => opts.color = false,
             "--color" => opts.color = true,
             "--backend" => {
-                opts.backend = match value.or_else(|| args.next()).as_deref() {
-                    Some("auto") => Backend::Auto,
-                    Some("native") => Backend::Native,
-                    Some("shell") => Backend::Shell,
-                    _ => return Err("--backend expects auto, native or shell".to_string()),
-                };
+                let choice = value.or_else(|| args.next());
+                opts.backend = choice.as_deref().and_then(|s| options::backend(s.as_bytes()))
+                    .ok_or_else(|| "--backend expects auto, native or shell".to_string())?;
             }
             "-l" | "--local" => append(&mut opts.targets, "local", true)?,
             "-d" | "--demo" => {
@@ -236,17 +219,18 @@ pub fn parse(tty: bool, arguments: Vec<String>) -> Result<Command, String> {
     if opts.demo > 0 && !opts.targets.is_empty() {
         return Err("--demo cannot be combined with real hosts".to_string());
     }
-    if opts.once && opts.snapshot {
-        return Err("choose either --once or --snapshot".to_string());
+    match options::output(tty, opts.once, opts.snapshot) {
+        Output::Conflict => return Err("choose either --once or --snapshot".to_string()),
+        Output::Snapshot => opts.snapshot = true,
+        Output::Interactive | Output::Once => {}
     }
-    if !tty && !opts.once { opts.snapshot = true; }
     if opts.targets.is_empty() && opts.demo == 0 {
         append(&mut opts.targets, "local", true)?;
     }
     if opts.targets.iter().any(|target| !target.local) {
         let hostname = crate::os::hostname().unwrap_or_default();
         for target in &mut opts.targets {
-            target.local = target.local || is_local(&target.name, &hostname);
+            target.local = target.local || options::is_local(target.name.as_bytes(), hostname.as_bytes());
         }
     }
     Ok(Command::Console(opts))

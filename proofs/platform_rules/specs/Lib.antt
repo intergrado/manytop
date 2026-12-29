@@ -1,0 +1,70 @@
+pub from Rattle.core.specs.Text.Str.Pattern use IsFirstMatch, NoneStarts, StartsWith
+pub from native.List use get_elem?
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌-◌, ◌%◌
+from std.List use List, [], ◌∷◌
+from native.Bool use leb, ltb, eqb
+from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌
+from RattleGenerated.Prelude use Option, Some, None
+from native.List use length, set
+
+abbrev pub numeric : List ℕ → Bool
+numeric [] = true
+numeric (b ∷ rest) = cond (ltb b 48 || ltb 57 b) false (numeric rest)
+
+abbrev pub digits : List ℕ → Bool
+digits [] = false
+digits (b ∷ rest) = numeric (b ∷ rest)
+
+abbrev pub has-letter : List ℕ → Bool
+has-letter [] = false
+has-letter (b ∷ rest) = cond ((leb 65 b && leb b 90) || (leb 97 b && leb b 122))
+  true (has-letter rest)
+
+abbrev pub end : List ℕ → ℕ → ℕ
+end [] n = n
+end (b ∷ rest) n = cond (eqb b 0) n (end rest (n + 1))
+
+abbrev pub close : List ℕ → ℕ → Option ℕ → Option ℕ
+close [] n prev = prev
+close (b ∷ rest) n prev = close rest (n + 1) (cond (eqb b 41) (Some (n + 1)) prev)
+
+abbrev pub decimal : List ℕ → ℕ → ℕ → Option ℕ
+decimal [] limit n = Some n
+decimal (b ∷ rest) limit n =
+  let next = n * 10 + (b - 48) in
+  cond (ltb b 48 || ltb 57 b || ltb limit next) None (decimal rest limit next)
+
+abbrev pub number : List ℕ → ℕ → Option ℕ
+number [] limit = None
+number (b ∷ rest) limit = decimal (b ∷ rest) limit 0
+
+abbrev pub unsigned : List ℕ → ℕ → Option ℕ
+unsigned [] limit = None
+unsigned (b ∷ rest) limit = cond (eqb b 43) (number rest limit) (number (b ∷ rest) limit)
+
+abbrev pub total : List ℕ → ℕ → ℕ
+total [] n = n
+total (x ∷ rest) n = total rest (n + x)
+
+-- A separator consumes space only when it and a following graphic fit.
+abbrev pub clean : List ℕ → List ℕ → ℕ → Bool → List ℕ × ℕ
+clean [] dst n space = (dst, n)
+clean (b ∷ rest) dst n space =
+  cond (eqb (length dst) n) (dst, n)
+    (cond (ltb b 33 || ltb 126 b) (clean rest dst n (ltb 0 n))
+      (cond space
+        (cond (eqb (length dst) (n + 1)) (dst, n)
+          (clean rest (set (set dst n 32) (n + 1) b) (n + 2) false))
+        (clean rest (set dst n b) (n + 1) false)))
+
+-- An odd integer between 2^53 and 2^54 is halfway between adjacent
+-- binary64 values. The one with even significand is divisible by four.
+abbrev pub cache : ℕ → ℕ
+cache n = cond (leb 18014398509481984 n) 18014398509481984
+  (cond (ltb n 9007199254740992 || eqb (n % 2) 0) n
+    (cond (eqb (n % 4) 1) (n - 1) (n + 1)))
+
+abbrev pub available : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+available ram free buffers cached reclaimable shared =
+  let n = cache (cache (free + buffers) + cached) + reclaimable - shared in
+  cond (ltb ram n) ram n

@@ -1,0 +1,105 @@
+//! Host routing and mutually exclusive CLI choices.
+#[total]
+fn position(bytes: &[u8], marker: u8) -> usize
+    ensures {
+        (result ≡ specs.position bytes.now marker 0) × (result ≤ length bytes.now)
+    }
+{
+    let mut index = 0;
+    for &b in bytes {
+        if b == marker { return index; }
+        index += 1;
+    }
+    index
+}
+
+#[total]
+pub fn domain(destination: &[u8]) -> &[u8]
+    ensures {
+        result.now ≡ specs.domain destination.now
+    }
+{
+    let at = position(destination, b'@');
+    if at == destination.len() { destination } else { &destination[at + 1..] }
+}
+
+// The destination's host component must match the full local hostname,
+// its first label, or a loopback literal. A mere shared prefix is insufficient.
+#[total]
+pub fn local(host: &[u8], full: &[u8]) -> bool
+    ensures {
+        result ≡ true ↔ specs.local host.now full.now
+    }
+{
+    if host.is_empty() { return false; }
+    if host.eq_ignore_ascii_case(b"localhost") || host == b"127.0.0.1" || host == b"::1" || host == b"[::1]" {
+        return true;
+    }
+    let short = &full[..position(full, b'.')];
+    host.eq_ignore_ascii_case(full) || host.eq_ignore_ascii_case(short)
+}
+
+// A final DNS root dot changes neither local routing nor hostname equality.
+#[total]
+fn trim_dot(host: &[u8]) -> &[u8]
+    ensures {
+        ((drop (length host.now - 1) host.now ≡ [ 46 ]) ×
+           (result.now ≡ take (length host.now - 1) host.now))
+        ⊎ ((drop (length host.now - 1) host.now ≢ [ 46 ]) × (result.now ≡ host.now))
+    }
+{
+    if host.ends_with(b".") { &host[..host.len() - 1] } else { host }
+}
+
+#[total]
+pub fn is_local(destination: &[u8], hostname: &[u8]) -> bool
+    ensures {
+        (host full : List ℕ) × specs.Rootless (specs.domain destination.now) host
+          × specs.Rootless hostname.now full × (result ≡ true ↔ specs.local host full)
+    }
+{
+    local(trim_dot(domain(destination)), trim_dot(hostname))
+}
+
+#[derive(Drop, Copy, Clone, PartialEq, Eq)]
+pub enum Backend { Auto, Native, Shell }
+
+#[total]
+pub fn backend(word: &[u8]) -> Option<Backend>
+    ensures {
+        elim result [
+            Some choice ↦ elim choice [
+                types.Backend.Auto ↦ word.now ≡ [ 97, 117, 116, 111 ]
+              | types.Backend.Native ↦ word.now ≡ [ 110, 97, 116, 105, 118, 101 ]
+              | types.Backend.Shell ↦ word.now ≡ [ 115, 104, 101, 108, 108 ]
+            ]
+          | None ↦ (word.now ≢ [ 97, 117, 116, 111 ]) × (word.now ≢ [ 110, 97, 116, 105, 118, 101 ])
+              × (word.now ≢ [ 115, 104, 101, 108, 108 ])
+        ]
+    }
+{
+    if word == b"auto" { Some(Backend::Auto) }
+    else if word == b"native" { Some(Backend::Native) }
+    else if word == b"shell" { Some(Backend::Shell) }
+    else { None }
+}
+
+#[derive(Drop, Copy, Clone)]
+pub enum Output { Interactive, Once, Snapshot, Conflict }
+
+#[total]
+pub fn output(tty: bool, once: bool, snapshot: bool) -> Output
+    ensures {
+        elim result [
+            types.Output.Interactive ↦ (tty ≡ true) × (once ≡ false) × (snapshot ≡ false)
+          | types.Output.Once ↦ (once ≡ true) × (snapshot ≡ false)
+          | types.Output.Snapshot ↦ (once ≡ false) × ((snapshot ≡ true) ⊎ (tty ≡ false))
+          | types.Output.Conflict ↦ (once ≡ true) × (snapshot ≡ true)
+        ]
+    }
+{
+    if snapshot && once { Output::Conflict }
+    else if once { Output::Once }
+    else if !tty || snapshot { Output::Snapshot }
+    else { Output::Interactive }
+}

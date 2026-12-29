@@ -11,7 +11,13 @@ pub struct Rect {
 }
 
 impl Rect {
-    pub fn contains(&self, x: usize, y: usize) -> bool {
+    #[total]
+    pub fn contains(&self, x: usize, y: usize) -> bool
+        ensures {
+            result ≡ true ↔ (self.now.x ≤ x) × (x < self.now.x + self.now.w)
+                × (self.now.y ≤ y) × (y < self.now.y + self.now.h)
+        }
+    {
         contains(self.x, self.w, x) && contains(self.y, self.h, y)
     }
 }
@@ -38,14 +44,15 @@ impl Grid {
             let r = pages(visible, c);
             if r > max_rows { continue; }
             let cost = if visible == 4 && c == 2 { 0 }
-                else { grid_cost(w * r, area * c, r * c - visible) };
+                else { grid_cost(w.saturating_mul(r), area.saturating_mul(c),
+                    r.saturating_mul(c).saturating_sub(visible)) };
             if cost < best {
                 best = cost;
                 cols = c;
             }
         }
         let rows = pages(visible, cols).max(1);
-        let capacity = cols * rows;
+        let capacity = cols.saturating_mul(rows);
         let first = page_first(selected, capacity);
         Self {
             width: w, height: h, cols, first, capacity, zoom,
@@ -56,21 +63,37 @@ impl Grid {
     pub fn host_at(&self, x: usize, y: usize) -> Option<usize> {
         if self.width < 20 || self.height < 7 { return None; }
         for i in 0..self.visible {
-            if self.tile(i).contains(x, y) { return Some(self.first + i); }
+            if self.tile(i).contains(x, y) { return self.first.checked_add(i); }
         }
         None
     }
 
-    pub fn tile(&self, index: usize) -> Rect {
+    #[total]
+    pub fn tile(&self, index: usize) -> Rect
+        ensures {
+            (result.w ≤ self.now.width) × (result.h ≤ self.now.height)
+            × (result.x + result.w ≤ self.now.width + 1)
+            × (result.y + result.h ≤ self.now.height)
+        }
+    {
         let (row, col, columns) = grid_slot(index, self.visible, self.cols);
-        if columns == 0 { return Rect { x: 0, y: 0, w: 0, h: 0 }; }
         let rows = pages(self.visible, self.cols);
+        if columns == 0 || rows == 0 || self.height < 2 {
+            return Rect { x: 0, y: 0, w: 0, h: 0 };
+        }
+        let area = self.height - 2;
         let gap = if self.width / columns >= 25 { 1 } else { 0 };
-        let vgap = if (self.height - 2) / rows >= 14 { 1 } else { 0 };
-        let left = boundary(col, columns, self.width + gap);
-        let right = boundary(col + 1, columns, self.width + gap) - gap;
-        let top = boundary(row, rows, self.height - 2 + vgap);
-        let bottom = boundary(row + 1, rows, self.height - 2 + vgap) - vgap;
-        Rect { x: left, y: top + 1, w: right - left, h: bottom - top }
+        let vgap = if area / rows >= 14 { 1 } else { 0 };
+        let width = self.width.saturating_add(gap);
+        let height = area + vgap;
+        let left = boundary(col, columns, width);
+        let right = boundary(col + 1, columns, width);
+        let top = boundary(row, rows, height);
+        let bottom = boundary(row + 1, rows, height);
+        Rect {
+            x: left, y: top + 1,
+            w: right.saturating_sub(left).saturating_sub(gap),
+            h: bottom.saturating_sub(top + vgap),
+        }
     }
 }

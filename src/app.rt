@@ -80,7 +80,7 @@ fn snapshot(options: &Options, feeds: &mut [Feed], panels: &mut [Panel]) -> u8 {
             let grid = Grid::new(w, h, panels.len(), view.selected, false);
             let scene = ui::render(grid, panels, options, &view, os::rf_now(), os::rf_clock());
             if !send(&scene.encode(None, true)) { return 1; }
-            view.selected += grid.capacity;
+            view.selected = view.selected.saturating_add(grid.capacity);
         }
     }
     if ok { 0 } else { 1 }
@@ -94,7 +94,7 @@ fn watch(options: &mut Options, feeds: &mut [Feed], panels: &mut [Panel]) -> u8 
     let mut previous: Option<Canvas> = None;
     let mut frozen = Vec::new();
     let mut frozen_at = 0;
-    let mut tick = 0;
+    let mut tick = 0usize;
     let mut next_demo = deadline(os::rf_now(), milliseconds(options.interval));
     let mut dirty = true;
     let mut changed = false;
@@ -104,7 +104,7 @@ fn watch(options: &mut Options, feeds: &mut [Feed], panels: &mut [Panel]) -> u8 
     loop {
         let now = os::rf_now();
         if options.demo > 0 && now >= next_demo {
-            tick += 1;
+            tick = tick.saturating_add(1);
             demo::advance(panels, tick, now, options.interval);
             next_demo = deadline(now, milliseconds(options.interval));
             dirty = true;
@@ -127,9 +127,11 @@ fn watch(options: &mut Options, feeds: &mut [Feed], panels: &mut [Panel]) -> u8 
         if view.zoom && w >= 20 && h >= 7 {
             let grid = Grid::new(w, h, panels.len(), view.selected, true);
             if let Some(area) = table::split(grid.tile(0)).1 {
-                let shown = if view.frozen { &frozen[view.selected] } else { &panels[view.selected] };
-                let last = shown.processes.rows.len().saturating_sub(1) / (area.h - 3);
-                view.process_page = view.process_page.min(last);
+                let visible = if view.frozen { frozen.as_slice() } else { &*panels };
+                if let Some(shown) = visible.get(view.selected) {
+                    let last = crate::drawing::last_page(shown.processes.rows.len(), area.h);
+                    view.process_page = view.process_page.min(last);
+                }
             }
         }
         let clock = os::rf_clock();
@@ -154,7 +156,7 @@ fn watch(options: &mut Options, feeds: &mut [Feed], panels: &mut [Panel]) -> u8 
         if changed { next = next.min(draw_after); }
         let timeout = wait_ms(next, os::rf_now()) as i32;
         let count = os::rf_wait(timeout, &mut input);
-        if count == -1 { break; }
+        if count < 0 && count != -2 { break; }
         if count == -2 {
             previous = None;
             pointer = Pointer::new();
@@ -178,8 +180,8 @@ fn watch(options: &mut Options, feeds: &mut [Feed], panels: &mut [Panel]) -> u8 
                     next_demo = deadline(next_demo.saturating_sub(milliseconds(old)), milliseconds(options.interval));
                 }
                 Action::Retry => {
-                    if let Some(feed) = feeds.get_mut(view.selected) {
-                        feed.reconnect(&mut panels[view.selected]);
+                    if let (Some(feed), Some(panel)) = (feeds.get_mut(view.selected), panels.get_mut(view.selected)) {
+                        feed.reconnect(panel);
                         view.frozen = false;
                     }
                 }

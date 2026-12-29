@@ -1,0 +1,64 @@
+//! Platform terminal handles. No assumption about wait results, changed
+//! buffers, clock readings or when notifications will arrive.
+use std::io;
+use std::sync::Arc;
+
+pub struct Wake(usize);
+pub struct Terminal(usize);
+
+unsafe extern "Rattle" {
+    #[unconfined]
+    safe fn release_terminal(handle: &mut Terminal);
+    #[unconfined]
+    safe fn release_wake(handle: &mut Wake);
+    #[unconfined]
+    pub safe fn clock() -> i32;
+    #[unconfined]
+    pub safe fn hostname() -> Option<String>;
+    #[unconfined]
+    pub safe fn size(w: &mut i32, h: &mut i32);
+    #[unconfined]
+    safe fn notify(wake: &Wake);
+    #[unconfined]
+    safe fn open(interactive: bool) -> io::Result<Terminal>;
+    #[unconfined]
+    safe fn waker(terminal: &Terminal) -> Arc<Wake>;
+    #[unconfined]
+    safe fn wait(terminal: &mut Terminal, timeout: i32, keys: &mut [u8]) -> i32;
+}
+
+impl Wake {
+    #[unconfined]
+    pub fn notify(&self) {
+        notify(self)
+    }
+}
+
+impl Terminal {
+    #[unconfined]
+    pub fn open(interactive: bool) -> io::Result<Self> {
+        open(interactive)
+    }
+    #[unconfined]
+    pub fn waker(&self) -> Arc<Wake> {
+        waker(self)
+    }
+    #[unconfined]
+    pub fn wait(&mut self, timeout: i32, keys: &mut [u8]) -> i32 {
+        wait(self, timeout, keys)
+    }
+}
+
+impl Drop for Wake {
+    #[unconfined]
+    fn drop(&mut self) {
+        release_wake(self)
+    }
+}
+
+impl Drop for Terminal {
+    #[unconfined]
+    fn drop(&mut self) {
+        release_terminal(self)
+    }
+}

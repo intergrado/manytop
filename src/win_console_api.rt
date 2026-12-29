@@ -1,25 +1,86 @@
-//! Kernel32 imports. The native build selects the system ABI (stdcall on x86).
-//! Fixed array references pass one pointer. Handles are opaque pointer-sized values.
+//! Safe boundary around borrowed console handles and one owned wake event.
+//! All buffer sizes are derived from the references passed to Kernel32.
 use crate::win_input::Record;
-use std::ffi::c_void;
-use std::io::{self, Write};
+use crate::win_kernel_api::*;
+use std::ptr::null;
 
-unsafe extern "C" {
-    pub fn GetComputerNameExW(kind: i32, name: &mut [u16; 256], length: &mut u32) -> i32;
-    pub fn GetLocalTime(time: &mut [u16; 8]);
-    pub fn GetStdHandle(which: u32) -> usize;
-    pub fn GetConsoleScreenBufferInfo(handle: usize, info: &mut [i16; 11]) -> i32;
-    pub fn GetConsoleMode(handle: usize, flags: &mut u32) -> i32;
-    pub fn SetConsoleMode(handle: usize, flags: u32) -> i32;
-    pub fn ReadConsoleInputW(handle: usize, records: &mut [Record; 32], size: u32, read: &mut u32) -> i32;
-    pub fn CreateEventW(attributes: *const c_void, manual: i32, set: i32, name: *const u16) -> usize;
-    pub fn CloseHandle(handle: *mut c_void) -> i32;
-    pub fn SetEvent(handle: usize) -> i32;
-    pub fn WaitForMultipleObjects(count: u32, handles: &[usize; 2], all: i32, timeout: u32) -> u32;
+pub use crate::win_kernel_api::write_console;
+pub use crate::win_event_api::{Event, create_event, signal};
+use crate::win_event_api::raw_event;
+
+pub fn computer_name(kind: i32, name: &mut [u16; 256]) -> Option<u32> {
+    if !(0..=3).contains(&kind) { return None; }
+    let mut length = name.len() as u32;
+    // SAFETY: length counts writable UTF-16 elements, including space for NUL.
+    let ok = unsafe { GetComputerNameExW(kind, name, &mut length) };
+    (ok != 0).then_some(length)
 }
 
-pub fn write_console(bytes: &[u8]) -> Result<(), ()> {
-    let mut output = io::stdout().lock();
-    output.write_all(bytes).map_err(|_| ())?;
-    output.flush().map_err(|_| ())
+pub fn local_time() -> [u16; 8] {
+    let mut time = [0u16; 8];
+    // SAFETY: SYSTEMTIME is eight WORDs.
+    unsafe { GetLocalTime(&mut time) };
+    time
+}
+
+#[derive(Drop, Copy, Clone)]
+pub enum Channel { Input, Output }
+
+fn handle(channel: Channel) -> Result<usize, ()>
+    ensures {
+        elim result [ Ok h ↦ (0 < h) × (h + 1 < 2 ^ usize_bits) | Err e ↦ ⊤ ]
+    }
+{
+    // SAFETY: the standard handles are borrowed, including on redirection.
+    let which = match channel { Channel::Input => 0xffff_fff6, Channel::Output => 0xffff_fff5 };
+    let h = unsafe { GetStdHandle(which) };
+    if h == 0 || h == usize::MAX { Err(()) } else { Ok(h) }
+}
+
+pub fn screen_info() -> Option<[i16; 11]> {
+    // SAFETY: CONSOLE_SCREEN_BUFFER_INFO consists of eleven 16-bit fields.
+    let mut info = [0i16; 11];
+    let ok = unsafe { GetConsoleScreenBufferInfo(handle(Channel::Output).ok()?, &mut info) };
+    (ok != 0).then_some(info)
+}
+
+pub fn mode(channel: Channel) -> Result<u32, ()> {
+    let mut flags = 0;
+    // SAFETY: handle is borrowed and flags is a writable DWORD.
+    if unsafe { GetConsoleMode(handle(channel)?, &mut flags) } == 0 { Err(()) } else { Ok(flags) }
+}
+
+pub fn set_mode(channel: Channel, flags: u32) -> Result<(), ()> {
+    // SAFETY: the borrowed standard handle stays alive for the call.
+    if unsafe { SetConsoleMode(handle(channel)?, flags) } == 0 { Err(()) } else { Ok(()) }
+}
+
+pub fn read_events(events: &mut [Record; 32]) -> Result<u32, ()> {
+    let capacity = events.len() as u32;
+    let mut count = 0;
+    // SAFETY: capacity is in records. Only the dashboard reads the console.
+    let ok = unsafe { ReadConsoleInputW(handle(Channel::Input)?, events, capacity, &mut count) };
+    if ok == 0 { Err(()) } else { Ok(count) }
+}
+
+// Only win_event_api takes ownership of a successful result.
+pub fn new_wake_handle() -> usize {
+    // SAFETY: unnamed, non-inheritable, auto-reset event, initially clear.
+    unsafe { CreateEventW(null(), 0, 0, null()) }
+}
+
+pub fn wait_event(event: &Event, interactive: bool, timeout: u32) -> u32 {
+    // Put input first so busy peers cannot starve navigation. Redirected
+    // sessions wait only on the auto-reset event and never consume stdin.
+    let event = raw_event(event);
+    if event == 0 || event == usize::MAX { return u32::MAX; }
+    let (handles, count) = if interactive {
+        let Ok(input) = handle(Channel::Input) else { return u32::MAX; };
+        if input == event { return u32::MAX; }
+        ([input, event], 2)
+    } else {
+        ([event, 0], 1)
+    };
+    // SAFETY: both handles live through the wait. Count is at most two.
+    unsafe { WaitForMultipleObjects(count, &handles, 0, timeout) }
 }

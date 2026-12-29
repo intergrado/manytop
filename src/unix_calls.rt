@@ -1,0 +1,74 @@
+//! Unix syscall adapters. Keep raw pointers here and platform-dependent
+//! layouts and symbols in unix_api. Callers pass owned or borrowed storage.
+use crate::unix_api as api;
+use std::ffi::c_void;
+
+unsafe extern "C" {
+    fn gethostname(buf: *mut u8, size: usize) -> i32;
+    fn tcgetattr(fd: i32, saved: *mut api::termios) -> i32;
+    fn tcsetattr(fd: i32, when: i32, settings: *const api::termios) -> i32;
+    fn poll(fds: *mut api::pollfd, count: api::nfds_t, timeout: i32) -> i32;
+    fn read(fd: i32, buf: *mut c_void, size: usize) -> isize;
+    fn write(fd: i32, buf: *const c_void, size: usize) -> isize;
+    fn raise(sig: i32) -> i32;
+}
+
+pub fn host_name(name: &mut [u8]) -> i32 {
+    // SAFETY: the length belongs to the writable slice.
+    unsafe { gethostname(name.as_mut_ptr(), name.len()) }
+}
+
+pub fn local_time() -> Option<(i32, i32, i32)> {
+    // SAFETY: time accepts null. localtime_r fills tm on success.
+    unsafe {
+        let now = api::time(std::ptr::null_mut());
+        let mut tm = std::mem::MaybeUninit::uninit();
+        if api::localtime_r(&now, tm.as_mut_ptr()).is_null() { return None; }
+        let t = tm.assume_init();
+        Some((t.tm_hour, t.tm_min, t.tm_sec))
+    }
+}
+
+pub fn dimensions() -> Option<(u16, u16)> {
+    let mut size = std::mem::MaybeUninit::<api::winsize>::uninit();
+    // SAFETY: TIOCGWINSZ writes a winsize into the supplied storage on success.
+    unsafe {
+        if api::ioctl(1, api::TIOCGWINSZ, size.as_mut_ptr()) != 0 { return None; }
+        let size = size.assume_init();
+        Some((size.ws_col, size.ws_row))
+    }
+}
+
+pub fn attributes() -> Option<api::termios> {
+    let mut saved = std::mem::MaybeUninit::uninit();
+    // SAFETY: tcgetattr initializes the native termios on success.
+    unsafe {
+        if tcgetattr(0, saved.as_mut_ptr()) != 0 { return None; }
+        Some(saved.assume_init())
+    }
+}
+
+pub fn apply(settings: &api::termios) -> i32 {
+    // SAFETY: tcsetattr reads this borrowed native termios during the call.
+    unsafe { tcsetattr(0, api::TCSANOW, settings) }
+}
+
+pub fn suspend() {
+    // SAFETY: SIGSTOP targets the current process.
+    unsafe { raise(api::SIGSTOP); }
+}
+
+pub fn wait(fds: &mut [api::pollfd; 2], timeout: i32) -> i32 {
+    // SAFETY: poll is given the exact number of writable records.
+    unsafe { poll(fds.as_mut_ptr(), 2, timeout) }
+}
+
+pub fn receive(fd: i32, bytes: &mut [u8]) -> isize {
+    // SAFETY: read writes at most the length of this borrowed buffer.
+    unsafe { read(fd, bytes.as_mut_ptr().cast(), bytes.len()) }
+}
+
+pub fn send(fd: i32, bytes: &[u8]) -> isize {
+    // SAFETY: write reads at most the length of this borrowed buffer.
+    unsafe { write(fd, bytes.as_ptr().cast(), bytes.len()) }
+}

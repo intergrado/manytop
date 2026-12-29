@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import proofs
+from proof_plan import PORTS, application, stage
 
 EXAMPLE = """#[total]
 pub fn example(value: u64) -> u64
@@ -59,6 +60,45 @@ class Inventory(unittest.TestCase):
         with patch.object(proofs.subprocess, "check_output", side_effect=[b"entry", self.before]):
             with self.assertRaisesRegex(SystemExit, "Lost proof coverage: example::example"):
                 proofs.check_base("a" * 40, "other::example digest\n")
+
+    def test_safety_cannot_replace_a_stronger_proof(self):
+        with patch.object(proofs.subprocess, "check_output", side_effect=[b"entry", self.before]):
+            with self.assertRaisesRegex(SystemExit, "Lost proof coverage"):
+                proofs.check_base("a" * 40, "safety/example::example 1\n")
+
+    def test_duplicate_methods_are_counted(self):
+        with patch.object(proofs.subprocess, "check_output",
+                          side_effect=[b"entry", "safety/m::new 2\n"]):
+            with self.assertRaisesRegex(SystemExit, "Lost proof coverage"):
+                proofs.check_base("a" * 40, "safety/m::new 1\n")
+
+    def test_boundaries_are_pinned_and_never_credited(self):
+        directory = self.root / "proofs/boundaries"
+        directory.mkdir(parents=True)
+        contract = directory / "adapter.rt"
+        contract.write_text("unsafe extern \"Rattle\" { pub safe fn sample() -> u64; }\n")
+        _, initial = proofs.inventory(self.root)
+        self.assertEqual(proofs.summary(initial), (1, 0, 1))
+        contract.write_text("unsafe extern \"Rattle\" { pub safe fn sample() -> u32; }\n")
+        with self.assertRaisesRegex(SystemExit, "Review contract"):
+            proofs.compare(initial, proofs.inventory(self.root)[1])
+
+    def test_staged_programs_use_production_bodies(self):
+        libs, _ = proofs.inventory(proofs.ROOT)
+        work = self.root / "work"
+        for system in PORTS:
+            root, actual, boundaries = application(proofs.ROOT, set(libs), system)
+            self.assertFalse(actual & boundaries)
+            self.assertFalse(actual & set(libs))
+            inputs = stage(proofs.ROOT, work, system, set(libs))
+            for source, target in inputs:
+                self.assertEqual(source.read_bytes(), target.read_bytes())
+            package = work / f"manytop_{system}"
+            self.assertNotIn("unproved", (package / "BUILD.bazel").read_text())
+            if system == "linux":
+                source = (proofs.ROOT / "src/main.rt").read_text()
+                self.assertEqual(root.split("fn main()")[1], source.split("fn main()")[1])
+            self.assertEqual((package / "src/lib.rt").read_text(), root)
 
     def test_production_inventory(self):
         _, current = proofs.inventory(proofs.ROOT)

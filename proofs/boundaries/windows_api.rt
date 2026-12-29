@@ -1,0 +1,48 @@
+//! Proof boundary for windows.rt. Only the fields visible to the collector
+//! are modeled. No relationship between calls or returned values is assumed.
+use crate::windows::ProcessReading;
+
+#[derive(Drop)]
+pub struct Cpu {
+    pub idle: i64,
+    pub kernel: i64,
+    pub user: i64,
+}
+
+#[derive(Drop)]
+pub struct Power {
+    pub max_mhz: u32,
+    pub current_mhz: u32,
+}
+
+// Opaque handle identities. The actual buffers and handle lifetimes are
+// private to the Win32 implementation and outside this proof.
+#[derive(Drop)]
+pub struct CpuQuery(usize);
+#[derive(Drop)]
+pub struct Snapshot(usize);
+
+unsafe extern "Rattle" {
+    pub safe fn processor_name() -> String;
+    pub safe fn processor_power() -> Option<Vec<Power>>;
+    pub safe fn performance_percent() -> Option<f64>;
+    pub safe fn memory_bytes() -> Option<(u64, u64)>;
+    pub safe fn group_count() -> u16;
+    pub safe fn uptime_ms() -> u64;
+    pub safe fn read_process(pid: u32) -> Option<ProcessReading>;
+    safe fn new_query(extended: bool) -> Option<CpuQuery>;
+    safe fn read_group(query: &mut CpuQuery, group: u16) -> Option<&[Cpu]>;
+    safe fn open_snapshot() -> Option<Snapshot>;
+    safe fn next_entry(snapshot: &mut Snapshot) -> Result<Option<(u32, u32)>, ()>;
+    safe fn entry_name(snapshot: &Snapshot) -> String;
+}
+
+impl CpuQuery {
+    pub fn new(extended: bool) -> Option<Self> { new_query(extended) }
+    pub fn read(&mut self, group: u16) -> Option<&[Cpu]> { read_group(self, group) }
+}
+impl Snapshot {
+    pub fn open() -> Option<Self> { open_snapshot() }
+    pub fn next(&mut self) -> Result<Option<(u32, u32)>, ()> { next_entry(self) }
+    pub fn name(&self) -> String { entry_name(self) }
+}

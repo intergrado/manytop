@@ -2,7 +2,7 @@
 //! console can compare process samples from any supported machine.
 use std::fmt::Write;
 
-pub use crate::proc_rules::{CORE_LIMIT, ROW_LIMIT};
+pub use crate::proc_rules::ROW_LIMIT;
 const FORMAT_ERROR: &str = "Cannot format sampler record";
 
 pub fn host(

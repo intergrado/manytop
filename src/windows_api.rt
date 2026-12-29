@@ -1,6 +1,7 @@
 //! Direct Win32 collector bindings. The Windows build selects the system
 //! calling convention for both the imports and the optional ntdll function.
-use crate::windows::ProcessReading;
+use crate::platform_rules;
+use crate::windows::{ProcessReading, name_from_buffer, wide};
 use std::cell::Cell;
 use std::ffi::c_void;
 use std::mem::offset_of;
@@ -137,17 +138,6 @@ unsafe extern "C" {
     fn CloseHandle(handle: Handle) -> i32;
 }
 
-fn wide(text: &str) -> Vec<u16> {
-    let mut result: Vec<u16> = text.encode_utf16().collect();
-    result.push(0);
-    result
-}
-
-fn name_from_buffer(name: &[u16]) -> String {
-    let end = name.iter().position(|&c| c == 0).unwrap_or(name.len());
-    String::from_utf16_lossy(&name[..end])
-}
-
 pub fn processor_name() -> String {
     const RRF_RT_REG_SZ: u32 = 2;
     // The predefined HKEY_LOCAL_MACHINE pseudo-handle is sign-extended.
@@ -166,13 +156,12 @@ pub fn processor_name() -> String {
 
 pub fn processor_power() -> Option<Vec<Power>> {
     // SAFETY: the sentinel selects all processor groups.
-    let n = unsafe { GetActiveProcessorCount(ALL_PROCESSOR_GROUPS) } as usize;
-    if !(1..=65_536).contains(&n) { return None; }
+    let count = unsafe { GetActiveProcessorCount(ALL_PROCESSOR_GROUPS) };
+    let (n, bytes) = platform_rules::power_buffer(count, size_of::<Power>())?;
     let mut power = vec![Power::default(); n];
     // SAFETY: no input buffer. One record per logical processor, bounded in bytes.
     let status = unsafe {
-        CallNtPowerInformation(PROCESSOR_INFORMATION, null(), 0, power.as_mut_ptr(),
-            (size_of::<Power>() * n) as u32)
+        CallNtPowerInformation(PROCESSOR_INFORMATION, null(), 0, power.as_mut_ptr(), bytes)
     };
     (status == 0).then_some(power)
 }
@@ -203,18 +192,15 @@ impl Performance {
     }
 
     fn sample(&self) -> Option<f64> {
-        const PDH_FMT_DOUBLE: u32 = 0x0200;
-        const PDH_FMT_NOCAP100: u32 = 0x8000;
         let mut value = CounterValue::default();
         // SAFETY: the open query owns the counter. Only use the selected
         // double value when both the call and its data status are successful.
         unsafe {
-            if PdhCollectQueryData(self.query) != 0 {
-                self.primed.set(false);
-                return None;
-            }
-            if !self.primed.replace(true) { return None; }
-            let flags = PDH_FMT_DOUBLE | PDH_FMT_NOCAP100;
+            let collected = PdhCollectQueryData(self.query);
+            let mut primed = self.primed.get();
+            let flags = platform_rules::performance_flags(&mut primed, collected);
+            self.primed.set(primed);
+            let flags = flags?;
             let status = PdhGetFormattedCounterValue(self.counter, flags, null_mut(), &mut value);
             // PDH_CSTATUS_VALID_DATA (0) or PDH_CSTATUS_NEW_DATA (1).
             if status != 0 || value.status > 1 { return None; }
@@ -284,10 +270,7 @@ impl CpuQuery {
                 NtQuerySystemInformation(class, buffer, capacity, &mut bytes)
             }
         };
-        let count = bytes as usize / size_of::<Cpu>();
-        if status != 0 || bytes > capacity || count * size_of::<Cpu>() != bytes as usize {
-            return None;
-        }
+        let count = platform_rules::cpu_records(status, bytes, capacity, size_of::<Cpu>())?;
         self.records.get(..count)
     }
 }
@@ -295,10 +278,6 @@ impl CpuQuery {
 pub fn uptime_ms() -> u64 {
     // SAFETY: no arguments.
     unsafe { GetTickCount64() }
-}
-
-fn ticks(time: FileTime) -> u64 {
-    (u64::from(time.high) << 32) | u64::from(time.low)
 }
 
 struct OwnedHandle(Handle);
@@ -333,9 +312,9 @@ pub fn read_process(pid: u32) -> Option<ProcessReading> {
         }
     }
     Some(ProcessReading {
-        created: ticks(created),
-        kernel: ticks(kernel),
-        user: ticks(user),
+        created: platform_rules::ticks(created.high, created.low),
+        kernel: platform_rules::ticks(kernel.high, kernel.low),
+        user: platform_rules::ticks(user.high, user.low),
         working_set: counters.working_set as u64,
         active: status == STILL_ACTIVE,
     })

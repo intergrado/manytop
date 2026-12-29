@@ -5,11 +5,19 @@ use crate::display_math::{bar_index, braille_dot, channel, interpolate, lit, mid
 use crate::layout::Rect;
 use crate::metrics::Point;
 
-pub fn load_color(value: u16, normal: u32) -> u32 {
+#[total]
+pub fn load_color(value: u16, normal: u32) -> u32
+    ensures {
+        ((900 ≤ value) × (result ≡ 16746622)) ⊎
+        ((750 ≤ value) × (value < 900) × (result ≡ 16762484)) ⊎
+        ((value < 750) × (result ≡ normal))
+    }
+{
     if value >= 900 { BAD } else if value >= 750 { WARN } else { normal }
 }
 
 pub fn gauge(c: &mut Canvas, x: usize, y: usize, w: usize, value: u16, color: u32) {
+    if !crate::drawing::region(x, y, w, 1) { return; }
     let ticks = scale(value, w * 2);
     for col in 0..w {
         let amount = ticks.saturating_sub(col * 2);
@@ -22,7 +30,15 @@ pub fn gauge(c: &mut Canvas, x: usize, y: usize, w: usize, value: u16, color: u3
     }
 }
 
-pub fn bar(value: u16, ascii: bool) -> char {
+#[total]
+pub fn bar(value: u16, ascii: bool) -> char
+    ensures {
+        elim ascii [
+            true ↦ (32 ≤ result) × (result ≤ 126)
+          | false ↦ ((value ≡ 0) × (result ≡ 183)) ⊎ ((0 < value) × (9601 ≤ result) × (result ≤ 9608))
+        ]
+    }
+{
     if value == 0 { return if ascii { '.' } else { '·' }; }
     let index = bar_index(value);
     if ascii { b".:-=+*#@"[index] as char }
@@ -34,6 +50,7 @@ pub fn bar(value: u16, ascii: bool) -> char {
 fn gradient(cpu: bool, peak: u16, top: usize) -> Vec<u32> {
     let stops = if cpu { [0x19404a, 0x19555e, 0x20747c, 0x299e9e] }
         else { [0x30294b, 0x473b66, 0x624d8c, 0x856aba] };
+    let top = top.min(crate::drawing::HEIGHT * 4);
     let mut colors = Vec::with_capacity(top + 1);
     for row in 0..=top {
         let depth = interpolate(peak, 0, row as u64, top as u64);
@@ -46,18 +63,25 @@ fn gradient(cpu: bool, peak: u16, top: usize) -> Vec<u32> {
     colors
 }
 
-fn value(p: &Point, cpu: bool) -> u16 {
+#[total]
+fn value(p: &Point, cpu: bool) -> u16
+    ensures {
+        elim cpu [ true ↦ result ≡ p.now.cpu | false ↦ result ≡ p.now.mem ]
+    }
+{
     if cpu { p.cpu } else { p.mem }
 }
 
 fn resample(points: &[Point], width: usize, cpu: bool) -> Vec<u16> {
     let mut columns = Vec::with_capacity(width);
+    if points.len() < 2 { return columns; }
     let start = points[0].at;
     let end = points[points.len() - 1].at;
-    let mut next = 1;
+    let mut next = 1usize;
     for x in 0..width {
         let time = sample_at(start, end, x, width);
-        while next + 1 < points.len() && points[next].at <= time { next += 1; }
+        while next < points.len() - 1 && points[next].at <= time { next += 1; }
+        if next == 0 || next >= points.len() { break; }
         let left = points[next - 1];
         let right = points[next];
         let duration = right.at.saturating_sub(left.at);
@@ -68,7 +92,7 @@ fn resample(points: &[Point], width: usize, cpu: bool) -> Vec<u16> {
 }
 
 pub fn chart(c: &mut Canvas, r: Rect, points: &[Point], cpu: bool) {
-    if r.w < 2 || r.h == 0 || points.len() < 2 { return; }
+    if !crate::drawing::region(r.x, r.y, r.w, r.h) || r.w < 2 || r.h == 0 || points.len() < 2 { return; }
     let points = &points[points.len().saturating_sub(r.w)..];
     let columns = resample(points, r.w, cpu);
     let floor = r.y + r.h - 1;
@@ -82,6 +106,7 @@ pub fn chart(c: &mut Canvas, r: Rect, points: &[Point], cpu: bool) {
     let colors = gradient(cpu, peak, highest);
     let mut previous = None;
     for (x, &v) in columns.iter().enumerate() {
+        if x >= r.w { break; }
         let age = r.w - x - 1;
         let col = r.x + x;
         if age % 10 == 0 {
@@ -93,7 +118,7 @@ pub fn chart(c: &mut Canvas, r: Rect, points: &[Point], cpu: bool) {
         }
         let b = scale(v, extent);
         if dots_per_row == 1 {
-            c.put(col, floor - b, bar(v, c.ascii), colors[b]);
+            if let Some(&ink) = colors.get(b) { c.put(col, floor - b, bar(v, c.ascii), ink); }
             continue;
         }
         let old = previous.unwrap_or(b);
@@ -101,6 +126,7 @@ pub fn chart(c: &mut Canvas, r: Rect, points: &[Point], cpu: bool) {
         previous = Some(b);
         let top = a.max(b).max(old);
         for (row, &ink) in colors.iter().take(top / 4 + 1).enumerate() {
+            if row >= r.h { break; }
             let mut mask = 0u32;
             for dy in 0..4 {
                 let h = row * 4 + dy;
@@ -108,7 +134,7 @@ pub fn chart(c: &mut Canvas, r: Rect, points: &[Point], cpu: bool) {
                 if lit(h, a, b, c.color) { mask |= braille_dot(h, true); }
             }
             if mask == 0 { continue; }
-            c.put(col, floor - row, char::from_u32(0x2800 + mask).unwrap_or(' '), ink);
+            c.put(col, floor - row, char::from_u32(0x2800 | mask).unwrap_or(' '), ink);
         }
     }
 }

@@ -1,15 +1,9 @@
 //! Terminal input is a stream. A read may contain half a report or several
 //! complete clicks. Never interpret a mouse coordinate as a keyboard shortcut.
 
-#[derive(Drop, Copy, Clone)]
-pub enum Event {
-    Key(u8),
-    // Button code and zero-based column and row.
-    Mouse(u8, usize, usize),
-}
+use crate::interaction::{State, Step, advance, csi_key, expire, sgr_fields};
 
-#[derive(Drop, Copy, Clone, PartialEq, Eq)]
-enum State { Plain, Escape, Csi, Legacy }
+pub use crate::interaction::Event;
 
 #[derive(Drop)]
 pub struct Decoder {
@@ -19,81 +13,59 @@ pub struct Decoder {
     since: u64,
 }
 
-fn number(bytes: &[u8]) -> Option<u64> {
-    if bytes.len() > 5 { return None; }
-    crate::wire::decimal(bytes)
-}
-
-fn sgr(payload: &[u8]) -> Option<Event> {
-    let mut words = payload.split(|b| *b == b';');
-    let button = number(words.next()?)?;
-    let x = number(words.next()?)?;
-    let y = number(words.next()?)?;
-    if words.next().is_some() { return None; }
-    let (button, x, y) = crate::controls::sgr(button, x, y)?;
-    Some(Event::Mouse(button, x, y))
-}
-
 impl Decoder {
-    pub fn new() -> Self {
+    #[total]
+    pub fn new() -> Self
+        ensures {
+            (result.len ≡ 0) × (result.since ≡ 0) × (length result.bytes ≡ 32)
+        }
+    {
         Self { state: State::Plain, bytes: [0; 32], len: 0, since: 0 }
     }
 
-    pub fn expire(&mut self, now: u64) -> bool {
-        let escape = self.state == State::Escape;
-        if self.state == State::Plain || !crate::controls::expired(now, self.since, escape) { return false; }
-        self.state = State::Plain;
-        escape
+    #[total]
+    pub fn expire(&mut self, now: u64) -> bool
+        ensures {
+            (self.new.len ≡ self.old.len) × (self.new.bytes ≡ self.old.bytes) × (self.new.since ≡ self.old.since)
+        }
+    {
+        let timed_out = crate::controls::expired(now, self.since, matches!(self.state, State::Escape));
+        expire(&mut self.state, timed_out)
     }
 
-    pub fn byte(&mut self, code: u8, now: u64) -> Option<Event> {
+    #[total]
+    pub fn byte(&mut self, code: u8, now: u64) -> Option<Event>
+        ensures {
+            (self.new.since ≡ now) × ((self.old.len ≤ 32) → (self.new.len ≤ 32))
+            × ((code ≡ 27) → (self.new.len ≡ 0))
+        }
+    {
         self.since = now;
-        if code == 27 {
-            self.state = State::Escape;
-            self.len = 0;
-            return None;
-        }
-        if self.state == State::Escape && (code == b'[' || code == b'O') {
-            self.state = State::Csi;
-            return None;
-        }
-        if self.state == State::Legacy {
-            // Old terminals can ignore 1006 and still send CSI M Cb Cx Cy.
-            self.len = crate::controls::push(&mut self.bytes, self.len, code);
-            if self.len < 3 { return None; }
-            self.state = State::Plain;
-            let (button, x, y) = crate::controls::legacy(self.bytes[0], self.bytes[1], self.bytes[2])?;
-            return Some(Event::Mouse(button, x, y));
-        }
-        if self.state != State::Csi || code < 0x20 {
-            self.state = State::Plain;
-            return Some(Event::Key(code));
-        }
-        // Once '<' starts an SGR report, consume the whole report even
-        // when a coordinate is malformed. Its tail may contain hotkeys.
         let mouse = self.len > 0 && self.bytes[0] == b'<';
-        if crate::controls::payload(mouse, code) {
-            // Saturate and keep consuming through the final byte on overflow.
-            self.len = crate::controls::push(&mut self.bytes, self.len, code);
-            return None;
+        let payload = crate::controls::payload(mouse, code);
+        match advance(&mut self.state, code, self.len, mouse, payload) {
+            Step::Reset => {
+                self.len = 0;
+                None
+            }
+            Step::Wait | Step::Ignore => None,
+            Step::Key => Some(Event::Key(code)),
+            Step::Push => {
+                // Saturate and keep consuming through the final byte on overflow.
+                self.len = crate::controls::push(&mut self.bytes, self.len, code);
+                None
+            }
+            Step::Legacy => {
+                // Old terminals can ignore 1006 and still send CSI M Cb Cx Cy.
+                let (button, x, y) = crate::controls::legacy(self.bytes[0], self.bytes[1], code)?;
+                Some(Event::Mouse(button, x, y))
+            }
+            Step::Sgr => {
+                let [button, x, y] = sgr_fields(self.bytes.get(1..self.len)?)?;
+                let (button, x, y) = crate::controls::sgr(button, x, y)?;
+                Some(Event::Mouse(button, x, y))
+            }
+            Step::CsiKey => Some(Event::Key(csi_key(code, self.len, self.bytes[0])?)),
         }
-        self.state = State::Plain;
-        if self.len == self.bytes.len() { return None; }
-        if self.len == 0 && code == b'M' {
-            self.state = State::Legacy;
-            return None;
-        }
-        if mouse {
-            // In SGR mode 'm' is the release. Only act once, on press.
-            return if code == b'M' { sgr(&self.bytes[1..self.len]) } else { None };
-        }
-        let key = match code {
-            b'A' => b'k', b'B' => b'j', b'C' => b'l', b'D' | b'Z' => b'h',
-            b'H' => b'g', b'F' => b'G',
-            b'~' if self.len == 1 && self.bytes[0] == b'5' => b'[',
-            b'~' if self.len == 1 && self.bytes[0] == b'6' => b']',
-            _ => return None,
-        };
-        Some(Event::Key(key))
     }
 }

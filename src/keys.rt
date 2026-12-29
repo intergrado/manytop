@@ -4,51 +4,25 @@ use crate::display_math::{adjacent_page, cycle, move_row, nearby};
 use crate::input::Event;
 use crate::layout::Grid;
 use crate::ui::View;
+pub use crate::interaction::Action;
+use crate::interaction::{Change, Click, Command, Gesture, gesture, shortcut};
 
-#[derive(Drop, Copy, Clone, PartialEq, Eq)]
-pub enum Action {
-    None, Quit, Retry, Redraw, Freeze, Interval(bool),
-}
-
-pub fn act(view: &mut View, key: u8, grid: Grid, count: usize) -> Action {
-    let before = (view.selected, view.zoom);
-    match key {
-        b'q' | b'Q' | 3 | 4 => return Action::Quit,
-        b'?' => view.help = !view.help,
-        12 => return Action::Redraw,
-        _ if view.help => {}
-        b'+' | b'=' => return Action::Interval(true),
-        b'-' | b'_' => return Action::Interval(false),
-        b'[' | b']' if view.zoom => {
-            view.process_page = move_row(view.process_page, crate::records::ROW_LIMIT, 1, key == b']');
+fn act(view: &mut View, key: u8, grid: Grid, count: usize) -> Action {
+    let change = match shortcut(key, view.help, view.zoom, count) {
+        Command::Send(action) => return action,
+        Command::Help => Change::Help,
+        Command::Zoom => Change::Zoom,
+        Command::Select(index) => Change::Select(index),
+        Command::Cycle(forward) => Change::Select(cycle(view.selected, count, forward)),
+        Command::Row(down) => Change::Select(move_row(view.selected, count, grid.cols, down)),
+        Command::Scroll(down) => Change::Scroll(move_row(view.process_page, crate::records::ROW_LIMIT, 1, down)),
+        Command::Page(forward) => {
+            let Some(index) = adjacent_page(grid.first, grid.capacity, count, forward) else { return Action::None; };
+            Change::Select(index)
         }
-        b'\r' | b'\n' | b'z' => view.zoom = !view.zoom,
-        b'\t' | b'l' => view.selected = cycle(view.selected, count, true),
-        b'h' => view.selected = cycle(view.selected, count, false),
-        b'j' => view.selected = move_row(view.selected, count, grid.cols, true),
-        b'k' => view.selected = move_row(view.selected, count, grid.cols, false),
-        b'1'..=b'9' if (key - b'0') as usize <= count => view.selected = (key - b'1') as usize,
-        b'g' => view.selected = 0,
-        b'G' => view.selected = count.saturating_sub(1),
-        b'[' | b']' => {
-            if let Some(index) = adjacent_page(grid.first, grid.capacity, count, key == b']') {
-                view.selected = index;
-            }
-        }
-        b'r' | b'R' => return Action::Retry,
-        b' ' | b'p' => return Action::Freeze,
-        _ => {}
-    }
-    if before != (view.selected, view.zoom) { view.process_page = 0; }
+    };
+    view.apply(change);
     Action::None
-}
-
-#[derive(Drop, Copy, Clone)]
-struct Click {
-    index: usize,
-    x: usize,
-    y: usize,
-    at: u64,
 }
 
 #[derive(Drop)]
@@ -61,34 +35,20 @@ impl Pointer {
 
     pub fn handle(&mut self, event: Event, now: u64, view: &mut View, grid: Grid,
                   count: usize, scene: Option<&Canvas>) -> Action {
-        let (button, x, y) = match event {
-            Event::Key(key) => {
-                if key != 12 { self.last = None; }
-                return act(view, key, grid, count);
-            }
-            Event::Mouse(button, x, y) => (button, x, y),
+        let control = match event {
+            Event::Mouse(0, x, y) => scene.and_then(|frame| frame.key_at(x, y)),
+            _ => None,
         };
-        let previous = self.last.take();
-        if x >= grid.width || y >= grid.height { return Action::None; }
-        if button == 2 {
-            view.back();
-            return Action::None;
+        match gesture(event, &mut self.last, grid.width, grid.height, control, view.help) {
+            Gesture::Ignore => {}
+            Gesture::Back => view.back(),
+            Gesture::Key(key) => return act(view, key, grid, count),
+            Gesture::Pick(x, y, previous) => {
+                let Some(index) = grid.host_at(x, y) else { return Action::None; };
+                let close = previous.is_some_and(|last| nearby(x, y, last.x, last.y, now, last.at));
+                self.last = view.pick(Click { index, x, y, at: now }, previous, close);
+            }
         }
-        if button == 64 || button == 65 {
-            return act(view, if button == 64 { b'[' } else { b']' }, grid, count);
-        }
-        // Only a plain left press activates controls or selects a tile.
-        if button != 0 { return Action::None; }
-        if let Some(key) = scene.and_then(|frame| frame.key_at(x, y)) {
-            return act(view, key, grid, count);
-        }
-        if view.help { return Action::None; }
-        let Some(index) = grid.host_at(x, y) else { return Action::None; };
-        view.selected = index;
-        if previous.is_some_and(|last| last.index == index && nearby(x, y, last.x, last.y, now, last.at)) {
-            return act(view, b'\r', grid, count);
-        }
-        self.last = Some(Click { index, x, y, at: now });
         Action::None
     }
 }

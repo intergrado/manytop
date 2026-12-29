@@ -1,4 +1,5 @@
 //! Read Linux process counters for the local sampler's TP1 protocol.
+use crate::platform_rules;
 use crate::rates::MAX_COUNTER;
 use crate::records::{self, Row, ROW_LIMIT};
 use std::fs::{File, ReadDir, read_dir};
@@ -7,10 +8,6 @@ use std::str::from_utf8;
 
 const PROC: &str = "/proc";
 const STAT_LIMIT: usize = 4096;
-
-fn digits(text: &str) -> bool {
-    !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit())
-}
 
 fn counter(text: &str) -> Option<u64> {
     crate::wire::counter(text.as_bytes())
@@ -27,9 +24,9 @@ fn uptime(line: &[u8]) -> Option<u64> {
 fn row<'a>(line: &'a [u8], pid: &str) -> Option<Row<'a>> {
     let content = line.strip_prefix(pid.as_bytes())?.strip_prefix(b" (")?;
     // The final ')' closes the raw comm. It can contain parens, newlines and non-UTF-8 bytes.
-    let close = content.iter().rposition(|&byte| byte == b')')?;
-    let name = content.get(..close)?;
-    let suffix = content.get(close + 1..)?.strip_prefix(b" ")?.strip_suffix(b"\n")?;
+    let end = platform_rules::comm_end(content)?;
+    let name = content.get(..end - 1)?;
+    let suffix = content.get(end..)?.strip_prefix(b" ")?.strip_suffix(b"\n")?;
     let mut fields = from_utf8(suffix).ok()?.split(' ');
     let state = fields.next()?;
     if state.len() != 1 { return None; }
@@ -37,25 +34,26 @@ fn row<'a>(line: &'a [u8], pid: &str) -> Option<Row<'a>> {
     if !crate::proc_rules::state_ok(state as u32) { return None; }
 
     let (mut user, mut system, mut threads, mut start, mut rss) = (0, 0, 0, 0, 0);
-    let mut count = 0;
-    for (offset, field) in fields.enumerate() {
-        // The numeric suffix starts at field 4 in proc_pid_stat(5).
-        match offset + 4 {
+    // The numeric suffix starts at field 4 in proc_pid_stat(5).
+    let mut number = 4usize;
+    for field in fields {
+        match number {
             14 => user = counter(field)?,
             15 => system = counter(field)?,
             20 => threads = counter(field)?,
             22 => start = counter(field)?,
             24 => rss = counter(field)?,
-            _ if !digits(field.strip_prefix('-').unwrap_or(field)) => return None,
+            _ if !platform_rules::digits(field.strip_prefix('-').unwrap_or(field).as_bytes()) => return None,
             _ => {}
         }
-        count += 1;
+        number = number.checked_add(1)?;
     }
     let ticks = crate::rates::add_ticks(user, system)?;
-    if count < 21 || threads == 0 || threads > 9_999_999 { return None; }
+    if number <= 24 || threads == 0 || threads > 9_999_999 { return None; }
     Some(Row { start, ticks, rss, threads, state: state as char, name })
 }
 
+#[unconfined]
 fn rows(entries: ReadDir, out: &mut String, buffer: &mut [u8]) -> Result<(), &'static str> {
     let mut count = 0;
     let mut path = String::with_capacity(PROC.len() + 13);
@@ -66,7 +64,7 @@ fn rows(entries: ReadDir, out: &mut String, buffer: &mut [u8]) -> Result<(), &'s
         let entry = entry.map_err(|_| "Cannot list Linux processes")?;
         let name = entry.file_name().into_encoded_bytes();
         let Ok(pid) = from_utf8(&name) else { continue; };
-        if pid.len() > 7 || pid.starts_with('0') || !digits(pid) { continue; }
+        let Some(id) = platform_rules::linux_pid(pid.as_bytes()) else { continue; };
 
         path.truncate(prefix);
         path.push_str(pid);
@@ -76,11 +74,11 @@ fn rows(entries: ReadDir, out: &mut String, buffer: &mut [u8]) -> Result<(), &'s
         let Ok(size) = file.read(buffer) else { continue; };
         if size > STAT_LIMIT { continue; }
         let Some(record) = buffer.get(..size).and_then(|line| row(line, pid)) else { continue; };
-        if count == ROW_LIMIT {
+        if count >= ROW_LIMIT {
             out.push_str("TPE truncated\n");
             return Ok(());
         }
-        record.append(out, pid.parse::<u32>().map_err(|_| "Invalid process ID")?)?;
+        record.append(out, id)?;
         count += 1;
     }
     out.push_str("TPE\n");
@@ -88,6 +86,7 @@ fn rows(entries: ReadDir, out: &mut String, buffer: &mut [u8]) -> Result<(), &'s
 }
 
 /// Append one full snapshot. Leave the caller's buffer intact on failure.
+#[unconfined]
 pub fn sample(out: &mut String, hz: u64, page_bytes: u64) -> Result<(), &'static str> {
     if crate::proc_rules::page_kib(hz, page_bytes).is_none() {
         return Err("Invalid Linux process clock frequency or page size");
@@ -98,8 +97,10 @@ pub fn sample(out: &mut String, hz: u64, page_bytes: u64) -> Result<(), &'static
     let elapsed = buffer.get(..size).and_then(|line| uptime(line)).ok_or("Invalid Linux uptime")?;
     let entries = read_dir(PROC).map_err(|_| "Cannot list Linux processes")?;
     let previous = out.len();
-    let result = records::process_header(out, elapsed, hz, page_bytes)
-        .and_then(|()| rows(entries, out, &mut buffer));
+    let result = match records::process_header(out, elapsed, hz, page_bytes) {
+        Ok(()) => rows(entries, out, &mut buffer),
+        Err(error) => Err(error),
+    };
     if result.is_err() { out.truncate(previous); }
     result
 }

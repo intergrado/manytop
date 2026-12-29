@@ -1,0 +1,51 @@
+//! Typed projection of the Linux terminal fields used by the policy.
+//! This is never linked. Native calls use the platform's libc layouts.
+use std::io;
+
+#[derive(Drop, Copy, Clone)]
+pub struct termios {
+    pub c_iflag: u32,
+    pub c_lflag: u32,
+    pub c_cc: [u8; 32],
+}
+#[derive(Drop)]
+pub struct pollfd { pub fd: i32, pub events: i16, pub revents: i16 }
+
+pub const SIGTSTP: i32 = 20;
+pub const SIGWINCH: i32 = 28;
+pub const ECHO: u32 = 8;
+pub const ICANON: u32 = 2;
+pub const IEXTEN: u32 = 32768;
+pub const IXON: u32 = 1024;
+pub const ICRNL: u32 = 256;
+pub const VMIN: usize = 6;
+pub const VTIME: usize = 5;
+pub const POLLIN: i16 = 1;
+pub const POLLERR: i16 = 8;
+pub const POLLHUP: i16 = 16;
+pub const POLLNVAL: i16 = 32;
+
+unsafe extern "Rattle" {
+    #[unconfined]
+    pub safe fn last_error() -> io::Error;
+    #[unconfined]
+    pub safe fn install_signals(signal: extern "C" fn(i32)) -> io::Result<()>;
+    #[unconfined]
+    pub safe fn host_name(name: &mut [u8]) -> i32;
+    #[unconfined]
+    pub safe fn local_time() -> Option<(i32, i32, i32)>;
+    #[unconfined]
+    pub safe fn dimensions() -> Option<(u16, u16)>;
+    #[unconfined]
+    pub safe fn attributes() -> Option<termios>;
+    #[unconfined]
+    pub safe fn apply(settings: &termios) -> i32;
+    #[unconfined]
+    pub safe fn suspend();
+    #[unconfined]
+    pub safe fn wait(fds: &mut [pollfd; 2], timeout: i32) -> i32;
+    #[unconfined]
+    pub safe fn receive(fd: i32, bytes: &mut [u8]) -> isize;
+    #[unconfined]
+    pub safe fn send(fd: i32, bytes: &[u8]) -> isize;
+}

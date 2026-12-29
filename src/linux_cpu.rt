@@ -1,5 +1,5 @@
 //! Linux CPU identity and mean clock across reporting logical CPUs.
-use crate::{sampling, wire};
+use crate::{platform_rules, sampling, wire};
 use std::fs::File;
 use std::io::Read;
 
@@ -7,10 +7,11 @@ const CPUINFO_LIMIT: usize = 16 * 1024 * 1024;
 const SYSFS_CPU_LIMIT: usize = 8192;
 const MAX_KHZ: u64 = 100_000_000;
 
+#[unconfined]
 fn read(path: &str, limit: usize) -> Option<String> {
     let file = File::open(path).ok()?;
     let mut text = String::new();
-    file.take(limit as u64 + 1).read_to_string(&mut text).ok()?;
+    file.take((limit as u64).checked_add(1)?).read_to_string(&mut text).ok()?;
     if text.len() > limit { None } else { Some(text) }
 }
 
@@ -19,7 +20,7 @@ pub fn parse_model(info: &str) -> Option<&str> {
     for line in info.lines() {
         let Some((key, raw)) = line.split_once(':') else { continue; };
         let value = raw.trim();
-        if !value.bytes().any(|b| b.is_ascii_alphabetic()) { continue; }
+        if !platform_rules::has_letter(value.as_bytes()) { continue; }
         // ARM systems may provide only a processor, SoC or board description.
         // Lowercase "processor" and "model" are numeric indices on x86.
         match key.trim() {
@@ -33,6 +34,7 @@ pub fn parse_model(info: &str) -> Option<&str> {
     processor.or(hardware).or(board)
 }
 
+#[unconfined]
 pub fn cpu_model() -> String {
     let info = read("/proc/cpuinfo", CPUINFO_LIMIT).unwrap_or_default();
     if let Some(name) = parse_model(&info) { return name.to_string(); }
@@ -60,32 +62,35 @@ pub fn parse_frequency(info: &str) -> Option<u64> {
     sampling::mean_mhz(sample.0 as u128, sample.1 as u128 * 1000, 100_000)
 }
 
+#[unconfined]
 fn current_khz(cpu: &str) -> Option<u64> {
     // Prefer hardware feedback. Some drivers only expose the current policy
     // frequency, which can reflect the most recently requested clock.
     for field in ["cpuinfo_cur_freq", "cpuinfo_avg_freq", "scaling_cur_freq"] {
         let path = format!("/sys/devices/system/cpu/{cpu}/cpufreq/{field}");
         let Some(text) = read(&path, 32) else { continue; };
-        let Ok(value) = text.trim().parse::<u64>() else { continue; };
-        if (1..=MAX_KHZ).contains(&value) { return Some(value); }
+        let Some(value) = platform_rules::unsigned(text.trim().as_bytes(), MAX_KHZ) else { continue; };
+        if value > 0 { return Some(value); }
     }
     None
 }
 
 // /proc/stat lists online CPUs, including sparse IDs. Count each logical
 // CPU even when several share a single frequency policy.
-pub fn sysfs_mhz(stats: &str, sample: fn(&str) -> Option<u64>) -> Option<u64> {
+#[unconfined]
+pub fn sysfs_mhz<F: Fn(&str) -> Option<u64> + Unconditional + Drop>(stats: &str, sample: F) -> Option<u64> {
     let mut readings = (0, 0);
     for line in stats.lines().take(SYSFS_CPU_LIMIT + 1) {
         let Some(cpu) = line.split_ascii_whitespace().next() else { continue; };
         let Some(id) = cpu.strip_prefix("cpu") else { break; };
-        if id.len() > 7 || wire::decimal(id.as_bytes()).is_none() { continue; }
+        if id.len() > 7 || !platform_rules::digits(id.as_bytes()) { continue; }
         let Some(khz) = sample(cpu) else { continue; };
         readings = sampling::add_frequency(readings, khz, MAX_KHZ);
     }
     sampling::mean_mhz(readings.0 as u128, readings.1 as u128 * 1000, 100_000)
 }
 
+#[unconfined]
 pub fn frequency_mhz() -> Option<u64> {
     let info = read("/proc/cpuinfo", CPUINFO_LIMIT).unwrap_or_default();
     if let Some(mhz) = parse_frequency(&info) { return Some(mhz); }

@@ -1,34 +1,73 @@
 # ManyTop proof coverage
 
-Run `tools/fetch-rattle` once on an x86-64-v3 Linux machine, then run `make proof` from the repository root. The check needs Bash, Python 3, Git, curl, tar and the build tools described in the [build guide](../packaging/README.md). The first run downloads the pinned Bazel and Rattle sources and builds the proof dependencies. Allow several minutes and several GiB of local cache space.
+Rattle checks **385 of 439 named production functions (87.7%)**. There are two different kinds of evidence.
 
-## What is checked
+| Guarantee | Functions | Share |
+| --- | ---: | ---: |
+| Totality and explicit postconditions | 184 | 41.9% |
+| Additional functions checked for safety | 201 | 45.8% |
+| Outside the current proof | 54 | 12.3% |
 
-The compiler checks seven independent libraries. Each uses the production `.rt` file as its entire source. Every function in these libraries has a `#[total]` contract and an explicit `ensures` clause. The checker verifies termination, freedom from panics and the specified result for the modeled inputs. No application-specific axioms or caller preconditions are needed.
+The totality checks show that the modeled computation terminates, cannot panic and meets its written postcondition. Some postconditions specify an exact result, others bound a value or describe a state change. A safety proof checks the language's safety obligations, including ordinary arithmetic, indexing and call preconditions. It can allow a panic, nontermination, I/O or a wrong result. The application proofs assume the declared contracts at the platform boundary.
 
-| Production source | Functions | Examples of guarantees |
+The counts cover function definitions and methods under `src/*.rt` across all supported platforms. A function used on multiple systems counts once. The inventory excludes foreign declarations, generated functions and test modules. The percentage measures functions, not lines, paths or features. The previous release tracked only total contracts, so its comparable figure was 102 of 369.
+
+## Reproduce the checks
+
+On an x86-64-v3 Linux build host with the [build prerequisites](../packaging/README.md), run the following from the repository root.
+
+```sh
+tools/fetch-rattle
+make proof-inventory
+make proof
+```
+
+The inventory checks the manifest only. The proof command builds the theorem and typing artifacts for all targets, including their standard library dependencies. The first run downloads pinned sources and Bazel, and takes substantially longer than a cached run. Reserve at least 16 GiB of RAM and 16 GiB of free disk for the toolchain and cache. Use `PROOF_JOBS=1 make proof` to serialize the heavy build steps on smaller machines.
+
+## What is proved
+
+The standalone libraries contain 166 total functions. The other 18 total functions are checked alongside the surrounding application. Examples include the input decoder, tile geometry, CPU and memory point selection, and polling interval updates.
+
+| Library | Functions | Examples |
 | --- | ---: | --- |
-| [rates](../src/rates.rt) | 4 | Counter sums fit the wire format, percentage rounding is exact, delta copy ranges fit the previous snapshot and remaining capacity. |
-| [wire](../src/wire.rt) | 15 | Decimal interpretation, bounds before narrowing, all six required TT1 header fields, SSH destination syntax, reply classification and exact byte transfers. |
-| [proc_rules](../src/proc_rules.rt) | 19 | A recycled PID cannot inherit CPU usage. Copy decisions require identical row text. Invalid batches cannot produce a commit decision. |
-| [sampling](../src/sampling.rt) | 16 | Integer frequency, time and memory conversions, valid core layouts and counter ranges for Linux, macOS and Windows. |
-| [schedule](../src/schedule.rt) | 9 | Deadline saturation, refresh bounds, exponential retry limits, initial process sampling and timeout choices. |
-| [controls](../src/controls.rt) | 6 | Single-command framing, coordinate conversion, bounded writes into the input buffer and escape timeout decisions. |
-| [display_math](../src/display_math.rt) | 33 | Grid placement, clipping, navigation, chart interpolation, Braille dots, colors and utilization meters. |
+| [controls](../src/controls.rt) | 6 | Request framing, coordinates and bounded input writes |
+| [display_math](../src/display_math.rt) | 33 | Clipping, navigation, grid placement, time interpolation, Braille dots and scaling |
+| [drawing](../src/drawing.rt) | 5 | Viewport bounds, process pagination, demo wave and CPU share calculations |
+| [interaction](../src/interaction.rt) | 14 | Mouse reports, escape sequences, click selection, keyboard actions and back navigation |
+| [options](../src/options.rt) | 7 | Local host recognition, DNS root dots, output and collector choices |
+| [platform_rules](../src/platform_rules.rt) | 20 | Native record parsing, counter conversion, frequency validation, model cleanup and memory rounding |
+| [proc_rules](../src/proc_rules.rt) | 19 | PID reuse, process usage, exact row identity and delta bounds |
+| [rates](../src/rates.rt) | 4 | Counter sums, rounded utilization and process copy ranges |
+| [sampling](../src/sampling.rt) | 16 | Integer conversions of platform time, CPU, memory and frequency counters |
+| [schedule](../src/schedule.rt) | 9 | Deadlines, backoff, timeout and refresh bounds |
+| [stream](../src/stream.rt) | 18 | Collector mode, host records, process snapshots and feed transitions using other proved libraries |
+| [wire](../src/wire.rt) | 15 | Decimal interpretation, SSH syntax, ASCII policy, reply classification and exact buffer transfers |
 
-The decimal, printable-text and destination loops have [mathematical definitions](wire/specs/Lib.antt) and [loop invariants](wire/proofs/Invariants.antt). The [process proof](proc_rules/proofs/Lib.antt) connects the text comparison to byte equality. The other obligations use Rattle's checked default tactic.
+Four additional library checks cover how these functions are used.
 
-## Scope and limits
+- **Linux** checks the Rattle entry point, dashboard, SSH and sampling code together with the actual POSIX import declarations.
+- **Windows** checks the shared application, portable runtime, Win32 counter consumers and console logic. The console proof checks buffer lengths, flags and handle guards at nine Kernel32 calls.
+- **macOS** checks the shared application, portable runtime, counter consumers, process records and frequency calculations with typed Darwin imports.
+- **Unix terminal** checks the portable terminal policy, notifications, suspend and restore logic using a Linux model of terminal fields and constants.
 
-The inventory counts named function definitions under `src/*.rt` across all supported platforms, including methods and private helpers. It excludes foreign declarations and test modules. This is a source count. It gives the same weight to a small conversion and a large event loop.
+The [build plan](../tools/proof_plan.py) stages production modules directly, replaces inline module declarations with references to the corresponding proved libraries, and selects the target adapters. The portable builds have Rust entry points. The checks use [typed interfaces](boundaries/) in place of unavailable platform operations. Their results are unconstrained apart from the declared types and contracts. These interfaces are outside the coverage count. The Linux proof includes its entry-point body. No application module is listed as unproved in a proof target.
 
-The theorem applies to each library in isolation. For example, the header proof starts with six byte slices. It does not prove that the caller split a complete SSH stream correctly. Likewise, a proven sort key does not verify the sorting implementation or the table refresh logic. Memory allocation, OS and SSH behavior, FFI, thread interleavings, parts of floating-point sampling and the full renderer remain outside this check. The executable links with `--unproved`. Neither the linked application nor the Rust-compiled portable targets have an end-to-end theorem. Keep running the [integration tests](../packaging/README.md).
+## What remains outside
+
+| Source | Functions | Boundary |
+| --- | ---: | --- |
+| [windows_api.rt](../src/windows_api.rt) | 17 | Registry, processor groups, performance queries and process handles |
+| [macos_api.rt](../src/macos_api.rt) and [macos_frequency.rt](../src/macos_frequency.rt) | 18 | Mach allocations, libproc, CoreFoundation ownership and dynamic IOReport calls |
+| [unix_calls.rt](../src/unix_calls.rt) | 9 | Raw descriptors, terminal structures, clocks and signals |
+| [portable_buffers.rt](../src/portable_buffers.rt) | 4 | Baseline compiler's pointer and length adapters |
+| [win_event_api.rt](../src/win_event_api.rt) | 4 | Creating, borrowing, signaling and closing the Windows event |
+| [tls.rt](../src/tls.rt) | 2 | Thread-local session storage and timer |
+
+These are library-level proofs under Rattle's model. They do not prove OS behavior, SSH transport, resource availability, thread scheduling, raw ABI layouts, or the native Rust and C portions. They do not establish that the portable compiler translation preserves every property. The shipped executable still links with `--unproved` and has no end-to-end verdict. See the [upstream threat model](https://github.com/anthropics/rattle/blob/main/rattle/docs/THREAT_MODEL_DETAILS.md).
 
 ## Changing a proof
 
-1. Keep a pure production module independent of platform and I/O dependencies. Write a totality annotation and a substantive postcondition on each function. Use the same multi-line contract format as [rates.rt](../src/rates.rt). Make sure the application and its tests use that source.
-2. Add any custom AnTT specifications and proofs under `proofs/<module>/specs/` and `proofs/<module>/proofs/`. The generated crate name is `manytop_<module>`. The default [Lib.antt](Lib.antt) is used unless the module supplies its own.
-3. Run `make proof-inventory`. Review changes to the contracts, mathematical definitions and function count. To record intentional changes, run `python3 -B tools/proofs.py --record` and inspect the [manifest](coverage.txt) diff. This command records signatures only.
-4. Run `make proof` and `make test`. The proof job checks that Rattle produced nonempty theorem and typing artifacts for each byte-identical production file. A changed implementation must still satisfy its contract even if the manifest did not change.
-
-[CI](../.github/workflows/proofs.yml) checks the manifest, compares proved function names with the base commit and runs the prover. Removing a protected name fails even after regenerating the manifest. A deliberate rename needs an explicit migration of the comparison. Contract digests make specification changes visible in review. Reviewers must still assess whether a changed specification is strong enough.
+1. Keep total contracts in a pure module where practical. Add a `#[total]` annotation and a substantive multiline `ensures` block per function. For a module with both kinds of contract, register it in `MIXED` in [the checker](../tools/proofs.py). Never assume a property of a platform return value just to close a proof.
+2. Place specifications and invariants under `proofs/<module>/specs/` and `proofs/<module>/proofs/`. See the [decimal parser](wire/specs/Lib.antt) and its [loop invariants](wire/proofs/Invariants.antt). The default proof tactic is in [Lib.antt](Lib.antt). Declare dependencies in the build plan.
+3. Review `make proof-inventory`. For intentional changes run `python3 -B tools/proofs.py --record` and inspect the [manifest diff](coverage.txt). This records contract digests, imported interfaces and source counts. It does not prove any code.
+4. Run `make proof` and `make test`. [CI](../.github/workflows/proofs.yml) checks against the base commit and rejects lost functions or a downgrade from totality to safety. A deliberate rename needs an explicit migration. Contract digests make specification changes visible in review. Reviewers must still assess their strength.

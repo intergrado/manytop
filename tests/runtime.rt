@@ -1,6 +1,7 @@
 //! Exercise the portable thread/channel code with the actual Rattle compiler.
 //! Only the process launcher, clock settings and terminal are stand-ins.
 mod runtime;
+mod tls;
 use crate::runtime as os;
 mod collector;
 mod cpu;
@@ -10,6 +11,9 @@ mod process_stats;
 mod linux_cpu;
 use crate::linux_cpu as platform;
 mod rates;
+mod platform_rules;
+mod stream;
+mod schedule;
 mod controls;
 mod proc_rules;
 mod sampling;
@@ -57,6 +61,8 @@ fn main() -> u8 {
     assert_eq!(os::rf_request(0, b'g'), 0);
     let mut record = Vec::new();
     let mut block = [0u8; 11];
+    assert_eq!(os::rf_read(0, -1, &mut block), -1);
+    assert_eq!(os::rf_read(0, 2, &mut block), -1);
     let deadline = os::rf_now() + 5000;
     while !record.ends_with(b"\n") && os::rf_now() < deadline {
         let n = os::rf_read(0, 0, &mut block);

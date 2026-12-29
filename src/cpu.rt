@@ -9,17 +9,9 @@ pub const MODEL_LIMIT: usize = 96;
 
 // Keep a single printable line on the wire even for firmware-supplied names.
 pub fn clean(raw: &str) -> String {
-    let mut name = String::new();
-    for byte in raw.bytes() {
-        if name.len() == MODEL_LIMIT { break; }
-        if crate::proc_rules::name_byte(byte) {
-            name.push(byte as char);
-        } else if !name.is_empty() && !name.ends_with(' ') {
-            name.push(' ');
-        }
-    }
-    if name.ends_with(' ') { name.pop(); }
-    name
+    let mut bytes = [0u8; MODEL_LIMIT];
+    let len = crate::platform_rules::clean_model(raw.as_bytes(), &mut bytes);
+    String::from_utf8_lossy(&bytes[..len]).into_owned()
 }
 
 impl Hardware {

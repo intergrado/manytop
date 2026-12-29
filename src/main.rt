@@ -1,6 +1,7 @@
 //! ManyTop. The collector, SSH sessions and the TUI share no files.
 const PROBE: &str = env!("PROBE");
 mod app;
+mod buffers;
 mod canvas;
 mod cli;
 mod cpu;
@@ -30,8 +31,13 @@ mod plot;
 mod process;
 mod process_stats;
 mod rates;
+mod interaction;
+mod platform_rules;
+mod stream;
 mod controls;
 mod display_math;
+mod drawing;
+mod options;
 mod proc_rules;
 mod sampling;
 mod schedule;

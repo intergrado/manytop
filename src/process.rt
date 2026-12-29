@@ -1,7 +1,7 @@
 //! Only the zoomed host returns process snapshots. Match PID and start tick
 //! across reads so a recycled PID cannot inherit another task's CPU time.
-use crate::metrics::counter;
-use crate::proc_rules::{self, Batch, Count, Data, Record};
+use crate::stream::{self, Message, Snapshot};
+use crate::proc_rules::{self, Count, Data, Record};
 
 #[derive(Drop, Clone)]
 pub struct Row {
@@ -45,7 +45,14 @@ pub struct Reader {
 }
 
 impl Reader {
-    pub fn new(native: bool) -> Self {
+    #[total]
+    pub fn new(native: bool) -> Self
+        ensures {
+            (result.native ≡ native) × (result.hz ≡ 0) × (result.previous_hz ≡ 0)
+            × (result.bad ≡ false) × (result.next_copy ≡ 0)
+            × (length result.rows ≡ 0) × (length result.baseline ≡ 0) × (length result.counts ≡ 0)
+        }
+    {
         Self {
             previous: Vec::new(), counts: Vec::new(), rows: Vec::new(),
             previous_time: 0, previous_hz: 0, time: 0, hz: 0, page_kib: 0, bad: false,
@@ -53,7 +60,12 @@ impl Reader {
         }
     }
 
-    pub fn needs_baseline(&self) -> bool {
+    #[total]
+    pub fn needs_baseline(&self) -> bool
+        ensures {
+            result ≡ true ↔ self.now.previous_hz ≡ 0
+        }
+    {
         self.previous_hz == 0
     }
 
@@ -67,32 +79,25 @@ impl Reader {
         let mut f = std::str::from_utf8(line).ok()?.split_ascii_whitespace();
         match proc_rules::record(f.next()?.as_bytes(), self.hz, self.rows.len())? {
             Record::Header => {
-                let time = counter(f.next()?)?;
-                let hz = counter(f.next()?)?;
-                let page = counter(f.next()?)?;
-                self.page_kib = proc_rules::page_kib(hz, page)?;
-                self.time = time;
-                self.hz = hz;
+                let clock = stream::clock(f.next()?, f.next()?, f.next()?, f.next().is_some())?;
+                self.page_kib = clock.page_kib;
+                self.time = clock.uptime;
+                self.hz = clock.hz;
             }
             Record::Row => {
-                let pid = counter(f.next()?)?;
-                let start = counter(f.next()?)?;
-                let ticks = counter(f.next()?)?;
-                let rss_kib = proc_rules::rss_kib(counter(f.next()?)?, self.page_kib)?;
-                let threads = counter(f.next()?)?;
+                let fields = (f.next()?, f.next()?, f.next()?, f.next()?, f.next()?);
                 let state = f.next()?;
                 let name = f.next()?;
-                if !proc_rules::row_fields(pid, threads, state.as_bytes(), name.len())
-                    || !crate::wire::printable(name.as_bytes()) {
-                    return None;
-                }
-                let count = Count { pid, start, ticks };
-                let cpu = self.usage(count);
-                self.counts.push(count);
-                self.rows.push(Row { pid, name: name.to_string(), state: state.to_string(), threads, rss_kib, cpu });
+                let row = stream::row(fields, state, name, self.page_kib, f.next().is_some())?;
+                let cpu = self.usage(row.count);
+                self.counts.push(row.count);
+                self.rows.push(Row {
+                    pid: row.count.pid, name: name.to_string(), state: state.to_string(),
+                    threads: row.threads, rss_kib: row.rss_kib, cpu,
+                });
             }
         }
-        if f.next().is_some() { None } else { Some(()) }
+        Some(())
     }
 
     fn accept(&mut self, line: &[u8]) -> Option<()> {
@@ -108,12 +113,10 @@ impl Reader {
         }
         let mut words = std::str::from_utf8(line).ok()?.split_ascii_whitespace();
         words.next()?;
-        // Check before narrowing, including in the 32-bit x86 and ARM builds.
-        let from = counter(words.next()?)?;
-        let count = counter(words.next()?)?;
-        if words.next().is_some() { return None; }
-        let (from, count, remaining) = proc_rules::copy_request(from, count, self.rows.len())?;
-        let end = crate::rates::copy_end(from, count, self.next_copy, self.baseline.len(), remaining)?;
+        let (from, end) = stream::copy(
+            words.next()?, words.next()?, words.next().is_some(),
+            self.rows.len(), self.next_copy, self.baseline.len(),
+        )?;
         for i in from..end {
             let row = std::mem::take(self.baseline.get_mut(i)?);
             self.record(&row)?;
@@ -126,29 +129,33 @@ impl Reader {
     // Only completed batches replace the table. Reject an invalid batch
     // independently of the host-wide CPU and memory stream.
     pub fn ingest(&mut self, line: &[u8], list: &mut List, now: u64) -> bool {
-        let batch = proc_rules::batch(line, self.bad, self.hz);
-        if matches!(batch, Batch::Reading) {
-            if !self.bad && self.accept(line).is_none() { self.bad = true; }
-            return false;
-        }
-        if matches!(batch, Batch::Invalid) {
-            *self = Self::new(self.native);
-            *list = List::new();
-            list.message = "Process counters unavailable".to_string();
-        } else {
-            self.counts.sort_unstable_by_key(|r| r.pid);
-            self.rows.sort_unstable_by_key(|r| proc_rules::sort_key(r.cpu, r.pid));
-            list.rows = std::mem::take(&mut self.rows);
-            list.message = if list.rows.is_empty() { "No readable processes".to_string() }
-                else if matches!(batch, Batch::Truncated) { "partial".to_string() }
-                else if self.previous_hz == 0 { "sampling".to_string() }
-                else { String::new() };
-            self.previous = std::mem::take(&mut self.counts);
-            self.baseline = std::mem::take(&mut self.incoming);
-            self.next_copy = 0;
-            self.previous_time = self.time;
-            self.previous_hz = self.hz;
-            self.hz = 0;
+        match stream::snapshot(line, self.bad, self.hz, self.previous_hz, self.rows.len()) {
+            Snapshot::Reading(accept) => {
+                if accept && self.accept(line).is_none() { self.bad = true; }
+                return false;
+            }
+            Snapshot::Reset => {
+                *self = Self::new(self.native);
+                *list = List::new();
+                list.message = "Process counters unavailable".to_string();
+            }
+            Snapshot::Commit(message) => {
+                self.counts.sort_unstable_by_key(|r| r.pid);
+                self.rows.sort_unstable_by_key(|r| proc_rules::sort_key(r.cpu, r.pid));
+                list.rows = std::mem::take(&mut self.rows);
+                list.message = match message {
+                    Message::Empty => "No readable processes".to_string(),
+                    Message::Partial => "partial".to_string(),
+                    Message::Sampling => "sampling".to_string(),
+                    Message::Ready => String::new(),
+                };
+                self.previous = std::mem::take(&mut self.counts);
+                self.baseline = std::mem::take(&mut self.incoming);
+                self.next_copy = 0;
+                self.previous_time = self.time;
+                self.previous_hz = self.hz;
+                self.hz = 0;
+            }
         }
         list.updated = now;
         true

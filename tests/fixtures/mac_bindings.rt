@@ -4,6 +4,8 @@ mod sampler;
 use macos as platform;
 mod records;
 mod rates;
+mod platform_rules;
+mod stream;
 mod proc_rules;
 mod sampling;
 mod schedule;
@@ -16,6 +18,7 @@ mod macos_api;
 mod macos_frequency;
 mod macos_native;
 mod stdio;
+mod unix_calls;
 mod unix_terminal;
 mod unix_api;
 

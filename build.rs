@@ -14,7 +14,12 @@ const MODULES: &[&str] = &[
     "completion",
     "cpu",
     "controls",
+    "interaction",
+    "platform_rules",
+    "stream",
     "display_math",
+    "drawing",
+    "options",
     "proc_rules",
     "sampling",
     "schedule",
@@ -37,15 +42,20 @@ const MODULES: &[&str] = &[
 
 fn portable(input: &str) -> io::Result<String> {
     let mut result = String::new();
-    let mut in_proof = false;
+    let mut contract_indent = None;
     for line in input.lines() {
-        if in_proof {
-            if line == "    }" {
-                in_proof = false;
+        let body = line.trim_start();
+        let indent = line.len() - body.len();
+        if let Some(depth) = contract_indent {
+            if indent == depth && body == "}" {
+                contract_indent = None;
             }
-        } else if line == "    ensures {" {
-            in_proof = true;
-        } else if !matches!(line, "#[unconfined]" | "#[total]" | "#[derive(Drop)]") {
+        } else if body.starts_with("requires {") && body.ends_with("};") {
+            // A foreign declaration remains unsafe on the portable path.
+            result.push_str(";\n");
+        } else if body == "ensures {" {
+            contract_indent = Some(indent);
+        } else if !matches!(body, "#[unconfined]" | "#[total]" | "#[derive(Drop)]") {
             if let Some(traits) = line.strip_prefix("#[derive(Drop, ") {
                 result.push_str("#[derive(");
                 result.push_str(traits);
@@ -61,7 +71,7 @@ fn portable(input: &str) -> io::Result<String> {
             result.push('\n');
         }
     }
-    if in_proof {
+    if contract_indent.is_some() {
         return Err(io::Error::other("unterminated Rattle ensures block"));
     }
     Ok(result)
@@ -98,18 +108,21 @@ fn main() -> io::Result<()> {
             "windows_api",
             "win_input",
             "win_console_api",
+            "win_kernel_api",
+            "win_event_api",
         ]);
         for lib in ["ntdll", "powrprof", "advapi32", "pdh", "kernel32"] {
             println!("cargo:rustc-link-lib={lib}");
         }
     }
     if standalone.is_none() {
-        names.extend(["counters", "runtime"]);
+        names.extend(["counters", "runtime", "tls"]);
         if system != "windows" {
-            names.push("unix_terminal");
+            names.extend(["unix_terminal", "unix_calls"]);
         }
     } else {
-        names.push("os");
+        names.extend(["os", "portable_buffers"]);
+        modules.push_str("use portable_buffers as buffers;\n");
         modules.push_str("use linux_cpu as platform;\n");
     }
     for name in names {
@@ -121,12 +134,29 @@ fn main() -> io::Result<()> {
         let mut source = portable(&fs::read_to_string(path)?)?;
         // Rattle has only the C ABI. Win32 uses stdcall on 32-bit x86,
         // including callbacks and function pointers resolved at run time.
-        if matches!(name, "windows_api" | "win_console_api") {
+        if matches!(name, "windows_api" | "win_kernel_api") {
             source = source.replace(r#"extern "C""#, r#"extern "system""#);
+        }
+        if matches!(name, "linux_cpu" | "macos" | "tls") {
+            source = source.replace(" + Unconditional + Drop", "");
+        }
+        // Rattle distinguishes NaN-permitting IEEE arithmetic. In Rust
+        // f64 already includes NaN and "as" provides the saturating cast.
+        if name == "windows" {
+            source = source
+                .replace("use core::num::{MaybeNan, casts::FloatCast};", "")
+                .replace("MaybeNan<f64>", "f64")
+                .replace("MaybeNan::new", "")
+                .replace("nominal.0.cast()", "nominal.0 as f64")
+                .replace("(mhz + 0.5).cast()", "(mhz + 0.5) as u64");
         }
         if name == "runtime" {
             source = source
                 .replace("std::lang::rust::sync::mpsc", "std::sync::mpsc")
+                .replace(
+                    " + Unconditional + Send + Drop + 'static",
+                    " + Send + 'static",
+                )
                 .replace(" + Send + Drop + 'static", " + Send + 'static");
         }
         fs::write(&target, source)?;
@@ -135,7 +165,16 @@ fn main() -> io::Result<()> {
         }
         // Platform conversions are proved together, but a given build
         // only calls the functions that apply to its target.
-        let visibility = if matches!(name, "sampling" | "proc_rules" | "wire" | "rates") {
+        let visibility = if matches!(
+            name,
+            "sampling"
+                | "proc_rules"
+                | "wire"
+                | "rates"
+                | "interaction"
+                | "platform_rules"
+                | "stream"
+        ) {
             "pub "
         } else {
             ""

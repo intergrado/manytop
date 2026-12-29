@@ -3,7 +3,7 @@
 use crate::stdio as io;
 use crate::{cpu, delta, host_stats, os, platform, process_stats};
 
-pub const VERSION: &str = "manytop 0.12.0";
+pub const VERSION: &str = "manytop 0.13.0";
 // Keep the existing wire identifier so pre-rename consoles can find this collector.
 pub const PROTOCOL: &str = "rackfinch/1";
 pub const USAGE: &str = "Usage: manytop --collector [--once | --hardware | --protocol | --help]";
@@ -32,19 +32,8 @@ Examples:
 Use manytop --once for a human-readable report with percentages.
 Exits with 0 on success, 1 on request or I/O errors, 2 on invalid options.";
 
-#[derive(Drop)]
-pub enum Mode { Stream, Hardware, Sample, Protocol, Help }
-
-pub fn mode(arg: Option<&str>) -> Option<Mode> {
-    match arg {
-        None => Some(Mode::Stream),
-        Some("--hardware") => Some(Mode::Hardware),
-        Some("--once") => Some(Mode::Sample),
-        Some("--protocol") => Some(Mode::Protocol),
-        Some("-h" | "--help") => Some(Mode::Help),
-        _ => None,
-    }
-}
+pub use crate::stream::{Mode, mode};
+use crate::stream::{Request, request};
 
 #[derive(Drop)]
 pub struct Collector {
@@ -57,6 +46,7 @@ pub struct Collector {
 }
 
 impl Collector {
+    #[unconfined]
     pub fn new(hardware: bool) -> Self {
         Self {
             model: if hardware { Some(cpu::clean(&platform::cpu_model())) } else { None },
@@ -68,10 +58,13 @@ impl Collector {
 
     // Both the stdin server and the in-process worker on portable targets
     // use the same request state, wire encoder and process baseline.
+    #[unconfined]
     pub fn response(&mut self, command: u8) -> Result<&[u8], &'static str> {
         self.buffer.clear();
-        let reply = match command {
-            b'g' => {
+        let request = request(command, !self.previous.is_empty())
+            .ok_or("unknown request (use g, p, d, x or q)")?;
+        let reply = match request {
+            Request::Host => {
                 host_stats::sample(&mut self.buffer)?;
                 if let Some(model) = &self.model {
                     let mhz = platform::frequency_mhz().unwrap_or(0);
@@ -80,13 +73,13 @@ impl Collector {
                 }
                 self.buffer.as_bytes()
             }
-            b'p' | b'd' => {
+            Request::Full | Request::Delta => {
                 if process_stats::sample(&mut self.buffer, self.ticks, self.page).is_err() {
                     self.previous.clear();
                     self.buffer.push_str("TPE error\n");
                     self.buffer.as_bytes()
                 } else {
-                    let delta = command == b'd' && !self.previous.is_empty();
+                    let delta = matches!(request, Request::Delta);
                     if delta {
                         delta::pack(&self.previous, &self.buffer, &mut self.packed)?;
                     }
@@ -94,23 +87,24 @@ impl Collector {
                     if delta { self.packed.as_bytes() } else { self.previous.as_bytes() }
                 }
             }
-            b'x' => {
+            Request::Forget => {
                 self.buffer = String::new();
                 self.previous = String::new();
                 self.packed = String::new();
                 return Ok(&[]);
             }
-            _ => return Err("unknown request (use g, p, d, x or q)"),
         };
         Ok(reply)
     }
 
+    #[unconfined]
     fn answer(&mut self, command: u8) -> Result<(), &'static str> {
         let reply = self.response(command)?;
         io::write_all(1, reply).map_err(|_| "cannot write to stdout")
     }
 }
 
+#[unconfined]
 fn serve(once: bool, hardware: bool) -> Result<(), &'static str> {
     let mut collector = Collector::new(hardware);
     if once { return collector.answer(b'g'); }
@@ -150,6 +144,7 @@ fn serve(once: bool, hardware: bool) -> Result<(), &'static str> {
     }
 }
 
+#[unconfined]
 pub fn run(mode: Mode) -> u8 {
     let (once, hardware) = match mode {
         Mode::Stream => (false, false),

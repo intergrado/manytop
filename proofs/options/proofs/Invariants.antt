@@ -1,0 +1,14 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.manytop_options.crate.given use position-given
+from Rattle.manytop_options.specs use position as locate
+from Prim.Native.Nat use ◌+◌
+from native.List use length
+from std.Path use ◌≡◌
+
+abbrev pub position {𝓁} : position-given {𝓁, _}
+position = record {
+  loop-b = λ now. (now.index + length now.b-iterator ≡ length now.bytes.now) ×
+    (locate now.b-iterator now.marker now.index ≡ locate now.bytes.now now.marker 0);
+}

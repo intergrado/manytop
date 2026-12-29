@@ -1,0 +1,113 @@
+//! Exercise the proved transitions separately and through the wire readers.
+use crate::stream::{self, Action, Delivery, Frame, Mode, Request, Zoom};
+use crate::process::{List, Reader};
+
+fn collector() {
+    assert!(matches!(stream::mode(None), Some(Mode::Stream)));
+    assert!(matches!(stream::mode(Some("--hardware")), Some(Mode::Hardware)));
+    assert!(matches!(stream::mode(Some("--protocol")), Some(Mode::Protocol)));
+    assert!(matches!(stream::mode(Some("--once")), Some(Mode::Sample)));
+    assert!(matches!(stream::mode(Some("-h")), Some(Mode::Help)));
+    assert!(matches!(stream::mode(Some("--help")), Some(Mode::Help)));
+    assert!(stream::mode(Some("--help ")).is_none());
+    assert!(matches!(stream::request(b'g', false), Some(Request::Host)));
+    assert!(matches!(stream::request(b'd', false), Some(Request::Full)));
+    assert!(matches!(stream::request(b'p', true), Some(Request::Full)));
+    assert!(matches!(stream::request(b'd', true), Some(Request::Delta)));
+    assert!(matches!(stream::request(b'x', true), Some(Request::Forget)));
+    assert!(stream::request(b'?', true).is_none());
+    assert_eq!(stream::pid("TPR 007 tail"), Some(7));
+    assert_eq!(stream::pid("TPR 7"), None);
+    assert_eq!(stream::pid("TPR 7\tword rest"), None);
+    assert_eq!(stream::pid("TPR  7 tail"), None);
+    assert_eq!(stream::pid("TPK 7 9"), None);
+}
+
+fn samples() {
+    let host = stream::host("TT1", "99", "90", "16", "7", "129").unwrap();
+    assert_eq!((host.cpus, host.pairs, host.used_kib, host.mem), (129, 128, 9, 563));
+    assert!(stream::host("TT1", "99", "90", "16", "17", "1").is_none());
+    assert!(stream::ticks("9", "10").is_none());
+    assert_eq!(stream::frequency("CPU", "100000"), Some(100_000));
+    assert_eq!(stream::frequency("CPU", "100001"), None);
+    assert_eq!(stream::separator(0, "abcd", 4), Some(false));
+    assert_eq!(stream::separator(2, "c", 4), Some(true));
+    assert_eq!(stream::separator(3, "c", 4), None);
+    assert_eq!(stream::separator(0, "c\x1b", 4), None);
+    let sample = crate::metrics::decode(b"TT1 999 33 16 7 1 4 3 CPU 4000 Test CPU").unwrap();
+    let stats = sample.measure(None);
+    assert_eq!((stats.used_kib, stats.mem), (9, 563));
+    assert!(crate::metrics::decode(b"TT1 999 33 16 7 1 3 4 CPU 1 Test").is_none());
+}
+
+fn snapshots() {
+    let mut list = List::new();
+    let mut reader = Reader::new(true);
+    for line in ["TP1 5 10 1024", "TPR 1 2 3 4 5 R name", "TPE truncated"] {
+        reader.ingest(line.as_bytes(), &mut list, 5);
+    }
+    assert_eq!(list.message.as_str(), "partial");
+    assert_eq!(list.rows[0].rss_kib, 4);
+    // Copied records must be decoded with the current page size.
+    for line in ["TP1 6 10 4096", "TPK 0 1", "TPE"] {
+        reader.ingest(line.as_bytes(), &mut list, 6);
+    }
+    assert_eq!(list.rows[0].rss_kib, 16);
+    assert_eq!(list.rows[0].cpu, Some(0));
+    // Trailing fields poison the batch. Until TPE, the old list is intact.
+    for bad in ["TP1 7 10 1024 extra", "TPR 2 2 3 4 5 S name extra", "TPK 0 1 extra"] {
+        if !bad.starts_with("TP1") { reader.ingest(b"TP1 7 10 1024", &mut list, 7); }
+        assert!(!reader.ingest(bad.as_bytes(), &mut list, 7));
+        assert_eq!(list.rows.len(), 1);
+        assert!(reader.ingest(b"TPE", &mut list, 7));
+        assert!(list.rows.is_empty() && reader.needs_baseline());
+        for line in ["TP1 8 10 1024", "TPR 1 2 3 4 5 R name", "TPE"] {
+            reader.ingest(line.as_bytes(), &mut list, 8);
+        }
+        assert_eq!(list.message.as_str(), "sampling");
+    }
+    reader.ingest(b"TP1 9 10 1024", &mut list, 9);
+    reader.ingest(b"TPE truncated", &mut list, 9);
+    assert_eq!(list.message.as_str(), "No readable processes");
+    assert_eq!(stream::copy("7", "2", false, 16_382, 7, 9), Some((7, 9)));
+    assert_eq!(stream::copy("7", "2", false, 16_383, 7, 9), None);
+    assert_eq!(stream::copy("7", "2", false, 0, 8, 9), None);
+    assert_eq!(stream::copy("7", "2", false, 0, 7, 8), None);
+    assert_eq!(stream::copy("4294967296", "1", false, 0, 0, usize::MAX), None);
+}
+
+fn feed() {
+    let full = [b'x'; stream::LINE_LIMIT];
+    assert!(matches!(stream::frame(&full, b'a'), Frame::Overflow));
+    assert!(matches!(stream::frame(&full, b'\n'), Frame::Complete(8192)));
+    assert!(matches!(stream::frame(b"\r\r", b'\n'), Frame::Complete(1)));
+    assert!(matches!(stream::frame(b"", b'\n'), Frame::Complete(0)));
+    assert!(matches!(stream::frame(b"", b'\r'), Frame::More));
+    assert!(matches!(stream::zoom(false, true, true, true, 9, true), Zoom::Close(true, true)));
+    assert!(matches!(stream::zoom(true, false, true, true, 9, true), Zoom::Start(9)));
+    assert!(matches!(stream::delivery(b"TPR 1", true, true, 9), Delivery::Ignore));
+    assert!(matches!(stream::delivery(b"TPE error", true, true, 9), Delivery::Drained(0)));
+    assert!(matches!(stream::delivery(b"TPE", true, false, 9), Delivery::Drained(9)));
+    assert!(matches!(stream::delivery(b"TP1", false, true, 9), Delivery::Read));
+    assert_eq!(stream::traffic(65536, 1, false, false, 9, 9), Some(65537));
+    assert_eq!(stream::traffic(65536, 1, false, false, 9, 10), None);
+    assert_eq!(stream::traffic(usize::MAX, 1, true, true, 9, 9), None);
+    assert_eq!(stream::host_poll(9, false, 5, 5), None);
+    assert_eq!(stream::host_poll(10, false, 5, 5), Some(2515));
+    assert_eq!(stream::host_poll(10, true, 5, 5), None);
+    assert_eq!(stream::host_poll(u64::MAX, false, 5, u64::MAX), Some(u64::MAX));
+    assert_eq!(stream::process_poll(5, 5, true, false, Some(false), true), Some((b'd', false)));
+    assert_eq!(stream::process_poll(5, 5, true, false, Some(false), false), Some((b'p', false)));
+    assert_eq!(stream::process_poll(5, 5, true, true, Some(true), true), None);
+    assert!(matches!(stream::after_read(8001, false, 0, true, 1, true, true), Action::Timeout));
+    assert!(matches!(stream::after_read(8000, false, 0, true, 1, true, true), Action::Stop));
+    assert!(matches!(stream::after_read(8000, false, 0, true, 1, false, true), Action::Poll));
+    assert!(matches!(stream::after_read(u64::MAX, false, 0, true, u64::MAX, true, true), Action::Timeout));
+}
+
+pub fn check() {
+    collector();
+    samples();
+    snapshots();
+    feed();
+}

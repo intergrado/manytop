@@ -37,7 +37,12 @@ pub struct Canvas {
     buttons: Vec<(Rect, u8)>,
 }
 
-fn ascii_char(glyph: char) -> char {
+#[total]
+fn ascii_char(glyph: char) -> char
+    ensures {
+        (result ≤ 127) × ((glyph ≤ 127) → (result ≡ glyph))
+    }
+{
     if glyph.is_ascii() { return glyph; }
     match glyph {
         '╭' | '╮' | '╯' | '╰' | '┬' | '┴' | '┼' => '+',
@@ -67,6 +72,7 @@ fn sgr(prefix: &str, color: u32) -> String {
 
 impl Canvas {
     pub fn new(w: usize, h: usize, ascii: bool, color: bool) -> Self {
+        let (w, h) = crate::drawing::canvas(w, h);
         Self { w, h, ascii, color, cells: vec![Cell { glyph: ' ', ink: TEXT, bg: BASE }; w * h],
             buttons: Vec::new() }
     }
@@ -87,7 +93,8 @@ impl Canvas {
     pub fn fill(&mut self, r: Rect, bg: u32) {
         for y in r.y..clip_end(r.y, r.h, self.h) {
             for x in r.x..clip_end(r.x, r.w, self.w) {
-                self.cells[y * self.w + x] = Cell { glyph: ' ', ink: TEXT, bg };
+                let Some(i) = cell_index(x, y, self.w, self.cells.len()) else { break; };
+                self.cells[i] = Cell { glyph: ' ', ink: TEXT, bg };
             }
         }
     }
@@ -102,14 +109,14 @@ impl Canvas {
 
     pub fn text(&mut self, x: usize, y: usize, label: &str, ink: u32) {
         for (i, glyph) in label.chars().enumerate() {
-            self.put(x + i, y, glyph, ink);
+            self.put(x.saturating_add(i), y, glyph, ink);
         }
     }
 
     pub fn clipped(&mut self, x: usize, y: usize, width: usize, label: &str, ink: u32) {
         let too_long = label.chars().count() > width;
         for (i, glyph) in label.chars().take(width).enumerate() {
-            self.put(x + i, y, if too_long && i + 1 == width { '…' } else { glyph }, ink);
+            self.put(x.saturating_add(i), y, if too_long && width != 0 && i == width - 1 { '…' } else { glyph }, ink);
         }
     }
 
@@ -119,7 +126,7 @@ impl Canvas {
 
     pub fn line(&mut self, x: usize, y: usize, width: usize, glyph: char, ink: u32) {
         for i in 0..width {
-            self.put(x + i, y, glyph, ink);
+            self.put(x.saturating_add(i), y, glyph, ink);
         }
     }
 
@@ -149,9 +156,9 @@ impl Canvas {
         for y in 0..self.h {
             let mut cursor = false;
             for x in 0..self.w {
-                let idx = y * self.w + x;
+                let Some(idx) = cell_index(x, y, self.w, self.cells.len()) else { break; };
                 let cell = self.cells[idx];
-                if !snapshot && prev.is_some_and(|p| p.cells[idx] == cell) {
+                if !snapshot && prev.and_then(|p| p.cells.get(idx)) == Some(&cell) {
                     cursor = false;
                     continue;
                 }

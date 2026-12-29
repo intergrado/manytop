@@ -8,7 +8,7 @@ compiler=${RATTLE:-$dest/rattle}
 mkdir -p "$base"
 scratch=$(mktemp -d "$base/win-api.XXXXXXXX")
 trap 'rm -rf -- "$scratch"' EXIT
-for module in proc_rules sampling schedule wire sampler windows windows_api win_input win_console_api counters records rates process metrics cpu; do
+for module in interaction platform_rules stream proc_rules sampling schedule wire sampler windows windows_api win_input win_console_api win_event_api win_kernel_api counters records rates process metrics cpu; do
     ln -s "$PWD/src/$module.rt" "$scratch/$module.rt"
 done
 /bin/cp -f tests/fixtures/win_api.rt "$scratch/main.rt"

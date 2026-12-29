@@ -1,0 +1,58 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use Some, None, ⊤
+from Prim.Native.Nat use ◌+◌, ◌-◌, ◌*◌, ◌≤◌, ◌<◌
+from native.List use length, get_elem?
+from std.Path use ◌≡◌
+from std.Bool use false
+from Rattle.manytop_platform_rules.crate.given use digits-given, has_letter-given, name_end-given
+from Rattle.manytop_platform_rules.crate.given use comm_end-given, unsigned-given, mach_ticks-given, clean_model-given
+from Rattle.manytop_platform_rules.specs use numeric, digits as number, has-letter, end, close, decimal, unsigned as native-number, total, clean
+
+abbrev pub digits {𝓁} : digits-given {𝓁, _}
+digits = record {
+  loop-byte = λ now. numeric now.byte-iterator ≡ number now.bytes.now;
+}
+
+abbrev pub has_letter {𝓁} : has_letter-given {𝓁, _}
+has_letter = record {
+  loop-byte = λ now. has-letter now.byte-iterator ≡ has-letter now.bytes.now;
+}
+
+abbrev pub name_end {𝓁} : name_end-given {𝓁, _}
+name_end = record {
+  loop-byte = λ now. (now.index + length now.byte-iterator ≡ length now.bytes.now)
+    × (end now.byte-iterator now.index ≡ end now.bytes.now 0);
+}
+
+abbrev pub comm_end {𝓁} : comm_end-given {𝓁, _}
+comm_end = record {
+  loop-byte = λ now. (now.index + length now.byte-iterator ≡ length now.content.now)
+    × (close now.byte-iterator now.index now.last ≡ close now.content.now 0 None)
+    × elim now.last [ Some n ↦ (0 < n) × (n ≤ now.index) | None ↦ ⊤ ];
+}
+
+abbrev pub unsigned {𝓁} : unsigned-given {𝓁, _}
+unsigned = record {
+  loop-byte = λ now. (now.value ≤ now.limit)
+    × (decimal now.byte-iterator now.limit now.value ≡ native-number now.bytes.now now.limit);
+}
+
+abbrev pub mach_ticks {𝓁} : mach_ticks-given {𝓁, _}
+mach_ticks = record {
+  loop-word = λ now. (total now.word-iterator now.total ≡ total now.words.now 0)
+    × (length now.word-iterator ≤ length now.words.now)
+    × (now.total ≤ (length now.words.now - length now.word-iterator) * 4294967295)
+    × ((length now.words.now ≤ now.idle + length now.word-iterator)
+        → get_elem? now.word-iterator (now.idle + length now.word-iterator - length now.words.now) ≡ Some now.inactive)
+    × ((now.idle + length now.word-iterator < length now.words.now) → now.inactive ≤ now.total);
+}
+
+abbrev pub clean_model {𝓁} : clean_model-given {𝓁, _}
+clean_model = record {
+  loop-byte = λ now. (now.used ≤ length now.out.old)
+    × (length now.out.old ≡ length now.args.out.old)
+    × (clean now.byte-iterator now.out.old now.used now.separator
+       ≡ clean now.raw.now now.args.out.old 0 false);
+}

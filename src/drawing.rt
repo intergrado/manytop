@@ -1,0 +1,69 @@
+//! Geometry and time inputs shared by the canvas and renderers.
+pub const WIDTH: usize = 512;
+pub const HEIGHT: usize = 192;
+
+// Keep every region inside the largest canvas. No end coordinate has to
+// be computed until its start and extent have passed the check.
+#[total]
+pub fn region(x: usize, y: usize, w: usize, h: usize) -> bool
+    ensures {
+        elim result [
+            true ↦ (x + w ≤ 512) × (y + h ≤ 192)
+          | false ↦ (512 < x + w) ⊎ (192 < y + h)
+        ]
+    }
+{
+    x <= WIDTH && w <= WIDTH - x && y <= HEIGHT && h <= HEIGHT - y
+}
+
+#[total]
+pub fn canvas(w: usize, h: usize) -> (usize, usize)
+    ensures {
+        (result.0 ≤ 512) × (result.1 ≤ 192)
+        × (((w ≤ 512) × (result.0 ≡ w)) ⊎ ((512 < w) × (result.0 ≡ 512)))
+        × (((h ≤ 192) × (result.1 ≡ h)) ⊎ ((192 < h) × (result.1 ≡ 192)))
+    }
+{
+    (w.min(WIDTH), h.min(HEIGHT))
+}
+
+// Keyboard and pointer selection share the same process page limit.
+#[total]
+pub fn last_page(rows: usize, height: usize) -> usize
+    ensures {
+        ((height ≤ 3) × (result ≡ 0))
+        ⊎ ((3 < height) × (result ≡ (rows - 1) / (height - 3)))
+    }
+{
+    if height <= 3 { 0 } else { rows.saturating_sub(1) / (height - 3) }
+}
+
+// A triangular wave, rising to 100 and falling back to zero. A zero
+// period disables the wave. Use a wide phase even on 32-bit machines.
+#[total]
+pub fn wave(t: usize, period: usize) -> u32
+    ensures {
+        (result ≤ 100) × (((period ≡ 0) × (result ≡ 0))
+        ⊎ ((0 < period) ×
+           ((((t % period) * 200 / period ≤ 100) × (result ≡ (t % period) * 200 / period))
+            ⊎ ((100 < (t % period) * 200 / period) × (result + (t % period) * 200 / period ≡ 200)))))
+    }
+{
+    if period == 0 { return 0; }
+    let phase = ((t % period) as u128 * 200 / period as u128).min(200) as u32;
+    if phase <= 100 { phase } else { 200 - phase }
+}
+
+// Allocate the rounded-down CPU share to this process and leave precisely
+// the unused portion for the others.
+#[total]
+pub fn share(total: u64, weight: u64) -> (u64, u64)
+    ensures {
+        (result.0 + result.1 ≡ total) ×
+          (((weight ≤ 100) × (result.0 ≡ total * weight / 100))
+           ⊎ ((100 < weight) × (result.0 ≡ total)))
+    }
+{
+    let amount = (total as u128 * weight.min(100) as u128 / 100) as u64;
+    (amount, total - amount)
+}

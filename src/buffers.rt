@@ -1,0 +1,9 @@
+//! Rattle passes a slice as two C arguments, its pointer and length.
+//! These are the only slice imports. All four callers borrow their buffers
+//! just for the call. The single-threaded native event loop owns every slot.
+unsafe extern "C" {
+    pub safe fn gethostname(dst: &mut [u8]) -> i32;
+    pub safe fn rf_start(slot: usize, args: &[u8]) -> i32;
+    pub safe fn rf_read(slot: usize, stream: i32, dst: &mut [u8]) -> i32;
+    pub safe fn rf_wait(timeout: i32, dst: &mut [u8]) -> i32;
+}

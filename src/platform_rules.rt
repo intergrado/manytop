@@ -1,0 +1,402 @@
+//! Pure interpretation of platform records. OS calls, allocation and text
+//! encodings stay with the native collectors.
+
+/// Unused numeric procfs fields can exceed the wire range. Check syntax
+/// without accumulating a machine integer or accepting an empty field.
+#[total]
+pub fn digits(bytes: &[u8]) -> bool
+    ensures {
+        result ≡ specs.digits bytes.now
+    }
+{
+    if bytes.is_empty() { return false; }
+    for &byte in bytes {
+        if byte < b'0' || byte > b'9' { return false; }
+    }
+    true
+}
+
+/// Ignore numeric identifiers when choosing a Linux CPU description.
+#[total]
+pub fn has_letter(bytes: &[u8]) -> bool
+    ensures {
+        result ≡ specs.has-letter bytes.now
+    }
+{
+    for &byte in bytes {
+        if (b'A'..=b'Z').contains(&byte) || (b'a'..=b'z').contains(&byte) {
+            return true;
+        }
+    }
+    false
+}
+
+/// The first zero terminates a native name. A full buffer need not contain one.
+#[total]
+pub fn name_end(bytes: &[u8]) -> usize
+    ensures {
+        (result ≤ length bytes.now) × (result ≡ specs.end bytes.now 0)
+    }
+{
+    let mut index = 0;
+    for &byte in bytes {
+        if byte == 0 { return index; }
+        index += 1;
+    }
+    index
+}
+
+/// Procfs encloses the task name in parentheses. A name itself may
+/// contain ')' and newlines, so keep the position after the last ')'.
+#[total]
+pub fn comm_end(content: &[u8]) -> Option<usize>
+    ensures {
+        (result ≡ specs.close content.now 0 None)
+        × elim result [
+            Some index ↦ (0 < index) × (index ≤ length content.now)
+          | None ↦ ⊤
+        ]
+    }
+{
+    let mut index = 0;
+    let mut last = None;
+    for &byte in content {
+        index += 1;
+        if byte == b')' { last = Some(index); }
+    }
+    last
+}
+
+/// Native decimal counters allow a single leading '+'. The target range
+/// depends on the collector (processor index, state index or kHz).
+#[total]
+pub fn unsigned(bytes: &[u8], limit: u64) -> Option<u64>
+    ensures {
+        (result ≡ specs.unsigned bytes.now limit)
+        × elim result [ Some n ↦ n ≤ limit | None ↦ ⊤ ]
+    }
+{
+    let raw = if bytes.starts_with(b"+") { &bytes[1..] } else { bytes };
+    if raw.is_empty() { return None; }
+    let mut value = 0u64;
+    for &byte in raw {
+        if byte < b'0' || byte > b'9' { return None; }
+        let next = value as u128 * 10 + (byte - b'0') as u128;
+        if next > limit as u128 { return None; }
+        value = next as u64;
+    }
+    Some(value)
+}
+
+/// Procfs directory names have no sign or leading zero. Reject IDs wider
+/// than the seven-digit wire field.
+#[total]
+pub fn linux_pid(bytes: &[u8]) -> Option<u32>
+    ensures {
+        elim result [
+            Some n ↦ (0 < n) × (n ≤ 9999999) × (length bytes.now ≤ 7)
+                × (take 1 bytes.now ≢ [ 43 ]) × (take 1 bytes.now ≢ [ 48 ])
+                × (specs.unsigned bytes.now 9999999 ≡ Some n)
+          | None ↦ (7 < length bytes.now) ⊎ (take 1 bytes.now ≡ [ 43 ])
+                ⊎ (take 1 bytes.now ≡ [ 48 ]) ⊎ (specs.unsigned bytes.now 9999999 ≡ None)
+                ⊎ (specs.unsigned bytes.now 9999999 ≡ Some 0)
+        ]
+    }
+{
+    if bytes.len() > 7 || bytes.starts_with(b"0") || bytes.starts_with(b"+") { return None; }
+    let pid = unsigned(bytes, 9_999_999)?;
+    if pid == 0 { None } else { Some(pid as u32) }
+}
+
+/// Linux reports user, nice, system, idle, iowait, irq, softirq, steal.
+/// Guest time is already counted. Both idle and iowait count as inactive.
+#[total]
+pub fn linux_ticks(user: u64, nice: u64, system: u64, idle: u64,
+    wait: u64, irq: u64, softirq: u64, steal: u64, limit: u64) -> Option<(u64, u64)>
+    ensures {
+        elim result [
+            Some ticks ↦ (ticks.0 ≡ user + nice + system + idle + wait + irq + softirq + steal)
+                × (ticks.1 ≡ idle + wait) × (ticks.1 ≤ ticks.0) × (ticks.0 ≤ limit)
+          | None ↦ limit < user + nice + system + idle + wait + irq + softirq + steal
+        ]
+    }
+{
+    let inactive = idle as u128 + wait as u128;
+    let total = user as u128 + nice as u128 + system as u128 + inactive
+        + irq as u128 + softirq as u128 + steal as u128;
+    if total > limit as u128 { None } else { Some((total as u64, inactive as u64)) }
+}
+
+/// Darwin returns one unsigned word per state, including idle. Keep a wide
+/// sum before narrowing, even when the kernel reports a new state count.
+#[total]
+pub fn mach_ticks(words: &[u32], idle: usize) -> Option<(u64, u64)>
+    ensures {
+        elim result [
+            Some ticks ↦ (idle < length words.now) × (ticks.0 ≡ specs.total words.now 0)
+                × (specs.get_elem? words.now idle ≡ Some ticks.1) × (ticks.1 ≤ ticks.0)
+          | None ↦ (length words.now ≤ idle)
+                ⊎ (18446744073709551615 < specs.total words.now 0)
+        ]
+    }
+{
+    if idle >= words.len() { return None; }
+    let inactive = words[idle] as u64;
+    let mut total = 0u128;
+    for &word in words {
+        total += word as u128;
+    }
+    if total > u64::MAX as u128 { return None; }
+    Some((total as u64, inactive))
+}
+
+/// Convert a nonempty libproc PID array capacity to its signed byte count.
+#[total]
+pub fn pid_bytes(capacity: usize) -> Option<i32>
+    ensures {
+        elim result [
+            Some bytes ↦ (pos (capacity * 4) ≡ bytes) × (0 < capacity) × (capacity ≤ 536870911)
+          | None ↦ (capacity ≡ 0) ⊎ (536870911 < capacity)
+        ]
+    }
+{
+    if capacity == 0 || capacity > 536_870_911 { return None; }
+    Some((capacity * 4) as i32)
+}
+
+/// Reject a partial power-management row. Each row begins with a
+/// little-endian 32-bit frequency followed by an unrelated voltage word.
+#[total]
+pub fn voltage_word(row: &[u8]) -> Option<u32>
+    ensures {
+        elim result [
+            Some value ↦ (length row.now ≡ 8)
+                × ((a b c d : ℕ) × (take 4 row.now ≡ [ a, b, c, d ])
+                    × (value ≡ a + 256 * b + 65536 * c + 16777216 * d))
+          | None ↦ length row.now ≢ 8
+        ]
+    }
+{
+    if row.len() != 8 { return None; }
+    Some(u32::from_le_bytes([row[0], row[1], row[2], row[3]]))
+}
+
+/// A Windows FILETIME is the number of 100 ns units across two DWORDs.
+#[total]
+pub fn ticks(high: u32, low: u32) -> u64
+    ensures {
+        (result ≡ high * 4294967296 + low)
+        × (result / 4294967296 ≡ high) × (result % 4294967296 ≡ low)
+    }
+{
+    high as u64 * 4_294_967_296 + low as u64
+}
+
+/// NtQuerySystemInformation reports bytes. Only expose complete records
+/// that fit the caller's output buffer, even for an empty successful call.
+#[total]
+pub fn cpu_records(status: i32, bytes: u32, capacity: u32, width: usize) -> Option<usize>
+    ensures {
+        elim result [
+            Some count ↦ (status ≡ pos 0) × (bytes ≤ capacity) × (0 < width)
+                × (count * width ≡ bytes)
+          | None ↦ (status ≢ pos 0) ⊎ (capacity < bytes) ⊎ (width ≡ 0) ⊎ (bytes % width ≢ 0)
+        ]
+    }
+{
+    if status != 0 || bytes > capacity || width == 0 || bytes as usize % width != 0 {
+        return None;
+    }
+    Some(bytes as usize / width)
+}
+
+/// Replace each run of non-graphic CPU description bytes with one space,
+/// suppressing leading and trailing spaces even when the last word is cut.
+#[total]
+pub fn clean_model(raw: &[u8], out: &mut [u8]) -> usize
+    ensures {
+        (result ≤ length out.old)
+        × ((out.new, result) ≡ specs.clean raw.now out.old 0 false)
+    }
+{
+    let mut used = 0;
+    let mut separator = false;
+    for &byte in raw {
+        if used == out.len() { break; }
+        if byte < 33 || byte > 126 {
+            separator = used != 0;
+            continue;
+        }
+        if separator {
+            if used + 1 == out.len() { break; }
+            out[used] = b' ';
+            used += 1;
+            separator = false;
+        }
+        out[used] = byte;
+        used += 1;
+    }
+    used
+}
+
+/// Add two memory counters with binary64's nearest-even rounding. In
+/// [2^53, 2^54) only the even integers are representable. A result at or
+/// above 2^54 saturates here because even subtracting the largest Shmem
+/// would leave more than the largest MemTotal.
+#[total]
+fn cache_sum(a: u64, b: u64) -> u64
+    ensures {
+        (result ≡ specs.cache (a + b)) × (result ≤ 18014398509481984)
+    }
+{
+    let n = a as u128 + b as u128;
+    if n >= 18_014_398_509_481_984 { return 18_014_398_509_481_984; }
+    let n = n as u64;
+    if n < 9_007_199_254_740_992 || n % 2 == 0 { return n; }
+    if n % 4 == 1 { n - 1 } else { n + 1 }
+}
+
+/// Match the probe's left-to-right additions beyond the exact range.
+/// The signed slab difference is exactly representable. The final addition
+/// is exact whenever its result lies between zero and MemTotal.
+#[total]
+pub fn rounded_memory(total: u64, free: u64, buffers: u64, cached: u64,
+    reclaimable: u64, shared: u64) -> Option<u64>
+    ensures {
+        elim result [
+            Some value ↦ (total ≤ 9007199254740991) × (free ≤ 9007199254740991)
+                × (buffers ≤ 9007199254740991) × (cached ≤ 9007199254740991)
+                × (reclaimable ≤ 9007199254740991) × (shared ≤ 9007199254740991)
+                × (value ≡ specs.available total free buffers cached reclaimable shared)
+                × (value ≤ total)
+          | None ↦ (9007199254740991 < total) ⊎ (9007199254740991 < free)
+                ⊎ (9007199254740991 < buffers) ⊎ (9007199254740991 < cached)
+                ⊎ (9007199254740991 < reclaimable) ⊎ (9007199254740991 < shared)
+        ]
+    }
+{
+    const MAX: u64 = 9_007_199_254_740_991;
+    if total > MAX || free > MAX || buffers > MAX || cached > MAX
+        || reclaimable > MAX || shared > MAX {
+        return None;
+    }
+    let sum = cache_sum(cache_sum(free, buffers), cached) + reclaimable;
+    Some(sum.saturating_sub(shared).min(total))
+}
+
+/// Only active residency contributes. Match the voltage index to the
+/// hardware table rather than guessing how many sleep states come first.
+#[total]
+pub fn active_state(label: &str, index: usize) -> Option<bool>
+    ensures {
+        let limit = 2 ^ usize_bits - 1 in
+        let suffix = drop 1 label.now in
+        elim result [
+            Some active ↦ elim active [
+                false ↦ (label.now ≡ [ 73, 68, 76, 69 ]) ⊎ (label.now ≡ [ 68, 79, 87, 78 ])
+                    ⊎ (label.now ≡ [ 79, 70, 70 ])
+              | true ↦ (take 1 label.now ≡ [ 86 ])
+                    × ((voltage sep perf : List ℕ) × specs.IsFirstMatch (specs.StartsWith [ 80 ])
+                        suffix 0 voltage sep perf × (specs.unsigned voltage limit ≡ Some index)
+                        × ((n : ℕ) × (specs.unsigned perf limit ≡ Some n)))
+            ]
+          | None ↦ (label.now ≢ [ 73, 68, 76, 69 ]) × (label.now ≢ [ 68, 79, 87, 78 ])
+                × (label.now ≢ [ 79, 70, 70 ])
+                × ((take 1 label.now ≢ [ 86 ])
+                    ⊎ specs.NoneStarts (specs.StartsWith [ 80 ]) suffix 0 (length suffix + 1)
+                    ⊎ ((voltage sep perf : List ℕ) × specs.IsFirstMatch (specs.StartsWith [ 80 ])
+                        suffix 0 voltage sep perf × ((specs.unsigned voltage limit ≢ Some index)
+                        ⊎ (specs.unsigned perf limit ≡ None))))
+        ]
+    }
+{
+    let bytes = label.as_bytes();
+    if bytes == b"IDLE" || bytes == b"DOWN" || bytes == b"OFF" { return Some(false); }
+    let (voltage, perf) = label.strip_prefix("V")?.split_once("P")?;
+    if unsigned(voltage.as_bytes(), usize::MAX as u64)? != index as u64 { return None; }
+    unsigned(perf.as_bytes(), usize::MAX as u64)?;
+    Some(true)
+}
+
+/// Only an active Apple Silicon state consumes an entry in the supplied
+/// voltage table. A failed read or a missing frequency leaves the index
+/// unchanged. The two cycle weights are the same residency counter.
+#[total]
+pub fn residency(table: &[u64], index: &mut usize, elapsed: i64) -> Option<(u64, u64, u64)>
+    ensures {
+        elim result [
+            Some row ↦ (index.new ≡ index.old + 1) × (index.new ≤ length table.now)
+                × (specs.get_elem? table.now index.old ≡ Some row.0)
+                × (pos row.1 ≡ elapsed) × (row.2 ≡ row.1)
+          | None ↦ (index.new ≡ index.old)
+                × ((length table.now ≤ index.old) ⊎ (elapsed <ℤ pos 0))
+        ]
+    }
+{
+    if elapsed < 0 || *index >= table.len() { return None; }
+    let khz = table[*index];
+    *index += 1;
+    Some((khz, elapsed as u64, elapsed as u64))
+}
+
+/// Convert Mach's returned word count to a byte count and require the
+/// complete 32-bit field at the requested byte offset. CPU buffers need
+/// at least the first word. VM statistics need the final field we read.
+#[total]
+pub fn mach_buffer(status: i32, words: u32, offset: usize) -> Option<usize>
+    ensures {
+        elim result [
+            Some bytes ↦ (status ≡ pos 0) × (bytes ≡ words * 4) × (offset + 4 ≤ bytes)
+                × (bytes < 2 ^ (usize_bits - 1))
+          | None ↦ (status ≢ pos 0) ⊎ (words * 4 < offset + 4)
+                ⊎ (2 ^ (usize_bits - 1) ≤ words * 4)
+        ]
+    }
+{
+    let bytes = words as u128 * 4;
+    if status != 0 || bytes > isize::MAX as u128 || bytes < offset as u128 + 4 {
+        return None;
+    }
+    Some(bytes as usize)
+}
+
+/// The power query takes a processor count for allocation but a DWORD
+/// capacity for the system call. Never pass a truncated byte count.
+#[total]
+pub fn power_buffer(processors: u32, width: usize) -> Option<(usize, u32)>
+    ensures {
+        elim result [
+            Some pair ↦ (0 < processors) × (processors ≤ 65536) × (0 < width)
+                × (pair.0 ≡ processors) × (pair.1 ≡ processors * width)
+                × (pair.1 ≤ 4294967295) × (pair.1 < 2 ^ (usize_bits - 1))
+          | None ↦ (processors ≡ 0) ⊎ (65536 < processors) ⊎ (width ≡ 0)
+                ⊎ (4294967295 < processors * width) ⊎ (2 ^ (usize_bits - 1) ≤ processors * width)
+        ]
+    }
+{
+    let bytes = processors as u128 * width as u128;
+    if processors == 0 || processors > 65_536 || width == 0
+        || bytes > u32::MAX as u128 || bytes > isize::MAX as u128 {
+        return None;
+    }
+    Some((processors as usize, bytes as u32))
+}
+
+/// A failed PDH collection invalidates the interval. Only two consecutive
+/// good collections permit formatting the double, with boost above 100%.
+#[total]
+pub fn performance_flags(primed: &mut bool, status: u32) -> Option<u32>
+    ensures {
+        ((primed.new ≡ true) ↔ (status ≡ 0))
+        × elim result [
+            Some flags ↦ (status ≡ 0) × (primed.old ≡ true) × (flags ≡ 33280)
+          | None ↦ (status ≢ 0) ⊎ (primed.old ≡ false)
+        ]
+    }
+{
+    const PDH_FMT_DOUBLE: u32 = 0x0200;
+    const PDH_FMT_NOCAP100: u32 = 0x8000;
+    let ready = *primed;
+    *primed = status == 0;
+    if ready && *primed { Some(PDH_FMT_DOUBLE | PDH_FMT_NOCAP100) } else { None }
+}

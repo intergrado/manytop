@@ -5,44 +5,22 @@ use crate::layout::{Grid, Rect};
 use crate::metrics::{Panel, State, percent};
 use crate::tile;
 
-#[derive(Drop)]
-pub struct View {
-    pub selected: usize,
-    pub zoom: bool,
-    pub help: bool,
-    pub frozen: bool,
-    pub process_page: usize,
-}
-
-impl View {
-    pub fn new() -> Self {
-        Self { selected: 0, zoom: false, help: false, frozen: false, process_page: 0 }
-    }
-
-    pub fn back(&mut self) {
-        if self.help {
-            self.help = false;
-        } else if self.zoom {
-            self.zoom = false;
-            self.process_page = 0;
-        }
-    }
-}
+pub use crate::interaction::View;
 
 fn totals(panels: &[Panel], now: u64, options: &Options) -> (usize, u16, u16) {
     // Match the share of all live logical CPUs and all live RAM in use.
-    let mut online = 0;
+    let mut online = 0usize;
     let (mut busy, mut cpus) = (0u64, 0u64);
     // Up to 64 hosts with 53-bit counters fit in a u64 before scaling.
     let (mut used, mut total) = (0u64, 0u64);
     for p in panels {
         if p.state != State::Live || (!options.snapshot && p.late(now, options.interval)) { continue; }
         if let Some(s) = &p.stats {
-            online += 1;
-            busy += s.cpu.unwrap_or(0) as u64 * s.cpus as u64;
-            cpus += s.cpus as u64;
-            used += s.used_kib;
-            total += s.total_kib;
+            online = online.saturating_add(1);
+            busy = busy.saturating_add((s.cpu.unwrap_or(0) as u64).saturating_mul(s.cpus as u64));
+            cpus = cpus.saturating_add(s.cpus as u64);
+            used = used.saturating_add(s.used_kib);
+            total = total.saturating_add(s.total_kib);
         }
     }
     let cpu = average(busy, cpus);
@@ -51,19 +29,21 @@ fn totals(panels: &[Panel], now: u64, options: &Options) -> (usize, u16, u16) {
 }
 
 fn header(c: &mut Canvas, panels: &[Panel], options: &Options, view: &View, now: u64, clock: i32) {
-    if c.w >= 32 {
+    let width = c.w;
+    if width < 20 { return; }
+    if width >= 32 {
         c.put(1, 0, '◥', RAM | BOLD);
         c.put(2, 0, '▟', CPU | BOLD);
         c.put(3, 0, '▸', WARN | BOLD);
     }
-    let start = if c.w >= 32 { 5 } else { 1 };
-    let compact_freeze = view.frozen && c.w < 38;
+    let start = if width >= 32 { 5 } else { 1 };
+    let compact_freeze = view.frozen && width < 38;
     if compact_freeze { c.text(start, 0, "FROZEN", WARN | BOLD); }
-    else if c.w < 23 { c.text(start, 0, "MT", TEXT | BOLD); }
+    else if width < 23 { c.text(start, 0, "MT", TEXT | BOLD); }
     else { c.text(start, 0, "MANYTOP", TEXT | BOLD); }
     let (online, cpu, mem) = totals(panels, now, options);
-    let mut right = c.w - 1;
-    if c.w >= 60 {
+    let mut right = width - 1;
+    if width >= 60 {
         let local = format!("{:02}:{:02}:{:02}", clock / 10000, clock / 100 % 100, clock % 100);
         c.right(right, 0, &local, SOFT);
         right -= 10;
@@ -81,13 +61,13 @@ fn header(c: &mut Canvas, panels: &[Panel], options: &Options, view: &View, now:
             c.bind(minus, 0, 3, b'-');
         }
         right = plus.saturating_sub(2);
-    } else if c.w >= 22 {
+    } else if width >= 22 {
         c.right(right, 0, &step, SKY | BOLD);
-        right -= step.len() + 2;
+        right = right.saturating_sub(step.len() + 2);
     }
     if view.frozen && !compact_freeze {
         c.right(right, 0, "FROZEN", WARN | BOLD);
-        right -= 8;
+        right = right.saturating_sub(8);
     }
     if options.demo > 0 && right >= start + 15 {
         c.right(right, 0, "DEMO", RAM | BOLD);
@@ -109,13 +89,14 @@ fn header(c: &mut Canvas, panels: &[Panel], options: &Options, view: &View, now:
 }
 
 fn footer(c: &mut Canvas, grid: Grid, options: &Options, view: &View) {
+    if c.h == 0 || c.w == 0 { return; }
     let y = c.h - 1;
     let mut right = c.w - 1;
-    if grid.pages > 1 && c.w >= 37 {
+    if grid.pages > 1 && grid.capacity > 0 && c.w >= 37 {
         let kind = if grid.zoom { "host" } else { "page" };
-        let page = format!("{kind} {}/{}", grid.first / grid.capacity + 1, grid.pages);
+        let page = format!("{kind} {}/{}", (grid.first / grid.capacity).saturating_add(1), grid.pages);
         c.right(right, y, &page, SKY);
-        right -= page.len() + 2;
+        right = right.saturating_sub(page.len() + 2);
     }
     if options.snapshot {
         let notes = if options.demo > 0 { "CPU and memory  ·  simulated data" }
@@ -123,7 +104,7 @@ fn footer(c: &mut Canvas, grid: Grid, options: &Options, view: &View) {
         c.clipped(1, y, right.saturating_sub(1), notes, DIM);
         return;
     }
-    let mut x = 1;
+    let mut x = 1usize;
     let gap = if c.w >= 104 { 3 } else { 2 };
     let paging = grid.zoom || grid.pages > 1;
     let actions = [
@@ -140,14 +121,15 @@ fn footer(c: &mut Canvas, grid: Grid, options: &Options, view: &View) {
         if action.is_empty() { continue; }
         if view.help && shortcut != b'?' && shortcut != b'q' { continue; }
         let len = key.len() + 1 + action.len();
-        if key != "q" && x + len + gap + 6 > right { continue; }
-        if x + len > right { break; }
+        let space = right.saturating_sub(x);
+        if key != "q" && len.saturating_add(gap + 6) > space { continue; }
+        if len > space { break; }
         c.text(x, y, key, SKY | BOLD);
         c.text(x + key.len() + 1, y, action, SOFT);
         c.bind(x, y, len, shortcut);
-        x += len + gap;
+        x = (x + len).saturating_add(gap);
     }
-    if !view.zoom && !view.help && right > x + 17 {
+    if !view.zoom && !view.help && right.saturating_sub(x) > 17 {
         c.right(right, y, "scale 0–100%", DIM);
     }
 }
@@ -155,6 +137,7 @@ fn footer(c: &mut Canvas, grid: Grid, options: &Options, view: &View) {
 fn help(c: &mut Canvas) {
     let w = c.w.saturating_sub(2).min(60);
     let h = c.h.saturating_sub(2).min(21);
+    if w < 10 || h < 2 { return; }
     let x = (c.w - w) / 2;
     let y = (c.h - h) / 2;
     c.frame(Rect { x, y, w, h }, ACTIVE, SKY);
@@ -207,11 +190,12 @@ pub fn render(grid: Grid, panels: &[Panel], options: &Options, view: &View, now:
     header(&mut c, panels, options, view, now, clock);
     // Keep the same number of samples in every plot even when tiles
     // differ in width, including a wider partial last row.
-    let window = (0..grid.visible).map(|i| plot_width(grid.tile(i).w)).min().unwrap_or(1);
-    for i in 0..grid.visible {
-        let index = grid.first + i;
+    let visible = grid.visible.min(panels.len().saturating_sub(grid.first));
+    let window = (0..visible).map(|i| plot_width(grid.tile(i).w)).min().unwrap_or(1);
+    for i in 0..visible {
+        let Some(index) = grid.first.checked_add(i) else { break; };
         let detail = grid.zoom || panels.len() == 1;
-        let panel = &panels[index];
+        let Some(panel) = panels.get(index) else { break; };
         let late = !options.snapshot && panel.late(now, options.interval);
         let r = grid.tile(i);
         let (card, processes) = if view.zoom { crate::table::split(r) } else { (r, None) };

@@ -1,6 +1,8 @@
 //! Read local Linux host counters and emit the same record as the remote probe.
+use crate::platform_rules;
 use crate::rates::MAX_COUNTER;
-use crate::records::{self, CORE_LIMIT};
+use crate::records;
+use crate::proc_rules::CORE_LIMIT;
 use std::fs::File;
 use std::io::Read;
 
@@ -50,13 +52,10 @@ fn memory_counters(memory: &str) -> Option<(u64, u64)> {
             let cached = cached.unwrap_or(0);
             let reclaimable = reclaimable.unwrap_or(0);
             let shared = shared.unwrap_or(0);
-            crate::sampling::available_kib(total, free, buffers, cached, reclaimable, shared)
-                .unwrap_or_else(|| {
-                    // Match awk's evaluation order and rounding above 2^53.
-                    let free_cache = free as f64 + buffers as f64 + cached as f64;
-                    let slab = reclaimable as f64 - shared as f64;
-                    (free_cache + slab).max(0.0).min(total as f64) as u64
-                })
+            match crate::sampling::available_kib(total, free, buffers, cached, reclaimable, shared) {
+                Some(value) => value,
+                None => platform_rules::rounded_memory(total, free, buffers, cached, reclaimable, shared)?,
+            }
         }
     };
     Some((total, available))
@@ -67,28 +66,28 @@ pub fn parse(stats: &str, memory: &str, out: &mut String) -> Result<(), &'static
     if memory.len() > MEMINFO_LIMIT { return Err(MEMORY_ERROR); }
     let (mem_total, available) = memory_counters(memory).ok_or(MEMORY_ERROR)?;
     let mut aggregate = None;
-    let mut cpus = 0;
+    let mut cpus = 0usize;
     let mut pairs = [(0u64, 0u64); CORE_LIMIT];
 
     for line in stats.split('\n') {
         let mut fields = fields(line);
         let Some(id) = fields.next().and_then(|label| label.strip_prefix("cpu")) else { continue; };
-        if !id.bytes().all(|byte| byte.is_ascii_digit()) { continue; }
+        if !id.is_empty() && !platform_rules::digits(id.as_bytes()) { continue; }
 
-        let mut ticks = (0, 0);
-        // The first eight counters include steal. Guest time is already counted.
-        for field in 0..8 {
-            let value = fields.next().and_then(counter).ok_or(CPU_ERROR)?;
-            let idle = if field == 3 || field == 4 { value } else { 0 };
-            ticks = crate::proc_rules::add_core(ticks, (value, idle), MAX_COUNTER).ok_or(CPU_ERROR)?;
+        let mut counters = [0u64; 8];
+        for field in &mut counters {
+            *field = fields.next().and_then(counter).ok_or(CPU_ERROR)?;
         }
+        let [user, nice, system, idle, wait, irq, softirq, steal] = counters;
+        let ticks = platform_rules::linux_ticks(
+            user, nice, system, idle, wait, irq, softirq, steal, MAX_COUNTER,
+        ).ok_or(CPU_ERROR)?;
         if id.is_empty() {
             if aggregate.is_some() { return Err(CPU_ERROR); }
             aggregate = Some(ticks);
         } else {
             if let Some(pair) = pairs.get_mut(cpus) { *pair = ticks; }
-            // The input byte limit also bounds the number of logical CPU lines.
-            cpus += 1;
+            cpus = cpus.checked_add(1).ok_or(CPU_ERROR)?;
         }
     }
 
@@ -97,14 +96,16 @@ pub fn parse(stats: &str, memory: &str, out: &mut String) -> Result<(), &'static
     records::host(out, (total, idle), (mem_total, available), cpus, &pairs)
 }
 
+#[unconfined]
 fn read(path: &str, limit: usize, error: &'static str) -> Result<String, &'static str> {
     let file = File::open(path).map_err(|_| error)?;
     let mut contents = String::new();
-    file.take(limit as u64 + 1).read_to_string(&mut contents).map_err(|_| error)?;
+    file.take((limit as u64).checked_add(1).ok_or(error)?).read_to_string(&mut contents).map_err(|_| error)?;
     if contents.len() > limit { return Err(error); }
     Ok(contents)
 }
 
+#[unconfined]
 pub fn sample(out: &mut String) -> Result<(), &'static str> {
     let stats = read("/proc/stat", STAT_LIMIT, "Cannot read /proc/stat")?;
     let memory = read("/proc/meminfo", MEMINFO_LIMIT, "Cannot read /proc/meminfo")?;

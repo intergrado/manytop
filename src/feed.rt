@@ -8,8 +8,7 @@ use crate::process::{List, Reader};
 use crate::schedule::{self, CONNECT_MS, deadline};
 use crate::wire::Reply;
 use crate::PROBE;
-
-const LINE_LIMIT: usize = 8192;
+use crate::stream::{self, Action, Delivery, Frame, LINE_LIMIT, Zoom};
 
 fn arg(argv: &mut String, word: &str) {
     argv.push_str(word);
@@ -108,46 +107,75 @@ impl Feed {
         }
     }
 
-    pub fn retime(&mut self, seconds: u64) {
+    #[total]
+    pub fn retime(&mut self, seconds: u64)
+        ensures {
+            (1000 ≤ self.new.interval) × (self.new.interval ≤ 60000)
+            × ((0 < seconds) → (seconds ≤ 60) → (self.new.interval ≡ seconds * 1000))
+            × (self.new.waiting ≡ self.old.waiting) × (self.new.last_poll ≡ self.old.last_poll)
+            × (self.new.process_pending ≡ self.old.process_pending)
+        }
+    {
         self.interval = schedule::milliseconds(seconds);
     }
 
-    fn detail_due(&self) -> u64 {
+    #[total]
+    fn detail_due(&self) -> u64
+        ensures {
+            (self.now.process_poll ≤ result)
+            × ((self.now.details ≡ None) → (result ≡ 18446744073709551615))
+        }
+    {
         let Some(reader) = &self.details else { return u64::MAX; };
         schedule::detail_due(self.process_poll, self.process_pending,
             !reader.needs_baseline() && self.first_pair, self.interval)
     }
 
-    pub fn next_due(&self, panel: &Panel) -> u64 {
+    #[total]
+    pub fn next_due(&self, panel: &Panel) -> u64
+        ensures {
+            ((self.now.running ≡ false) → (result ≡ panel.now.retry_at))
+            × ((self.now.running ≡ true) → (self.now.waiting ≡ true) → (result ≤ self.now.timeout))
+        }
+    {
         let host = if self.waiting { self.timeout } else { deadline(self.last_poll, self.interval) };
         schedule::next_due(self.running, panel.retry_at, host, self.detail_due())
     }
 
+    #[unconfined]
     fn request(&mut self, panel: &mut Panel, now: u64, zoom: bool) {
-        if zoom && self.details.is_none() && self.previous.is_some() {
-            self.details = Some(Reader::new(panel.source == Source::Native));
-            if !self.process_pending { self.process_poll = 0; }
-        } else if !zoom && self.details.is_some() {
-            if panel.source == Source::Native && rf_request(self.slot, b'x') != 0 {
-                self.fail(panel, now, "Sampler disconnected");
-                return;
+        let native = panel.source == Source::Native;
+        match stream::zoom(zoom, self.details.is_some(), self.previous.is_some(),
+                           self.process_pending, self.process_poll, native) {
+            Zoom::Start(poll) => {
+                self.details = Some(Reader::new(native));
+                self.process_poll = poll;
             }
-            self.details = None;
-            self.discard = self.process_pending;
-            panel.processes = List::new();
+            Zoom::Close(forget, discard) => {
+                if forget && rf_request(self.slot, b'x') != 0 {
+                    self.fail(panel, now, "Sampler disconnected");
+                    return;
+                }
+                self.details = None;
+                self.discard = discard;
+                panel.processes = List::new();
+            }
+            Zoom::Hold => {}
         }
-        if !self.waiting && now >= deadline(self.last_poll, self.interval) {
+        if let Some(timeout) = stream::host_poll(now, self.waiting, self.last_poll, self.interval) {
             if rf_request(self.slot, b'g') != 0 {
                 self.fail(panel, now, "Sampler disconnected");
                 return;
             }
             self.last_poll = now;
             self.waiting = true;
-            self.timeout = deadline(now, 2500 + self.interval);
+            self.timeout = timeout;
         }
-        if zoom && self.details.is_some() && !self.process_pending && now >= self.detail_due() {
-            self.first_pair = self.details.as_ref().is_some_and(|reader| reader.needs_baseline());
-            let request = schedule::process_request(panel.source == Source::Native, self.first_pair);
+        let baseline = self.details.as_ref().map(|reader| reader.needs_baseline());
+        if let Some((request, first)) = stream::process_poll(
+            now, self.detail_due(), zoom, self.process_pending, baseline, native,
+        ) {
+            self.first_pair = first;
             if rf_request(self.slot, request) != 0 {
                 self.fail(panel, now, "Sampler disconnected");
                 return;
@@ -157,6 +185,7 @@ impl Feed {
         }
     }
 
+    #[unconfined]
     pub fn reconnect(&mut self, panel: &mut Panel) {
         rf_stop(self.slot);
         self.direct = !panel.target.local && self.backend != Backend::Shell;
@@ -171,6 +200,7 @@ impl Feed {
         self.details = None;
     }
 
+    #[unconfined]
     fn fail(&mut self, panel: &mut Panel, now: u64, message: &str) {
         rf_stop(self.slot);
         self.running = false;
@@ -184,6 +214,7 @@ impl Feed {
         self.backoff = schedule::backoff(self.backoff);
     }
 
+    #[unconfined]
     fn start(&mut self, panel: &mut Panel, now: u64) {
         self.line.clear();
         self.diagnostic.clear();
@@ -216,6 +247,7 @@ impl Feed {
         }
     }
 
+    #[unconfined]
     fn read_error(&mut self) {
         let mut bytes = [0u8; 1024];
         let n = rf_read(self.slot, 1, &mut bytes);
@@ -252,52 +284,57 @@ impl Feed {
 
     fn ingest(&mut self, panel: &mut Panel, now: u64, bytes: &[u8]) -> bool {
         for &byte in bytes {
-            if byte == b'\n' {
-                // A Windows shell or transport may use CRLF record endings.
-                if self.line.last() == Some(&b'\r') { self.line.pop(); }
-                match crate::wire::reply(&self.line, self.previous.is_none(), self.process_pending) {
-                    Reply::Native => {
-                        if self.backend == Backend::Shell { return false; }
-                        panel.source = Source::Native;
-                    }
-                    Reply::Shell => {
-                        if self.backend == Backend::Native { return false; }
-                        panel.source = Source::Shell;
-                    }
-                    Reply::Host => {
-                        if self.backend == Backend::Native && panel.source != Source::Native { return false; }
-                        let Some(raw) = decode(&self.line) else { return false; };
-                        if self.previous.is_none() { self.last_poll = now; }
-                        self.waiting = false;
-                        panel.update(raw.measure(self.previous.as_ref()), now);
-                        self.previous = Some(raw);
-                        if panel.state == State::Live { self.backoff = 2; }
-                    }
-                    Reply::Processes => {
-                        if self.discard {
-                            if self.line.starts_with(b"TPE") {
-                                self.process_pending = false;
-                                self.discard = false;
-                                if self.details.is_some() { self.process_poll = 0; }
-                            }
-                        } else if let Some(reader) = &mut self.details {
-                            if reader.ingest(&self.line, &mut panel.processes, now) {
-                                self.process_pending = false;
+            match stream::frame(&self.line, byte) {
+                Frame::Overflow => return false,
+                Frame::More => {
+                    self.line.push(byte);
+                    continue;
+                }
+                Frame::Complete(size) => self.line.truncate(size),
+            }
+            match crate::wire::reply(&self.line, self.previous.is_none(), self.process_pending) {
+                Reply::Native => {
+                    if self.backend == Backend::Shell { return false; }
+                    panel.source = Source::Native;
+                }
+                Reply::Shell => {
+                    if self.backend == Backend::Native { return false; }
+                    panel.source = Source::Shell;
+                }
+                Reply::Host => {
+                    if self.backend == Backend::Native && panel.source != Source::Native { return false; }
+                    let Some(raw) = decode(&self.line) else { return false; };
+                    if self.previous.is_none() { self.last_poll = now; }
+                    self.waiting = false;
+                    panel.update(raw.measure(self.previous.as_ref()), now);
+                    self.previous = Some(raw);
+                    if panel.state == State::Live { self.backoff = 2; }
+                }
+                Reply::Processes => {
+                    match stream::delivery(&self.line, self.discard, self.details.is_some(), self.process_poll) {
+                        Delivery::Drained(poll) => {
+                            self.process_pending = false;
+                            self.discard = false;
+                            self.process_poll = poll;
+                        }
+                        Delivery::Read => {
+                            if let Some(reader) = &mut self.details {
+                                if reader.ingest(&self.line, &mut panel.processes, now) {
+                                    self.process_pending = false;
+                                }
                             }
                         }
+                        Delivery::Ignore => {}
                     }
-                    Reply::Ignore => {}
                 }
-                self.line.clear();
-            } else if self.line.len() >= LINE_LIMIT {
-                return false;
-            } else {
-                self.line.push(byte);
+                Reply::Ignore => {}
             }
+            self.line.clear();
         }
         true
     }
 
+    #[unconfined]
     pub fn tick(&mut self, panel: &mut Panel, now: u64, single: bool, zoom: bool) {
         if single && (panel.state == State::Live || panel.state == State::Offline) { return; }
         if !self.running {
@@ -342,22 +379,30 @@ impl Feed {
             self.fail(panel, now, &reason);
             return;
         }
-        let details = self.process_pending || self.details.is_some() || self.process_poll >= self.window;
-        let Some(total) = crate::wire::traffic(self.traffic, got as usize, details) else {
+        let Some(total) = stream::traffic(
+            self.traffic, got as usize, self.process_pending, self.details.is_some(), self.process_poll, self.window,
+        ) else {
             self.fail(panel, now, "Too much output from sampler");
             return;
         };
         self.traffic = total;
-        if got > 0 && !self.ingest(panel, now, &buf[..got as usize]) {
+        let Some(bytes) = buf.get(..got as usize) else {
             self.fail(panel, now, "Invalid sampler record");
-        } else if (self.waiting && now >= self.timeout) ||
-                  (self.process_pending && now >= deadline(self.process_poll, CONNECT_MS)) {
-            self.fail(panel, now, "Sampler timed out");
-        } else if single && panel.state == State::Live {
-            rf_stop(self.slot);
-            self.running = false;
-        } else {
-            self.request(panel, now, zoom);
+            return;
+        };
+        if !bytes.is_empty() && !self.ingest(panel, now, bytes) {
+            self.fail(panel, now, "Invalid sampler record");
+            return;
+        }
+        match stream::after_read(
+            now, self.waiting, self.timeout, self.process_pending, self.process_poll, single, panel.state == State::Live,
+        ) {
+            Action::Timeout => self.fail(panel, now, "Sampler timed out"),
+            Action::Stop => {
+                rf_stop(self.slot);
+                self.running = false;
+            }
+            Action::Poll => self.request(panel, now, zoom),
         }
     }
 }

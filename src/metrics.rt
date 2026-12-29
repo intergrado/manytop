@@ -4,21 +4,15 @@
 use crate::cli::Target;
 use crate::cpu::{Hardware, MODEL_LIMIT};
 use crate::rates;
+use crate::stream::{self, Ticks};
 
 pub const HISTORY: usize = 480;
-use crate::records::CORE_LIMIT;
-
-#[derive(Drop, Copy, Clone)]
-pub struct Ticks {
-    total: u64,
-    idle: u64,
-}
 
 #[derive(Drop)]
 pub struct Sample {
     aggregate: Ticks,
     total_kib: u64,
-    available_kib: u64,
+    used_kib: u64,
     mem: u16,
     cpus: usize,
     hardware: Option<Hardware>,
@@ -65,7 +59,16 @@ pub enum Source {
 }
 
 impl Source {
-    pub fn label(self) -> &'static str {
+    #[total]
+    pub fn label(self) -> &'static str
+        ensures {
+            elim self [
+                types.metrics-Source.Demo ↦ result.now ≡ [ 100, 101, 109, 111 ]
+              | types.metrics-Source.Native ↦ result.now ≡ [ 110, 97, 116, 105, 118, 101 ]
+              | types.metrics-Source.Shell ↦ result.now ≡ [ 115, 104, 101, 108, 108 ]
+            ]
+        }
+    {
         match self {
             Self::Demo => "demo",
             Self::Native => "native",
@@ -113,64 +116,66 @@ impl Panel {
         self.stats = Some(stats);
     }
 
-    pub fn late(&self, now: u64, interval: u64) -> bool {
-        self.state == State::Live && crate::schedule::late(now, self.sampled_at, interval)
+    #[total]
+    pub fn late(&self, now: u64, interval: u64) -> bool
+        ensures {
+            result ≡ true ↔ (self.now.state ≡ types.metrics-State.Live) ×
+                (self.now.sampled_at + interval * 1500 + 500 < now)
+        }
+    {
+        matches!(self.state, State::Live) && crate::schedule::late(now, self.sampled_at, interval)
     }
-}
-
-pub fn counter(field: &str) -> Option<u64> {
-    crate::wire::counter(field.as_bytes())
-}
-
-fn ticks(total: &str, idle: &str) -> Option<Ticks> {
-    let (total, idle) = crate::wire::ticks(counter(total)?, counter(idle)?)?;
-    Some(Ticks { total, idle })
 }
 
 pub fn decode(line: &[u8]) -> Option<Sample> {
     let text = std::str::from_utf8(line).ok()?;
     let mut fields = text.split_ascii_whitespace();
-    let header = crate::wire::header(
-        fields.next()?.as_bytes(), fields.next()?.as_bytes(), fields.next()?.as_bytes(),
-        fields.next()?.as_bytes(), fields.next()?.as_bytes(), fields.next()?.as_bytes(),
+    let host = stream::host(
+        fields.next()?, fields.next()?, fields.next()?,
+        fields.next()?, fields.next()?, fields.next()?,
     )?;
-    let aggregate = Ticks { total: header.total, idle: header.idle };
-    let (total_kib, available_kib) = (header.memory, header.available);
-    let mem = rates::used(total_kib, available_kib)?;
-    let cpus = header.count;
     let mut cores = Vec::new();
-    for _ in 0..cpus.min(CORE_LIMIT) {
-        cores.push(ticks(fields.next()?, fields.next()?)?);
+    for _ in 0..host.pairs {
+        cores.push(stream::ticks(fields.next()?, fields.next()?)?);
     }
     let hardware = match fields.next() {
         None => None,
-        Some("CPU") => {
-            let mhz = counter(fields.next()?)?;
-            if mhz > 100_000 { return None; }
+        Some(tag) => {
+            let mhz = stream::frequency(tag, fields.next()?)?;
             let mut model = String::new();
             for word in fields {
-                if !crate::wire::fits_word(model.len(), word.len(), MODEL_LIMIT)
-                    || !crate::wire::printable(word.as_bytes()) { return None; }
-                if !model.is_empty() { model.push(' '); }
+                if stream::separator(model.len(), word, MODEL_LIMIT)? { model.push(' '); }
                 model.push_str(word);
             }
             Some(Hardware::new(&model, mhz))
         }
-        _ => return None,
     };
-    Some(Sample { aggregate, total_kib, available_kib, mem, cpus, hardware, cores })
+    Some(Sample {
+        aggregate: host.aggregate, total_kib: host.total_kib, used_kib: host.used_kib,
+        mem: host.mem, cpus: host.cpus, hardware, cores,
+    })
 }
 
-fn busy(old: Ticks, new: Ticks) -> Option<u16> {
+#[total]
+fn busy(old: Ticks, new: Ticks) -> Option<u16>
+    ensures {
+        elim result [
+            Some value ↦ (old.total < new.total) × (old.idle ≤ new.idle) × (value ≤ 1000)
+              × (value ≡ ((new.total - old.total - (new.idle - old.idle)) * 1000
+                        + (new.total - old.total) / 2) / (new.total - old.total))
+          | None ↦ (new.total ≤ old.total) ⊎ (new.idle < old.idle)
+              ⊎ (new.total - old.total < new.idle - old.idle) ⊎ (9007199254740991 < new.total - old.total)
+        ]
+    }
+{
     rates::cpu(old.total, old.idle, new.total, new.idle)
 }
 
 impl Sample {
     pub fn measure(&self, previous: Option<&Sample>) -> Stats {
-        let used_kib = self.total_kib - self.available_kib;
         let mut stats = Stats {
             cpu: None, mem: self.mem, total_kib: self.total_kib,
-            used_kib, cpus: self.cpus, hardware: self.hardware.clone(), cores: Vec::new(),
+            used_kib: self.used_kib, cpus: self.cpus, hardware: self.hardware.clone(), cores: Vec::new(),
         };
         if let Some(old) = previous {
             if old.cpus == self.cpus {
@@ -206,5 +211,5 @@ pub fn memory(stats: &Stats) -> String {
 
 pub fn available(stats: &Stats) -> String {
     let (unit, label) = if stats.total_kib >= 1_048_576 { (1_048_576, "GiB") } else { (1024, "MiB") };
-    format!("{} {label} available", amount(stats.total_kib - stats.used_kib, unit))
+    format!("{} {label} available", amount(stats.total_kib.saturating_sub(stats.used_kib), unit))
 }

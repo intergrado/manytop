@@ -29,5 +29,5 @@ pub fn check() {
     assert_eq!(terminal.wait(0, &mut keys), -1); // Failed wait.
     drop(terminal);
     assert!(Terminal::open(true).is_err());
-    crate::win_console_api::check_cleanup();
+    crate::win_kernel_api::check_cleanup();
 }

@@ -81,10 +81,9 @@ fn memory(port: u32) -> Result<Memory, &'static str> {
     // SAFETY: the count is the size of vm expressed in Mach integer words.
     let status =
         unsafe { host_statistics64(port, HOST_VM_INFO64, (&raw mut vm).cast(), &mut words) };
-    let required = offset_of!(vm_statistics64, internal_page_count) + size_of::<u32>();
-    if status != 0 || words as usize * size_of::<i32>() < required {
-        return Err("Cannot read macOS virtual memory statistics");
-    }
+    let last = offset_of!(vm_statistics64, internal_page_count);
+    crate::platform_rules::mach_buffer(status, words, last)
+        .ok_or("Cannot read macOS virtual memory statistics")?;
 
     Ok(Memory {
         bytes,
@@ -110,7 +109,9 @@ fn core_times(port: u32) -> Result<CoreTimes, &'static str> {
             &mut words,
         )
     };
-    if status != 0 || raw.is_null() || words == 0 {
+    let bytes = crate::platform_rules::mach_buffer(status, words, 0)
+        .ok_or("Cannot read macOS CPU times")?;
+    if raw.is_null() {
         return Err("Cannot read macOS CPU times");
     }
     // SAFETY: Mach returned a non-null VM allocation whose size it
@@ -121,7 +122,7 @@ fn core_times(port: u32) -> Result<CoreTimes, &'static str> {
     let result = macos::core_times(processors, ticks);
     // SAFETY: all counters were copied. Release the entire allocation,
     // including processors beyond the dashboard's visible core limit.
-    unsafe { vm_deallocate(task_self(), raw as usize, len * size_of::<i32>()) };
+    unsafe { vm_deallocate(task_self(), raw as usize, bytes) };
     result
 }
 
@@ -162,14 +163,10 @@ pub fn task(pid: i32) -> Option<Task> {
 }
 
 pub fn pids(ids: &mut [i32]) -> Result<usize, &'static str> {
-    let bytes = ids
-        .len()
-        .checked_mul(size_of::<i32>())
-        .and_then(|n| i32::try_from(n).ok())
-        .ok_or("PID buffer too large")?;
-    if bytes == 0 {
+    if ids.is_empty() {
         return Err("Cannot list macOS processes");
     }
+    let bytes = crate::platform_rules::pid_bytes(ids.len()).ok_or("PID buffer too large")?;
     // SAFETY: ids is a writable pid_t array. libproc takes bytes and
     // returns a PID count, validated by the Rattle caller before slicing.
     let count = unsafe { proc_listallpids(ids.as_mut_ptr().cast(), bytes) };
@@ -196,7 +193,7 @@ pub fn brand() -> String {
         return String::new();
     }
     let bytes = &buffer[..size];
-    let end = bytes.iter().position(|v| *v == 0).unwrap_or(bytes.len());
+    let end = crate::platform_rules::name_end(bytes);
     String::from_utf8_lossy(&bytes[..end]).into_owned()
 }
 

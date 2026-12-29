@@ -1,0 +1,539 @@
+//! Input decisions shared by the terminal adapters. Control codes and key
+//! bindings in contracts use their decimal ASCII values.
+
+#[derive(Drop)]
+pub struct View {
+    pub selected: usize,
+    pub zoom: bool,
+    pub help: bool,
+    pub frozen: bool,
+    pub process_page: usize,
+}
+
+impl View {
+    #[total]
+    pub fn new() -> Self
+        ensures {
+            (result.selected ≡ 0) × (result.zoom ≡ false) × (result.help ≡ false)
+            × (result.frozen ≡ false) × (result.process_page ≡ 0)
+        }
+    {
+        Self { selected: 0, zoom: false, help: false, frozen: false, process_page: 0 }
+    }
+
+    /// Escape or right-click closes just the top overlay.
+    #[total]
+    pub fn back(&mut self)
+        ensures {
+            (self.new.selected ≡ self.old.selected) × (self.new.frozen ≡ self.old.frozen)
+            × (self.new.help ≡ false)
+            × elim self.old.help [
+                true ↦ (self.new.zoom ≡ self.old.zoom) × (self.new.process_page ≡ self.old.process_page)
+              | false ↦ (self.new.zoom ≡ false) × elim self.old.zoom [
+                    true ↦ self.new.process_page ≡ 0
+                  | false ↦ self.new.process_page ≡ self.old.process_page
+                ]
+            ]
+        }
+    {
+        if self.help {
+            self.help = false;
+        } else if self.zoom {
+            self.zoom = false;
+            self.process_page = 0;
+        }
+    }
+}
+
+/// Decode the final byte of a complete, non-mouse control sequence.
+/// Page keys require exactly one parameter byte.
+#[total]
+pub fn csi_key(code: u8, len: usize, first: u8) -> Option<u8>
+    ensures {
+        elim result [
+            Some key ↦ ((code ≡ 65) × (key ≡ 107)) ⊎ ((code ≡ 66) × (key ≡ 106))
+                ⊎ ((code ≡ 67) × (key ≡ 108)) ⊎ (((code ≡ 68) ⊎ (code ≡ 90)) × (key ≡ 104))
+                ⊎ ((code ≡ 72) × (key ≡ 103)) ⊎ ((code ≡ 70) × (key ≡ 71))
+                ⊎ ((code ≡ 126) × (len ≡ 1) × (((first ≡ 53) × (key ≡ 91))
+                    ⊎ ((first ≡ 54) × (key ≡ 93))))
+          | None ↦ (code ≢ 65) × (code ≢ 66) × (code ≢ 67) × (code ≢ 68) × (code ≢ 90)
+                × (code ≢ 72) × (code ≢ 70)
+                × ((code ≢ 126) ⊎ (len ≢ 1) ⊎ ((first ≢ 53) × (first ≢ 54)))
+        ]
+    }
+{
+    let key = match code {
+        b'A' => b'k', b'B' => b'j', b'C' => b'l', b'D' | b'Z' => b'h',
+        b'H' => b'g', b'F' => b'G',
+        b'~' if len == 1 && first == b'5' => b'[',
+        b'~' if len == 1 && first == b'6' => b']',
+        _ => return None,
+    };
+    Some(key)
+}
+
+#[derive(Drop, Copy, Clone, PartialEq, Eq)]
+pub enum Action {
+    None, Quit, Retry, Redraw, Freeze, Interval(bool),
+}
+
+#[derive(Drop, Copy, Clone)]
+pub enum Command {
+    Send(Action),
+    Help,
+    Zoom,
+    Cycle(bool),
+    Row(bool),
+    Page(bool),
+    Scroll(bool),
+    Select(usize),
+}
+
+/// Only help, quit and redraw shortcuts are available under the help overlay.
+/// Page keys move through either processes or hosts, never both.
+#[total]
+pub fn shortcut(key: u8, help: bool, zoom: bool, count: usize) -> Command
+    ensures {
+        elim result [
+            types.Command.Send action ↦ elim action [
+                types.Action.Quit ↦ (key ≡ 113) ⊎ (key ≡ 81) ⊎ (key ≡ 3) ⊎ (key ≡ 4)
+              | types.Action.Redraw ↦ key ≡ 12
+              | types.Action.Retry ↦ (help ≡ false) × ((key ≡ 114) ⊎ (key ≡ 82))
+              | types.Action.Freeze ↦ (help ≡ false) × ((key ≡ 32) ⊎ (key ≡ 112))
+              | types.Action.Interval up ↦ (help ≡ false) × elim up [
+                    true ↦ (key ≡ 43) ⊎ (key ≡ 61)
+                  | false ↦ (key ≡ 45) ⊎ (key ≡ 95)
+                ]
+              | types.Action.None ↦ (key ≢ 113) × (key ≢ 81) × (key ≢ 3) × (key ≢ 4)
+                    × (key ≢ 12) × (key ≢ 63) × ((help ≡ true)
+                    ⊎ ((key ≢ 114) × (key ≢ 82) × (key ≢ 32) × (key ≢ 112)
+                    × (key ≢ 43) × (key ≢ 61) × (key ≢ 45) × (key ≢ 95)
+                    × (key ≢ 91) × (key ≢ 93) × (key ≢ 13) × (key ≢ 10) × (key ≢ 122)
+                    × (key ≢ 9) × (key ≢ 108) × (key ≢ 104) × (key ≢ 106) × (key ≢ 107)
+                    × (key ≢ 103) × (key ≢ 71) × ((key < 49) ⊎ (57 < key) ⊎ (count + 48 < key))))
+            ]
+          | types.Command.Help ↦ key ≡ 63
+          | types.Command.Zoom ↦ (help ≡ false) × ((key ≡ 13) ⊎ (key ≡ 10) ⊎ (key ≡ 122))
+          | types.Command.Cycle forward ↦ (help ≡ false) × elim forward [
+                true ↦ (key ≡ 9) ⊎ (key ≡ 108)
+              | false ↦ key ≡ 104
+            ]
+          | types.Command.Row down ↦ (help ≡ false) × elim down [ true ↦ key ≡ 106 | false ↦ key ≡ 107 ]
+          | types.Command.Page next ↦ (help ≡ false) × (zoom ≡ false)
+                × elim next [ true ↦ key ≡ 93 | false ↦ key ≡ 91 ]
+          | types.Command.Scroll next ↦ (help ≡ false) × (zoom ≡ true)
+                × elim next [ true ↦ key ≡ 93 | false ↦ key ≡ 91 ]
+          | types.Command.Select index ↦ (help ≡ false) × (((key ≡ 103) × (index ≡ 0))
+                ⊎ ((key ≡ 71) × (index ≡ count - 1))
+                ⊎ ((49 ≤ key) × (key ≤ 57) × (index + 49 ≡ key) × (index < count)))
+        ]
+    }
+{
+    match key {
+        b'q' | b'Q' | 3 | 4 => Command::Send(Action::Quit),
+        b'?' => Command::Help,
+        12 => Command::Send(Action::Redraw),
+        _ if help => Command::Send(Action::None),
+        b'+' | b'=' => Command::Send(Action::Interval(true)),
+        b'-' | b'_' => Command::Send(Action::Interval(false)),
+        b'[' | b']' if zoom => Command::Scroll(key == b']'),
+        b'\r' | b'\n' | b'z' => Command::Zoom,
+        b'\t' | b'l' => Command::Cycle(true),
+        b'h' => Command::Cycle(false),
+        b'j' => Command::Row(true),
+        b'k' => Command::Row(false),
+        b'1'..=b'9' if (key - b'0') as usize <= count => Command::Select((key - b'1') as usize),
+        b'g' => Command::Select(0),
+        b'G' => Command::Select(count.saturating_sub(1)),
+        b'[' | b']' => Command::Page(key == b']'),
+        b'r' | b'R' => Command::Send(Action::Retry),
+        b' ' | b'p' => Command::Send(Action::Freeze),
+        _ => Command::Send(Action::None),
+    }
+}
+
+/// Resolve navigation with display_math before committing the change.
+#[derive(Drop, Copy, Clone)]
+pub enum Change {
+    Help,
+    Zoom,
+    Select(usize),
+    Scroll(usize),
+}
+
+impl View {
+    /// A keyboard selection only resets the process page when the host changes.
+    #[total]
+    pub fn apply(&mut self, change: Change)
+        ensures {
+            (self.new.frozen ≡ self.old.frozen)
+            × elim change [
+                types.Change.Help ↦ (self.new.help ≢ self.old.help) × (self.new.zoom ≡ self.old.zoom)
+                    × (self.new.selected ≡ self.old.selected) × (self.new.process_page ≡ self.old.process_page)
+              | types.Change.Zoom ↦ (self.new.help ≡ self.old.help) × (self.new.zoom ≢ self.old.zoom)
+                    × (self.new.selected ≡ self.old.selected) × (self.new.process_page ≡ 0)
+              | types.Change.Select index ↦ (self.new.help ≡ self.old.help) × (self.new.zoom ≡ self.old.zoom)
+                    × (self.new.selected ≡ index) × (((self.old.selected ≡ index)
+                        × (self.new.process_page ≡ self.old.process_page))
+                        ⊎ ((self.old.selected ≢ index) × (self.new.process_page ≡ 0)))
+              | types.Change.Scroll page ↦ (self.new.help ≡ self.old.help) × (self.new.zoom ≡ self.old.zoom)
+                    × (self.new.selected ≡ self.old.selected) × (self.new.process_page ≡ page)
+            ]
+        }
+    {
+        match change {
+            Change::Help => self.help = !self.help,
+            Change::Zoom => {
+                self.zoom = !self.zoom;
+                self.process_page = 0;
+            }
+            Change::Select(index) => {
+                if self.selected != index { self.process_page = 0; }
+                self.selected = index;
+            }
+            Change::Scroll(page) => self.process_page = page,
+        }
+    }
+}
+
+#[derive(Drop, Copy, Clone)]
+pub enum Event {
+    Key(u8),
+    // Button code and zero-based column and row.
+    Mouse(u8, usize, usize),
+}
+
+#[derive(Drop, Copy, Clone)]
+pub struct Click {
+    pub index: usize,
+    pub x: usize,
+    pub y: usize,
+    pub at: u64,
+}
+
+#[derive(Drop, Copy, Clone)]
+pub enum Gesture {
+    Ignore,
+    Back,
+    Key(u8),
+    Pick(usize, usize, Option<Click>),
+}
+
+/// Redraw preserves a pending click. All other events consume it, including
+/// clicks outside the frame. Only a plain left press can select a host, and
+/// a bound control takes precedence even on the help overlay.
+#[total]
+pub fn gesture(event: Event, last: &mut Option<Click>, width: usize, height: usize,
+    control: Option<u8>, help: bool) -> Gesture
+    ensures {
+        elim event [
+            types.Event.Key key ↦ (result ≡ types.Gesture.Key key)
+                × (((key ≡ 12) × (last.new ≡ last.old)) ⊎ ((key ≢ 12) × (last.new ≡ None)))
+          | types.Event.Mouse button x y ↦ (last.new ≡ None) × elim result [
+                types.Gesture.Ignore ↦ (width ≤ x) ⊎ (height ≤ y)
+                    ⊎ ((button ≢ 0) × (button ≢ 2) × (button ≢ 64) × (button ≢ 65))
+                    ⊎ ((button ≡ 0) × (control ≡ None) × (help ≡ true))
+              | types.Gesture.Back ↦ (x < width) × (y < height) × (button ≡ 2)
+              | types.Gesture.Key key ↦ (x < width) × (y < height)
+                    × (((button ≡ 64) × (key ≡ 91)) ⊎ ((button ≡ 65) × (key ≡ 93))
+                        ⊎ ((button ≡ 0) × (control ≡ Some key)))
+              | types.Gesture.Pick col row previous ↦ (x < width) × (y < height) × (button ≡ 0)
+                    × (control ≡ None) × (help ≡ false)
+                    × (col ≡ x) × (row ≡ y) × (previous ≡ last.old)
+            ]
+        ]
+    }
+{
+    let (button, x, y) = match event {
+        Event::Key(key) => {
+            if key != 12 { *last = None; }
+            return Gesture::Key(key);
+        }
+        Event::Mouse(button, x, y) => (button, x, y),
+    };
+    let previous = last.take();
+    if x >= width || y >= height { return Gesture::Ignore; }
+    match button {
+        2 => Gesture::Back,
+        64 => Gesture::Key(b'['),
+        65 => Gesture::Key(b']'),
+        0 => match control {
+            Some(key) => Gesture::Key(key),
+            None => if help { Gesture::Ignore } else { Gesture::Pick(x, y, previous) },
+        },
+        _ => Gesture::Ignore,
+    }
+}
+
+impl View {
+    /// Two nearby presses on one host consume the remembered click. A single
+    /// press selects without leaving the current page or changing the zoom.
+    #[total]
+    pub fn pick(&mut self, press: Click, previous: Option<Click>, nearby: bool) -> Option<Click>
+        ensures {
+            (self.new.selected ≡ press.index) × (self.new.frozen ≡ self.old.frozen)
+            × (self.new.help ≡ self.old.help) × elim result [
+                Some saved ↦ (saved ≡ press) × (self.new.zoom ≡ self.old.zoom)
+                    × (self.new.process_page ≡ self.old.process_page)
+                    × ((nearby ≡ false) ⊎ elim previous [ None ↦ ⊤ | Some old ↦ old.index ≢ press.index ])
+              | None ↦ (self.new.zoom ≢ self.old.zoom) × (self.new.process_page ≡ 0)
+                    × (nearby ≡ true) × elim previous [ None ↦ ⊥ | Some old ↦ old.index ≡ press.index ]
+            ]
+        }
+    {
+        self.selected = press.index;
+        if let Some(last) = previous {
+            if last.index == press.index && nearby {
+                self.apply(Change::Zoom);
+                return None;
+            }
+        }
+        Some(press)
+    }
+}
+
+#[derive(Drop, Copy, Clone, PartialEq, Eq)]
+pub enum State { Plain, Escape, Csi, Legacy }
+
+/// Only a lone Escape emits a back action. An idle, partial sequence
+/// is discarded without acting on any of its bytes.
+#[total]
+pub fn expire(state: &mut State, expired: bool) -> bool
+    ensures {
+        elim expired [
+            true ↦ (state.new ≡ types.State.Plain)
+                × elim result [ true ↦ state.old ≡ types.State.Escape | false ↦ state.old ≢ types.State.Escape ]
+          | false ↦ (result ≡ false) × (state.new ≡ state.old)
+        ]
+    }
+{
+    if !expired { return false; }
+    let escape = matches!(*state, State::Escape);
+    *state = State::Plain;
+    escape
+}
+
+#[derive(Drop, Copy, Clone)]
+pub enum Step { Reset, Wait, Key, Push, Legacy, Sgr, CsiKey, Ignore }
+
+/// A byte is interpreted exactly once. Legacy reports take three bytes.
+/// In CSI mode the caller supplies the payload decision from controls;
+/// overflow and SGR releases never produce a keyboard event.
+#[total]
+pub fn advance(state: &mut State, code: u8, used: usize, mouse: bool, payload: bool) -> Step
+    ensures {
+        elim result [
+            types.Step.Reset ↦ (code ≡ 27) × (state.new ≡ types.State.Escape)
+          | types.Step.Wait ↦ ((state.old ≡ types.State.Escape) × ((code ≡ 91) ⊎ (code ≡ 79))
+                × (state.new ≡ types.State.Csi))
+                ⊎ ((state.old ≡ types.State.Csi) × (code ≡ 77) × (used ≡ 0)
+                    × (payload ≡ false) × (state.new ≡ types.State.Legacy))
+          | types.Step.Key ↦ (code ≢ 27) × (state.new ≡ types.State.Plain)
+                × ((state.old ≡ types.State.Plain)
+                    ⊎ ((state.old ≡ types.State.Escape) × (code ≢ 91) × (code ≢ 79))
+                    ⊎ ((state.old ≡ types.State.Csi) × (code < 32)))
+          | types.Step.Push ↦ (code ≢ 27) × (state.new ≡ state.old)
+                × (((state.old ≡ types.State.Legacy) × (used < 2))
+                    ⊎ ((state.old ≡ types.State.Csi) × (32 ≤ code) × (payload ≡ true)))
+          | types.Step.Legacy ↦ (code ≢ 27) × (state.old ≡ types.State.Legacy) × (2 ≤ used)
+                × (state.new ≡ types.State.Plain)
+          | types.Step.Sgr ↦ (state.old ≡ types.State.Csi) × (state.new ≡ types.State.Plain)
+                × (mouse ≡ true) × (payload ≡ false) × (code ≡ 77) × (0 < used) × (used < 32)
+          | types.Step.CsiKey ↦ (state.old ≡ types.State.Csi) × (state.new ≡ types.State.Plain)
+                × (mouse ≡ false) × (payload ≡ false) × (32 ≤ code) × (used < 32)
+                × ((code ≢ 77) ⊎ (0 < used))
+          | types.Step.Ignore ↦ (state.old ≡ types.State.Csi) × (state.new ≡ types.State.Plain)
+                × (payload ≡ false) × (32 ≤ code) × ((32 ≤ used) ⊎ ((mouse ≡ true) × (code ≢ 77)))
+        ]
+    }
+{
+    if code == 27 {
+        *state = State::Escape;
+        return Step::Reset;
+    }
+    if matches!(*state, State::Escape) && (code == b'[' || code == b'O') {
+        *state = State::Csi;
+        return Step::Wait;
+    }
+    if matches!(*state, State::Legacy) {
+        if used < 2 { return Step::Push; }
+        *state = State::Plain;
+        return Step::Legacy;
+    }
+    if !matches!(*state, State::Csi) || code < 0x20 {
+        *state = State::Plain;
+        return Step::Key;
+    }
+    if payload { return Step::Push; }
+    *state = State::Plain;
+    if used >= 32 { return Step::Ignore; }
+    if used == 0 && code == b'M' {
+        *state = State::Legacy;
+        return Step::Wait;
+    }
+    if mouse { return if code == b'M' { Step::Sgr } else { Step::Ignore }; }
+    Step::CsiKey
+}
+
+/// Reject releases and clamp the repeat count of a coalesced console
+/// record, including synthesized events with a zero repeat count.
+#[total]
+pub fn key_repeats(down: u32, key_repeat: u32) -> u32
+    ensures {
+        ((down ≡ 0) × (result ≡ 0))
+        ⊎ ((0 < down) × (0 < result) × (result ≤ 64)
+            × (((key_repeat % 65536 ≡ 0) × (result ≡ 1))
+              ⊎ (result ≡ key_repeat % 65536)
+              ⊎ ((64 < key_repeat % 65536) × (result ≡ 64))))
+    }
+{
+    if down == 0 { return 0; }
+    (key_repeat % 65536).clamp(1, 64)
+}
+
+/// Only ASCII reaches the terminal decoder. Virtual keys take priority over
+/// character data. Return the complete xterm sequence and its active length.
+#[total]
+pub fn console_key(key: u32, unicode: u32, control: bool, shift: bool) -> Option<([u8; 4], usize)>
+    ensures {
+        elim result [
+            Some seq ↦ (0 < seq.1) × (seq.1 ≤ 4)
+                × (((control ≡ true) × (seq.1 ≡ 1)
+                    × (((key ≡ 67) × (seq.0 ≡ [ 3, 0, 0, 0 ]))
+                      ⊎ ((key ≡ 68) × (seq.0 ≡ [ 4, 0, 0, 0 ]))
+                      ⊎ ((key ≡ 76) × (seq.0 ≡ [ 12, 0, 0, 0 ]))))
+                ⊎ ((key ≡ 9) × (shift ≡ true) × (seq ≡ ([ 27, 91, 90, 0 ], 3)))
+                ⊎ ((key ≡ 9) × (shift ≡ false) × (seq ≡ ([ 9, 0, 0, 0 ], 1)))
+                ⊎ ((key ≡ 27) × (seq ≡ ([ 27, 0, 0, 0 ], 1)))
+                ⊎ ((key ≡ 13) × (seq ≡ ([ 13, 0, 0, 0 ], 1)))
+                ⊎ ((key ≡ 38) × (seq ≡ ([ 27, 91, 65, 0 ], 3)))
+                ⊎ ((key ≡ 40) × (seq ≡ ([ 27, 91, 66, 0 ], 3)))
+                ⊎ ((key ≡ 39) × (seq ≡ ([ 27, 91, 67, 0 ], 3)))
+                ⊎ ((key ≡ 37) × (seq ≡ ([ 27, 91, 68, 0 ], 3)))
+                ⊎ ((key ≡ 36) × (seq ≡ ([ 27, 91, 72, 0 ], 3)))
+                ⊎ ((key ≡ 35) × (seq ≡ ([ 27, 91, 70, 0 ], 3)))
+                ⊎ ((key ≡ 33) × (seq ≡ ([ 27, 91, 53, 126 ], 4)))
+                ⊎ ((key ≡ 34) × (seq ≡ ([ 27, 91, 54, 126 ], 4)))
+                ⊎ ((key ≡ 107) × (seq ≡ ([ 43, 0, 0, 0 ], 1)))
+                ⊎ ((key ≡ 109) × (seq ≡ ([ 45, 0, 0, 0 ], 1)))
+                ⊎ (((control ≡ false) ⊎ ((key ≢ 67) × (key ≢ 68) × (key ≢ 76)))
+                    × (key ≢ 9) × (key ≢ 27) × (key ≢ 13) × ((key < 33) ⊎ (40 < key))
+                    × (key ≢ 107) × (key ≢ 109) × (0 < unicode) × (unicode ≤ 127)
+                    × (seq ≡ ([ unicode, 0, 0, 0 ], 1))))
+          | None ↦ ((control ≡ false) ⊎ ((key ≢ 67) × (key ≢ 68) × (key ≢ 76)))
+                × (key ≢ 9) × (key ≢ 27) × (key ≢ 13) × ((key < 33) ⊎ (40 < key))
+                × (key ≢ 107) × (key ≢ 109) × ((unicode ≡ 0) ⊎ (127 < unicode))
+        ]
+    }
+{
+    let ascii = match key {
+        0x43 if control => 3,
+        0x44 if control => 4,
+        0x4c if control => 12,
+        0x09 if shift => return Some(([27, b'[', b'Z', 0], 3)),
+        0x09 => b'\t',
+        0x1b => 27,
+        0x0d => b'\r',
+        0x26 => return Some(([27, b'[', b'A', 0], 3)),
+        0x28 => return Some(([27, b'[', b'B', 0], 3)),
+        0x27 => return Some(([27, b'[', b'C', 0], 3)),
+        0x25 => return Some(([27, b'[', b'D', 0], 3)),
+        0x24 => return Some(([27, b'[', b'H', 0], 3)),
+        0x23 => return Some(([27, b'[', b'F', 0], 3)),
+        0x21 => return Some((*b"\x1b[5~", 4)),
+        0x22 => return Some((*b"\x1b[6~", 4)),
+        0x6b => b'+',
+        0x6d => b'-',
+        _ if (1..=127).contains(&unicode) => unicode as u8,
+        _ => return None,
+    };
+    Some(([ascii, 0, 0, 0], 1))
+}
+
+/// Windows reports signed buffer positions. The xterm stream uses
+/// one-based coordinates relative to the visible window.
+#[total]
+pub fn console_offset(at: i16, first: i16, last: i16) -> Option<u32>
+    ensures {
+        elim result [
+            Some offset ↦ (first ≤ℤ at) × (at ≤ℤ last) × (0 < offset) × (offset ≤ 65536)
+                × (first +ℤ pos offset ≡ at +ℤ pos 1)
+          | None ↦ (at <ℤ first) ⊎ (last <ℤ at)
+        ]
+    }
+{
+    if at < first || at > last { return None; }
+    Some((at as i32 - first as i32 + 1) as u32)
+}
+
+/// A double-click is the second press even if a release was lost.
+/// For a wheel event interpret the high word as a signed delta.
+#[total]
+pub fn console_button(flags: u32, state: u32, pressed: u32, modified: bool) -> Option<u8>
+    ensures {
+        elim result [
+            Some button ↦ (modified ≡ false)
+                × (((flags ≡ 4) × (((65536 ≤ state) × (state < 2147483648) × (button ≡ 64))
+                    ⊎ ((2147483648 ≤ state) × (button ≡ 65))))
+                  ⊎ ((flags ≡ 0) × (((pressed ≡ 1) × (button ≡ 0)) ⊎ ((pressed ≡ 2) × (button ≡ 2))))
+                  ⊎ ((flags ≡ 2) × (((state % 65536 ≡ 1) × (button ≡ 0))
+                    ⊎ ((state % 65536 ≡ 2) × (button ≡ 2)))))
+          | None ↦ (modified ≡ true) ⊎ ((flags ≢ 0) × (flags ≢ 2) × (flags ≢ 4))
+                ⊎ ((flags ≡ 4) × (state < 65536))
+                ⊎ ((flags ≡ 0) × (pressed ≢ 1) × (pressed ≢ 2))
+                ⊎ ((flags ≡ 2) × (state % 65536 ≢ 1) × (state % 65536 ≢ 2))
+        ]
+    }
+{
+    if modified { return None; }
+    let buttons = match flags {
+        0 => pressed,
+        2 => state % 65536,
+        4 => {
+            if state < 65536 { return None; }
+            return Some(if state < 0x8000_0000 { 64 } else { 65 });
+        }
+        _ => return None,
+    };
+    match buttons {
+        1 => Some(0),
+        2 => Some(2),
+        _ => None,
+    }
+}
+
+/// Parse button, column and row together so that every byte belongs to
+/// exactly one field or is one of the two required delimiters.
+#[total]
+pub fn sgr_fields(payload: &[u8]) -> Option<[u64; 3]>
+    ensures {
+        (result ≡ specs.report payload.now)
+        × elim result [
+            None ↦ ⊤
+          | Some values ↦ (a : ℕ) × (b : ℕ) × (c : ℕ) × (values ≡ [ a, b, c ])
+                × (a ≤ 99999) × (b ≤ 99999) × (c ≤ 99999)
+        ]
+    }
+{
+    let mut separators = 0usize;
+    let mut digits = 0usize;
+    let mut a = 0u64;
+    let mut b = 0u64;
+    let mut value = 0u64;
+    for &c in payload {
+        if c == b';' {
+            if digits == 0 || separators >= 2 { return None; }
+            separators += 1;
+            a = b;
+            b = value;
+            value = 0;
+            digits = 0;
+        } else {
+            if !(b'0'..=b'9').contains(&c) || digits >= 5 { return None; }
+            value = value * 10 + (c - b'0') as u64;
+            digits += 1;
+        }
+    }
+    if separators != 2 || digits == 0 { return None; }
+    Some([a, b, value])
+}

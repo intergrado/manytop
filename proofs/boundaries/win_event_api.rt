@@ -1,0 +1,10 @@
+//! Event ownership, signaling and cleanup are outside the consumer proof.
+//! No assumed relationship between event identity and the returned number.
+#[derive(Drop)]
+pub struct Event(usize);
+
+unsafe extern "Rattle" {
+    pub safe fn create_event() -> Result<Event, ()>;
+    pub safe fn signal(event: &Event);
+    pub safe fn raw_event(event: &Event) -> usize;
+}

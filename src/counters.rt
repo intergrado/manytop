@@ -74,7 +74,7 @@ pub fn process_records(mut sample: Processes, out: &mut String) -> Result<(), &'
         if !proc_rules::native_row_ok(previous, row.pid, row.threads, row.state as u32, counters, MAX_COUNTER) {
             continue;
         }
-        if count == ROW_LIMIT {
+        if count >= ROW_LIMIT {
             sample.truncated = true;
             break;
         }
@@ -101,7 +101,7 @@ pub fn process_records(mut sample: Processes, out: &mut String) -> Result<(), &'
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::records::CORE_LIMIT;
+    use crate::proc_rules::CORE_LIMIT;
     use crate::process::{List, Reader};
 
     #[test]

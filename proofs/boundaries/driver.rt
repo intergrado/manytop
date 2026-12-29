@@ -1,0 +1,62 @@
+//! Portable worker boundary. Child ownership, process launch, I/O and
+//! teardown belong to the native driver. No return values are specified.
+use std::io;
+
+pub struct Child(usize);
+pub struct Input(usize);
+pub struct Output(usize);
+
+unsafe extern "Rattle" {
+    #[unconfined]
+    safe fn release_output(handle: &mut Output);
+    #[unconfined]
+    safe fn release_input(handle: &mut Input);
+    #[unconfined]
+    safe fn release_child(handle: &mut Child);
+    #[unconfined]
+    pub safe fn rf_clock_ticks() -> i64;
+    #[unconfined]
+    pub safe fn rf_page_bytes() -> i64;
+    #[unconfined]
+    pub safe fn launch<'a>(program: &str, args: impl Iterator<Item = &'a str> + Drop)
+        -> io::Result<(Child, Input, Output, Output)>;
+    #[unconfined]
+    safe fn read(pipe: &mut Output, bytes: &mut [u8]) -> io::Result<usize>;
+    #[unconfined]
+    safe fn write_all(pipe: &mut Input, bytes: &[u8]) -> io::Result<()>;
+}
+
+impl io::Read for Output {
+    #[unconfined]
+    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+        read(self, bytes)
+    }
+}
+
+impl Input {
+    #[unconfined]
+    pub fn write_all(&mut self, bytes: &[u8]) -> io::Result<()> {
+        write_all(self, bytes)
+    }
+}
+
+impl Drop for Child {
+    #[unconfined]
+    fn drop(&mut self) {
+        release_child(self)
+    }
+}
+
+impl Drop for Input {
+    #[unconfined]
+    fn drop(&mut self) {
+        release_input(self)
+    }
+}
+
+impl Drop for Output {
+    #[unconfined]
+    fn drop(&mut self) {
+        release_output(self)
+    }
+}

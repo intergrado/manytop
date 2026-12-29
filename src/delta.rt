@@ -2,13 +2,10 @@
 //! the previous snapshot, indexed from zero. New or changed rows are sent
 //! whole. A missing row is gone. Never infer identity from a PID alone.
 use crate::proc_rules::{self, Run, Step};
+use crate::stream::pid;
 use std::fmt::Write;
 
 const INVALID: &str = "cannot encode process changes";
-
-fn pid(line: &str) -> Option<u64> {
-    crate::wire::counter(line.strip_prefix("TPR ")?.split_once(' ')?.0.as_bytes())
-}
 
 fn flush(out: &mut String, run: &mut Run) -> Result<(), &'static str> {
     if run.count > 0 {

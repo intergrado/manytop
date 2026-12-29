@@ -1,0 +1,10 @@
+//! The session belongs to thread-local storage. Check the callback for
+//! any valid session slot. Initialization and at-exit destruction are outside.
+use crate::runtime::Session;
+
+unsafe extern "Rattle" {
+    #[unconfined]
+    pub safe fn rf_now() -> u64;
+    #[unconfined]
+    pub safe fn with_session(f: impl FnOnce(&mut Option<Session>) -> i32 + Unconditional + Drop) -> i32;
+}

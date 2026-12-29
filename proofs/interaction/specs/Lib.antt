@@ -1,0 +1,18 @@
+-- An SGR press has exactly three nonempty decimal fields separated by
+-- semicolons. Leading zeroes count toward the five-digit limit.
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌
+from RattleGenerated.Prelude use Option, Some, None
+from native.Bool use eqb, ltb
+from std.Bool use cond, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+
+abbrev pub fields : List ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Option (List ℕ)
+fields [] n a b k value = cond (eqb n 2 && ltb 0 k) (Some [ a, b, value ]) None
+fields (c ∷ rest) n a b k value =
+  cond (eqb c 59)
+    (cond (eqb k 0 || ltb 1 n) None (fields rest (n + 1) b value 0 0))
+    (cond (ltb c 48 || ltb 57 c || ltb 4 k) None
+      (fields rest n a b (k + 1) (value * 10 + (c - 48))))
+
+abbrev pub report : List ℕ → Option (List ℕ)
+report bytes = fields bytes 0 0 0 0 0

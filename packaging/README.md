@@ -44,7 +44,7 @@ The following additional targets apply to the x86-64 Linux distribution.
 
 The Rattle tests run deterministic sampler and console fixtures and exercise the threaded runtime with a live local collector. They also generate objects for the production macOS and Windows modules and check the imported symbols. Linux cannot run those OS calls. Native tests exercise the real system libraries, compare process CPU time with a controlled workload and verify console controls.
 
-Run `make proof-inventory` for the fast manifest check and `make proof` for formal verification. The first verification downloads the pinned Bazel version and Rattle sources into the local cache. Allow several minutes and several GiB. [Proof coverage](../proofs/README.md) describes the seven independent libraries, the properties checked and the unverified parts of the application. The executable links with `--unproved`. See [Rattle's limitations](https://github.com/anthropics/rattle/blob/main/rattle/README.md#limitations).
+Run `make proof-inventory` for the fast manifest check and `make proof` for formal verification. The first verification downloads the pinned Bazel version and Rattle sources into the local cache. Allow time to build Rattle’s standard library and reserve 16 GiB of disk for the toolchain and cache. [Proof coverage](../proofs/README.md) describes the twelve contract libraries and four application checks, the properties checked and the unverified parts of the application. The executable links with `--unproved`. See [Rattle's limitations](https://github.com/anthropics/rattle/blob/main/rattle/README.md#limitations).
 
 ## Make the x86-64 Linux packages
 
@@ -92,7 +92,7 @@ podman pull docker.io/library/alpine:latest
 make test-packages
 ```
 
-This rebuilds the release, installs via DNF, APT and pacman, and extracts the portable archive on Alpine. Each test checks the installed binary and license hashes, bundled notices, version, local CPU and memory report, demo and collector protocol. It also compares each installed completion script with the executable's output. Package tests then remove ManyTop and check that the executable, license and scripts are gone. Run `tests/packages.sh dist 0.12.0` to test the existing artifacts without rebuilding.
+This rebuilds the release, installs via DNF, APT and pacman, and extracts the portable archive on Alpine. Each test checks the installed binary and license hashes, bundled notices, version, local CPU and memory report, demo and collector protocol. It also compares each installed completion script with the executable's output. Package tests then remove ManyTop and check that the executable, license and scripts are gone. Run `tests/packages.sh dist 0.13.0` to test the existing artifacts without rebuilding.
 
 ## Build the complete release
 

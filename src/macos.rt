@@ -1,7 +1,8 @@
 //! Interpret Mach, libproc and IOReport counters without holding OS handles.
 use crate::counters::{Host, Process, Processes};
 use crate::macos_api as api;
-use crate::sampling;
+use crate::{platform_rules, sampling};
+pub use crate::platform_rules::active_state;
 
 // Collect more PIDs than the wire limit because some tasks are protected.
 const PID_CAPACITY: usize = 131_072;
@@ -38,8 +39,7 @@ pub fn core_times(processors: u32, ticks: &[u32]) -> Result<Vec<(u64, u64)>, &'s
     }
     let mut cores = Vec::with_capacity(processors as usize);
     for cpu in ticks.chunks(api::STATES) {
-        let total: u64 = cpu.iter().map(|&v| v as u64).sum();
-        cores.push((total, cpu[api::IDLE] as u64));
+        cores.push(platform_rules::mach_ticks(cpu, api::IDLE).ok_or("Invalid macOS CPU count")?);
     }
     Ok(cores)
 }
@@ -78,7 +78,7 @@ fn process(pid: i32, base: &Timebase) -> Option<Process> {
     let task = api::task(pid)?;
     let threads = sampling::mach_threads(pid, task.pid, task.threads)?;
     let name = if task.name[0] == 0 { &task.command[..] } else { &task.name[..] };
-    let end = name.iter().position(|&b| b == 0).unwrap_or(name.len());
+    let end = platform_rules::name_end(name);
     let state = match task.status {
         api::SIDL => 'I',
         api::SRUN if task.running > 0 => 'R',
@@ -124,7 +124,31 @@ pub fn cpu_model() -> String {
 // each active DVFS state contributes its residency to both counters.
 pub type Frequencies = Vec<(u64, u64, u64)>;
 
-pub fn clock_delta(previous: &Frequencies, current: &Frequencies) -> Option<u64> {
+// Even a failed read must replace the baseline. This prevents a later
+// sample from combining counters across a gap in the stream.
+pub fn record_clock(previous: &mut Option<Frequencies>, next: Option<Frequencies>) -> Option<u64>
+    ensures {
+        (previous.new ≡ next)
+        × (elim result [
+            Some mhz ↦ (0 < mhz) × (mhz ≤ 20000)
+                × (previous.old ≢ None) × (next ≢ None)
+          | None ↦ ⊤
+        ])
+    }
+{
+    let prior = std::mem::replace(previous, next)?;
+    clock_delta(&prior, previous.as_ref()?)
+}
+
+pub fn clock_delta(previous: &Frequencies, current: &Frequencies) -> Option<u64>
+    ensures {
+        elim result [
+            Some mhz ↦ (0 < mhz) × (mhz ≤ 20000)
+                × (length previous.now ≡ length current.now)
+          | None ↦ ⊤
+        ]
+    }
+{
     if previous.len() != current.len() { return None; }
     let mut sample = (0, 0);
     for (&old, &new) in previous.iter().zip(current) {
@@ -145,10 +169,11 @@ impl IntelCounters {
         Self { cores: std::collections::BTreeMap::new() }
     }
 
-    pub fn record(&mut self, key: &str, read: &impl Fn() -> i64) -> Option<()> {
+    pub fn record<F: Fn() -> i64 + Unconditional + Drop>(&mut self, key: &str, read: &F) -> Option<()> {
         let Some((kind, core)) = key.rsplit_once(' ') else { return Some(()); };
         if !matches!(kind, "MSR_IA32_ACNT" | "MSR_IA32_MCNT") { return Some(()); }
-        let pair = self.cores.entry(core.parse::<u32>().ok()?).or_insert((None, None));
+        let id = platform_rules::unsigned(core.as_bytes(), u32::MAX as u64)?;
+        let pair = self.cores.entry(id as u32).or_insert((None, None));
         let slot = if kind == "MSR_IA32_ACNT" { &mut pair.0 } else { &mut pair.1 };
         if slot.is_some() { return None; }
         *slot = Some(u64::try_from(read()).ok()?);
@@ -173,23 +198,12 @@ pub fn table_khz(bytes: &[u8]) -> Option<Vec<u64>> {
     let mut hz = false;
     let mut last = 0;
     for row in bytes.chunks(8) {
-        let value = u32::from_le_bytes([row[0], row[1], row[2], row[3]]);
+        let value = platform_rules::voltage_word(row)?;
         if table.is_empty() { hz = value >= 100_000_000; }
         last = sampling::voltage_khz(value, hz, last)?;
         table.push(last);
     }
     Some(table)
-}
-
-// Only active residency contributes. Match the voltage index to the
-// hardware table rather than guessing how many sleep states come first.
-pub fn active_state(label: &str, index: usize) -> Option<bool> {
-    if matches!(label, "IDLE" | "DOWN" | "OFF") { return Some(false); }
-    let (voltage, perf) = label.strip_prefix('V')?.split_once('P')?;
-    if voltage.parse::<usize>().ok()? != index || perf.parse::<usize>().is_err() {
-        return None;
-    }
-    Some(true)
 }
 
 pub fn frequency_mhz() -> Option<u64> {

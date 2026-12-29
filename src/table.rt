@@ -5,6 +5,7 @@ use crate::layout::Rect;
 use crate::process::List;
 
 pub fn split(r: Rect) -> (Rect, Option<Rect>) {
+    if !crate::drawing::region(r.x, r.y, r.w, r.h) { return (r, None); }
     match pane_split(r.w, r.h) {
         Some((true, w, rest)) => (Rect { w, ..r }, Some(Rect { x: r.x + w + 1, w: rest, ..r })),
         Some((false, h, rest)) => (Rect { h, ..r }, Some(Rect { y: r.y + h, h: rest, ..r })),
@@ -20,6 +21,7 @@ fn size(kib: u64) -> String {
 }
 
 pub fn draw(c: &mut Canvas, r: Rect, list: &List, page: usize, frozen: bool) {
+    if !crate::drawing::region(r.x, r.y, r.w, r.h) || r.h < 4 || r.w < 20 { return; }
     c.frame(r, SURFACE, EDGE);
     let x = r.x + 2;
     let end = r.x + r.w - 2;
@@ -45,9 +47,9 @@ pub fn draw(c: &mut Canvas, r: Rect, list: &List, page: usize, frozen: bool) {
     let state_at = thread_end.saturating_sub(10);
     let name = x + if pid { 9 } else { 0 };
     let name_end = if state { state_at - 2 } else if threads { thread_end - 9 }
-        else if rss { rss_end - 11 } else { cpu_end - 12 };
+        else if rss { rss_end - 11 } else { cpu_end.saturating_sub(12) };
     if pid { c.right(x + 7, y, "PID", DIM | BOLD); }
-    c.clipped(name, y, name_end - name, "COMMAND", SOFT | BOLD);
+    c.clipped(name, y, name_end.saturating_sub(name), "COMMAND", SOFT | BOLD);
     if state { c.put(state_at, y, 'S', DIM | BOLD); }
     if threads { c.right(thread_end, y, "THREADS", DIM | BOLD); }
     if rss { c.right(rss_end, y, "RSS", RAM | BOLD); }
@@ -60,6 +62,7 @@ pub fn draw(c: &mut Canvas, r: Rect, list: &List, page: usize, frozen: bool) {
     }
     let top = list.rows[0].cpu.unwrap_or(0).max(1000);
     for (i, row) in list.rows[start..limit].iter().enumerate() {
+        if i >= capacity { break; }
         let line = y + 1 + i;
         if i % 2 == 0 {
             c.fill(Rect { x: x - 1, y: line, w: width + 2, h: 1 }, ACTIVE);
@@ -67,7 +70,7 @@ pub fn draw(c: &mut Canvas, r: Rect, list: &List, page: usize, frozen: bool) {
         let busy = row.cpu.unwrap_or(0);
         let shade = if busy >= 1000 { WARN } else if busy > 0 { CPU } else { DIM };
         if pid { c.right(x + 7, line, &row.pid.to_string(), DIM); }
-        c.clipped(name, line, name_end - name, &row.name, if busy > 0 { TEXT | BOLD } else { SOFT });
+        c.clipped(name, line, name_end.saturating_sub(name), &row.name, if busy > 0 { TEXT | BOLD } else { SOFT });
         if state {
             c.text(state_at, line, &row.state, if row.state == "R" { GOOD } else { DIM });
         }

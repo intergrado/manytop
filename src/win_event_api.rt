@@ -1,0 +1,26 @@
+//! Own the auto-reset event until the last waker drops it. The raw handle
+//! cannot be adopted by a caller or copied into a second owner.
+use crate::win_console_api::new_wake_handle;
+use crate::win_kernel_api::{CloseHandle, SetEvent};
+use std::ffi::c_void;
+
+pub struct Event(usize);
+
+pub fn create_event() -> Result<Event, ()> {
+    let raw = new_wake_handle();
+    if raw == 0 { Err(()) } else { Ok(Event(raw)) }
+}
+
+pub fn raw_event(event: &Event) -> usize { event.0 }
+
+pub fn signal(event: &Event) {
+    // SAFETY: the caller holds the event open for the entire call.
+    unsafe { SetEvent(event.0) };
+}
+
+impl Drop for Event {
+    fn drop(&mut self) {
+        // SAFETY: only create_event constructs this unique owner.
+        unsafe { CloseHandle(self.0 as *mut c_void) };
+    }
+}

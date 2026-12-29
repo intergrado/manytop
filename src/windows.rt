@@ -2,9 +2,26 @@
 use crate::counters::{Host, Process, Processes};
 use crate::sampling;
 use crate::windows_api as api;
+use core::num::{MaybeNan, casts::FloatCast};
 
 const CPU_ERROR: &str = "Cannot read Windows processor counters";
 const PROCESS_ERROR: &str = "Cannot enumerate Windows processes";
+
+// Registry and PDH paths include a trailing UTF-16 zero.
+pub fn wide(text: &str) -> Vec<u16>
+    ensures {
+        (units : List ℕ) × (result ≡ units ++ [ 0 ])
+    }
+{
+    let mut result: Vec<u16> = text.encode_utf16().collect();
+    result.push(0);
+    result
+}
+
+pub fn name_from_buffer(name: &[u16]) -> String {
+    let end = name.iter().position(|&c| c == 0).unwrap_or(name.len());
+    String::from_utf16_lossy(&name[..end])
+}
 
 pub fn cpu_model() -> String {
     api::processor_name().trim().to_string()
@@ -28,8 +45,11 @@ pub fn clock_mhz(power: &[api::Power], performance: Option<f64>) -> Option<u64> 
     }
     // An absent entry (e.g. after CPU hotplug) would bias the average.
     if let Some(percent) = performance.filter(|_| nominal.1 == count) {
-        let mhz = nominal.0 as f64 * percent / (count as f64 * 100.0);
-        if (1.0..=100_000.0).contains(&mhz) { return Some((mhz + 0.5) as u64); }
+        // PDH can supply a NaN. Use the same IEEE arithmetic as the native
+        // build and reject non-finite results before rounding.
+        let sum: MaybeNan<f64> = nominal.0.cast();
+        let mhz = sum * MaybeNan::new(percent) / MaybeNan::new(count as f64 * 100.0);
+        if mhz >= 1.0 && mhz <= 100_000.0 { return Some((mhz + 0.5).cast()); }
     }
     // Before the second reading, or when PDH is unavailable, use only
     // current_mhz. A nominal frequency by itself is never a live reading.

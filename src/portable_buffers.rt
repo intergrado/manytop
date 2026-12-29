@@ -1,0 +1,32 @@
+//! The baseline compiler requires explicit pointer and length arguments
+//! for the four slice signatures in buffers.rt.
+unsafe extern "C" {
+    #[link_name = "gethostname"]
+    fn gethostname_raw(dst: *mut u8, size: usize) -> i32;
+    #[link_name = "rf_start"]
+    fn start(slot: usize, args: *const u8, size: usize) -> i32;
+    #[link_name = "rf_read"]
+    fn read(slot: usize, stream: i32, dst: *mut u8, size: usize) -> i32;
+    #[link_name = "rf_wait"]
+    fn wait(timeout: i32, dst: *mut u8, size: usize) -> i32;
+}
+
+pub fn gethostname(bytes: &mut [u8]) -> i32 {
+    // SAFETY: the OS writes at most the length of this owned buffer.
+    unsafe { gethostname_raw(bytes.as_mut_ptr(), bytes.len()) }
+}
+
+pub fn rf_start(slot: usize, args: &[u8]) -> i32 {
+    // SAFETY: start checks the supplied length and never retains the slice.
+    unsafe { start(slot, args.as_ptr(), args.len()) }
+}
+
+pub fn rf_read(slot: usize, stream: i32, dst: &mut [u8]) -> i32 {
+    // SAFETY: read writes at most dst.len() bytes during the borrow.
+    unsafe { read(slot, stream, dst.as_mut_ptr(), dst.len()) }
+}
+
+pub fn rf_wait(timeout: i32, dst: &mut [u8]) -> i32 {
+    // SAFETY: wait writes at most dst.len() bytes during the borrow.
+    unsafe { wait(timeout, dst.as_mut_ptr(), dst.len()) }
+}

@@ -260,9 +260,8 @@ impl Monitor {
                         for i in 0..n {
                             let state = string(name(ch, i), &mut buf)?;
                             if macos::active_state(state, index)? {
-                                let time = u64::try_from(residency(ch, i)).ok()?;
-                                counters.push((*table.get(index)?, time, time));
-                                index += 1;
+                                let time = residency(ch, i);
+                                counters.push(crate::platform_rules::residency(table, &mut index, time)?);
                             }
                         }
                         if index != table.len() {
@@ -290,7 +289,8 @@ unsafe fn string(value: Ref, buf: &mut [u8]) -> Option<&str> {
     {
         return None;
     }
-    std::str::from_utf8(buf.split(|&v| v == 0).next()?).ok()
+    let end = crate::platform_rules::name_end(buf);
+    std::str::from_utf8(&buf[..end]).ok()
 }
 
 thread_local! {
@@ -302,7 +302,6 @@ pub fn sample_frequency() -> Option<u64> {
         let mut state = cell.try_borrow_mut().ok()?;
         let monitor = state.as_mut()?;
         let next = monitor.read();
-        let prior = std::mem::replace(&mut monitor.previous, next)?;
-        macos::clock_delta(&prior, monitor.previous.as_ref()?)
+        macos::record_clock(&mut monitor.previous, next)
     })
 }

@@ -9,7 +9,7 @@ compiler=$(realpath "${RATTLE:-$dest/rattle}")
 mkdir -p "$base"
 scratch=$(mktemp -d "$base/mac-bindings.XXXXXXXX")
 trap 'rm -rf -- "$scratch"' EXIT
-for module in proc_rules sampling schedule wire sampler counters records rates process metrics cpu stdio unix_terminal macos macos_api macos_frequency; do
+for module in platform_rules stream proc_rules sampling schedule wire sampler counters records rates process metrics cpu stdio unix_calls unix_terminal macos macos_api macos_frequency; do
     ln -s "$project/src/$module.rt" "$scratch/$module.rt"
 done
 ln -s "$project/tests/fixtures/macos_native.rt" "$scratch/macos_native.rt"

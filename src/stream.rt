@@ -1,0 +1,485 @@
+//! Request dispatch and state transitions for the collector and console.
+//! The contracts spell out the ASCII wire bytes independently of Rust text.
+use crate::{proc_rules, rates, schedule, wire};
+
+#[derive(Drop, Copy, Clone)]
+pub enum Mode { Stream, Hardware, Sample, Protocol, Help }
+
+#[total]
+pub fn mode(arg: Option<&str>) -> Option<Mode>
+    ensures {
+        elim arg [
+            None ↦ result ≡ Some types.stream-Mode.Stream
+          | Some text ↦ elim result [
+                Some m ↦ elim m [
+                    types.stream-Mode.Stream ↦ ⊥
+                  | types.stream-Mode.Hardware ↦ text.now ≡ [ 45, 45, 104, 97, 114, 100, 119, 97, 114, 101 ]
+                  | types.stream-Mode.Sample ↦ text.now ≡ [ 45, 45, 111, 110, 99, 101 ]
+                  | types.stream-Mode.Protocol ↦ text.now ≡ [ 45, 45, 112, 114, 111, 116, 111, 99, 111, 108 ]
+                  | types.stream-Mode.Help ↦ (text.now ≡ [ 45, 104 ]) ⊎ (text.now ≡ [ 45, 45, 104, 101, 108, 112 ])
+                ]
+              | None ↦ (text.now ≢ [ 45, 45, 104, 97, 114, 100, 119, 97, 114, 101 ])
+                  × (text.now ≢ [ 45, 45, 111, 110, 99, 101 ])
+                  × (text.now ≢ [ 45, 45, 112, 114, 111, 116, 111, 99, 111, 108 ])
+                  × (text.now ≢ [ 45, 104 ]) × (text.now ≢ [ 45, 45, 104, 101, 108, 112 ])
+            ]
+        ]
+    }
+{
+    let Some(text) = arg else { return Some(Mode::Stream); };
+    let bytes = text.as_bytes();
+    if bytes == b"--hardware" { return Some(Mode::Hardware); }
+    if bytes == b"--once" { return Some(Mode::Sample); }
+    if bytes == b"--protocol" { return Some(Mode::Protocol); }
+    if bytes == b"-h" || bytes == b"--help" { return Some(Mode::Help); }
+    None
+}
+
+#[derive(Drop, Copy, Clone)]
+pub enum Request { Host, Full, Delta, Forget }
+
+/// A delta request without a baseline must receive a full snapshot.
+#[total]
+pub fn request(command: u8, baseline: bool) -> Option<Request>
+    ensures {
+        elim result [
+            Some op ↦ elim op [
+                types.stream-Request.Host ↦ command ≡ 103
+              | types.stream-Request.Full ↦ (command ≡ 112) ⊎ ((command ≡ 100) × (baseline ≡ false))
+              | types.stream-Request.Delta ↦ (command ≡ 100) × (baseline ≡ true)
+              | types.stream-Request.Forget ↦ command ≡ 120
+            ]
+          | None ↦ (command ≢ 103) × (command ≢ 112) × (command ≢ 100) × (command ≢ 120)
+        ]
+    }
+{
+    match command {
+        b'g' => Some(Request::Host),
+        b'd' if baseline => Some(Request::Delta),
+        b'p' | b'd' => Some(Request::Full),
+        b'x' => Some(Request::Forget),
+        _ => None,
+    }
+}
+
+pub const LINE_LIMIT: usize = 8192;
+
+#[derive(Drop, Copy, Clone)]
+pub enum Frame { More, Complete(usize), Overflow }
+
+/// A terminator does not count towards the payload limit. Strip exactly
+/// one final CR, never an embedded CR or a byte of the next record.
+#[total]
+pub fn frame(line: &[u8], byte: u8) -> Frame
+    ensures {
+        elim result [
+            types.stream-Frame.More ↦ (byte ≢ 10) × (length line.now + 1 ≤ 8192)
+          | types.stream-Frame.Overflow ↦ (byte ≢ 10) × (8192 ≤ length line.now)
+          | types.stream-Frame.Complete size ↦ (byte ≡ 10) × (size ≤ length line.now)
+                × (((size + 1 ≡ length line.now) × (drop size line.now ≡ [ 13 ]))
+                    ⊎ ((size ≡ length line.now) × (drop (size - 1) line.now ≢ [ 13 ])))
+        ]
+    }
+{
+    if byte == b'\n' {
+        let n = line.len();
+        if n != 0 && &line[n - 1..] == b"\r" { return Frame::Complete(n - 1); }
+        return Frame::Complete(n);
+    }
+    if line.len() >= LINE_LIMIT { Frame::Overflow } else { Frame::More }
+}
+
+#[derive(Drop, Copy, Clone)]
+pub enum Zoom { Start(u64), Close(bool, bool), Hold }
+
+/// Reopening a pane while a previous reply is outstanding preserves its
+/// timeout. Closing it only sends a forget command to a native collector.
+#[total]
+pub fn zoom(visible: bool, active: bool, ready: bool, pending: bool, poll: u64, native: bool) -> Zoom
+    ensures {
+        elim result [
+            types.stream-Zoom.Start next ↦ (visible ≡ true) × (active ≡ false) × (ready ≡ true)
+                × elim pending [ true ↦ next ≡ poll | false ↦ next ≡ 0 ]
+          | types.stream-Zoom.Close forget discard ↦ (visible ≡ false) × (active ≡ true)
+                × (forget ≡ native) × (discard ≡ pending)
+          | types.stream-Zoom.Hold ↦ ((visible ≡ true) × ((active ≡ true) ⊎ (ready ≡ false)))
+                ⊎ ((visible ≡ false) × (active ≡ false))
+        ]
+    }
+{
+    if visible && !active && ready { return Zoom::Start(if pending { poll } else { 0 }); }
+    if !visible && active { return Zoom::Close(native, pending); }
+    Zoom::Hold
+}
+
+#[derive(Drop, Copy, Clone)]
+pub enum Delivery { Ignore, Read, Drained(u64) }
+
+/// A discarded snapshot must reach TPE before a new request can start.
+/// If the user already reopened the pane, poll again immediately.
+#[total]
+pub fn delivery(line: &[u8], discard: bool, active: bool, poll: u64) -> Delivery
+    ensures {
+        elim result [
+            types.stream-Delivery.Read ↦ (discard ≡ false) × (active ≡ true)
+          | types.stream-Delivery.Drained next ↦ (discard ≡ true) × (take 3 line.now ≡ [ 84, 80, 69 ])
+                × elim active [ true ↦ next ≡ 0 | false ↦ next ≡ poll ]
+          | types.stream-Delivery.Ignore ↦ ((discard ≡ true) × (take 3 line.now ≢ [ 84, 80, 69 ]))
+                ⊎ ((discard ≡ false) × (active ≡ false))
+        ]
+    }
+{
+    if discard && line.starts_with(b"TPE") {
+        return Delivery::Drained(if active { 0 } else { poll });
+    }
+    if !discard && active { Delivery::Read } else { Delivery::Ignore }
+}
+
+
+
+#[derive(Drop, Copy, Clone)]
+pub struct Clock {
+    pub uptime: u64,
+    pub hz: u64,
+    pub page_kib: u64,
+}
+
+/// Decode all three TP1 fields before changing the current batch clock.
+#[total]
+pub fn clock(time: &str, hz: &str, bytes: &str, extra: bool) -> Option<Clock>
+    ensures {
+        elim result [
+            Some c ↦ (extra ≡ false) × (specs.counter time.now ≡ Some c.uptime)
+                × (specs.counter hz.now ≡ Some c.hz) × (0 < c.hz) × (c.hz ≤ 1000000)
+                × (specs.counter bytes.now ≡ Some (c.page_kib * 1024))
+                × (0 < c.page_kib) × (c.page_kib ≤ 1024)
+          | None ↦ (extra ≡ true) ⊎ (specs.counter time.now ≡ None)
+                ⊎ (specs.counter hz.now ≡ None) ⊎ (specs.counter bytes.now ≡ None)
+                ⊎ (specs.counter hz.now ≡ Some 0)
+                ⊎ ((h : ℕ) × (specs.counter hz.now ≡ Some h) × (1000000 < h))
+                ⊎ ((n : ℕ) × (specs.counter bytes.now ≡ Some n)
+                    × ((n < 1024) ⊎ (1048576 < n) ⊎ (n % 1024 ≢ 0)))
+        ]
+    }
+{
+    if extra { return None; }
+    let uptime = wire::counter(time.as_bytes())?;
+    let hz = wire::counter(hz.as_bytes())?;
+    let page_kib = proc_rules::page_kib(hz, wire::counter(bytes.as_bytes())?)?;
+    Some(Clock { uptime, hz, page_kib })
+}
+
+/// Both TPK fields must denote a forward-only, nonempty copy. Check
+/// wire values before narrowing and prove both source and output bounds.
+#[total]
+pub fn copy(first: &str, count: &str, extra: bool, filled: usize, cursor: usize, rows: usize)
+    -> Option<(usize, usize)>
+    ensures {
+        elim result [
+            Some span ↦ (extra ≡ false) × (specs.counter first.now ≡ Some span.0)
+                × (specs.counter count.now ≡ Some (span.1 - span.0))
+                × (cursor ≤ span.0) × (span.0 ≤ 16384) × (span.0 < span.1)
+                × (span.1 ≤ rows) × (filled + (span.1 - span.0) ≤ 16384)
+          | None ↦ (extra ≡ true) ⊎ (specs.counter first.now ≡ None)
+                ⊎ (specs.counter count.now ≡ None)
+                ⊎ ((i n : ℕ) × (specs.counter first.now ≡ Some i) × (specs.counter count.now ≡ Some n)
+                    × ((16384 < i) ⊎ (i < cursor) ⊎ (n ≡ 0) ⊎ (rows < i + n) ⊎ (16384 < filled + n)))
+        ]
+    }
+{
+    if extra { return None; }
+    let first = wire::counter(first.as_bytes())?;
+    let count = wire::counter(count.as_bytes())?;
+    let (from, length, remaining) = proc_rules::copy_request(first, count, filled)?;
+    let end = rates::copy_end(from, length, cursor, rows, remaining)?;
+    Some((from, end))
+}
+
+#[derive(Drop, Copy, Clone)]
+pub struct Process {
+    pub count: proc_rules::Count,
+    pub rss_kib: u64,
+    pub threads: u64,
+}
+
+/// Decode a TPR payload. A success certifies all five counters, the
+/// one-letter state and the entire name, including for copied rows.
+#[total]
+pub fn row(fields: (&str, &str, &str, &str, &str), state: &str, name: &str,
+           page_kib: u64, extra: bool) -> Option<Process>
+    ensures {
+        elim result [
+            Some r ↦ (extra ≡ false)
+                × (specs.counter fields.0.now ≡ Some r.count.pid)
+                × (specs.counter fields.1.now ≡ Some r.count.start)
+                × (specs.counter fields.2.now ≡ Some r.count.ticks)
+                × (specs.counter fields.4.now ≡ Some r.threads)
+                × (0 < r.count.pid) × (r.count.pid ≤ 9999999) × (r.threads ≤ 9999999)
+                × (0 < page_kib) × (page_kib ≤ 1024) × (r.rss_kib ≤ 9223372036854774784)
+                × ((pages : ℕ) × (specs.counter fields.3.now ≡ Some pages) × (r.rss_kib ≡ pages * page_kib))
+                × (0 < length name.now) × (length name.now ≤ 64) × (specs.graphic name.now ≡ true)
+                × ((c : ℕ) × (state.now ≡ [ c ]) × (((65 ≤ c) × (c ≤ 90)) ⊎ ((97 ≤ c) × (c ≤ 122))))
+          | None ↦ (extra ≡ true)
+                ⊎ (specs.counter fields.0.now ≡ None) ⊎ (specs.counter fields.1.now ≡ None)
+                ⊎ (specs.counter fields.2.now ≡ None) ⊎ (specs.counter fields.3.now ≡ None)
+                ⊎ (specs.counter fields.4.now ≡ None)
+                ⊎ (specs.counter fields.0.now ≡ Some 0)
+                ⊎ ((n : ℕ) × (specs.counter fields.0.now ≡ Some n) × (9999999 < n))
+                ⊎ ((n : ℕ) × (specs.counter fields.4.now ≡ Some n) × (9999999 < n))
+                ⊎ (page_kib ≡ 0) ⊎ (1024 < page_kib)
+                ⊎ (length name.now ≡ 0) ⊎ (64 < length name.now) ⊎ (specs.graphic name.now ≡ false)
+                ⊎ (length state.now ≢ 1) ⊎ ((c : ℕ) × (state.now ≡ [ c ])
+                    × ((c < 65) ⊎ ((90 < c) × (c < 97)) ⊎ (122 < c)))
+        ]
+    }
+{
+    if extra { return None; }
+    let pid = wire::counter(fields.0.as_bytes())?;
+    let start = wire::counter(fields.1.as_bytes())?;
+    let ticks = wire::counter(fields.2.as_bytes())?;
+    let rss_kib = proc_rules::rss_kib(wire::counter(fields.3.as_bytes())?, page_kib)?;
+    let threads = wire::counter(fields.4.as_bytes())?;
+    if !proc_rules::row_fields(pid, threads, state.as_bytes(), name.len())
+        || !wire::printable(name.as_bytes()) { return None; }
+    Some(Process { count: proc_rules::Count { pid, start, ticks }, rss_kib, threads })
+}
+
+/// Only a TPR prefix followed by a decimal PID and a literal space can
+/// enter the encoder's merge. A tab is not a separator in native output.
+#[total]
+pub fn pid(line: &str) -> Option<u64>
+    ensures {
+        elim result [
+            Some id ↦ (take 4 line.now ≡ [ 84, 80, 82, 32 ]) × (id ≤ 9007199254740991)
+                × ((field sep tail : List ℕ) × specs.IsFirstMatch (specs.StartsWith [ 32 ])
+                    (drop 4 line.now) 0 field sep tail × (specs.counter field ≡ Some id))
+          | None ↦ (take 4 line.now ≢ [ 84, 80, 82, 32 ])
+                ⊎ specs.NoneStarts (specs.StartsWith [ 32 ]) (drop 4 line.now) 0 (length (drop 4 line.now) + 1)
+                ⊎ ((field sep tail : List ℕ) × specs.IsFirstMatch (specs.StartsWith [ 32 ])
+                    (drop 4 line.now) 0 field sep tail × (specs.counter field ≡ None))
+        ]
+    }
+{
+    wire::counter(line.strip_prefix("TPR ")?.split_once(" ")?.0.as_bytes())
+}
+
+#[derive(Drop, Copy, Clone)]
+pub struct Ticks {
+    pub total: u64,
+    pub idle: u64,
+}
+
+#[total]
+pub fn ticks(total: &str, idle: &str) -> Option<Ticks>
+    ensures {
+        elim result [
+            Some t ↦ (specs.counter total.now ≡ Some t.total) × (specs.counter idle.now ≡ Some t.idle)
+                × (t.idle ≤ t.total) × (t.total ≤ 9007199254740991)
+          | None ↦ (specs.counter total.now ≡ None) ⊎ (specs.counter idle.now ≡ None)
+                ⊎ ((a b : ℕ) × (specs.counter total.now ≡ Some a) × (specs.counter idle.now ≡ Some b) × (a < b))
+        ]
+    }
+{
+    let (total, idle) = wire::ticks(wire::counter(total.as_bytes())?, wire::counter(idle.as_bytes())?)?;
+    Some(Ticks { total, idle })
+}
+
+#[derive(Drop)]
+pub struct Host {
+    pub aggregate: Ticks,
+    pub total_kib: u64,
+    pub used_kib: u64,
+    pub mem: u16,
+    pub cpus: usize,
+    pub pairs: usize,
+}
+
+/// The history percentage and displayed KiB count both use the same TT1
+/// fields. The strip takes min(cpus, 128), independently of the aggregate.
+#[total]
+pub fn host(tag: &str, total: &str, idle: &str, memory: &str, available: &str, count: &str) -> Option<Host>
+    ensures {
+        elim result [
+            Some h ↦ (tag.now ≡ [ 84, 84, 49 ])
+                × (specs.counter total.now ≡ Some h.aggregate.total)
+                × (specs.counter idle.now ≡ Some h.aggregate.idle) × (h.aggregate.idle ≤ h.aggregate.total)
+                × (specs.counter memory.now ≡ Some h.total_kib) × (0 < h.total_kib)
+                × (specs.counter available.now ≡ Some (h.total_kib - h.used_kib)) × (h.used_kib ≤ h.total_kib)
+                × (h.mem ≡ (h.used_kib * 1000 + h.total_kib / 2) / h.total_kib) × (h.mem ≤ 1000)
+                × (specs.counter count.now ≡ Some h.cpus) × (0 < h.cpus) × (h.cpus ≤ 1048576)
+                × (((h.cpus ≤ 128) × (h.pairs ≡ h.cpus)) ⊎ ((128 < h.cpus) × (h.pairs ≡ 128)))
+          | None ↦ (tag.now ≢ [ 84, 84, 49 ]) ⊎ (specs.counter total.now ≡ None)
+                ⊎ (specs.counter idle.now ≡ None) ⊎ (specs.counter memory.now ≡ None)
+                ⊎ (specs.counter available.now ≡ None) ⊎ (specs.counter count.now ≡ None)
+                ⊎ (specs.counter memory.now ≡ Some 0) ⊎ (specs.counter count.now ≡ Some 0)
+                ⊎ ((n : ℕ) × (specs.counter count.now ≡ Some n) × (1048576 < n))
+                ⊎ ((n : ℕ) × (specs.counter memory.now ≡ Some n) × (9007199254740991 < n))
+                ⊎ ((a b : ℕ) × (specs.counter total.now ≡ Some a) × (specs.counter idle.now ≡ Some b) × (a < b))
+                ⊎ ((a b : ℕ) × (specs.counter memory.now ≡ Some a) × (specs.counter available.now ≡ Some b) × (a < b))
+        ]
+    }
+{
+    let h = wire::header(tag.as_bytes(), total.as_bytes(), idle.as_bytes(),
+                         memory.as_bytes(), available.as_bytes(), count.as_bytes())?;
+    let mem = rates::used(h.memory, h.available)?;
+    let pairs = proc_rules::core_count(h.count, h.count)?;
+    Some(Host {
+        aggregate: Ticks { total: h.total, idle: h.idle }, total_kib: h.memory,
+        used_kib: h.memory - h.available, mem, cpus: h.count, pairs,
+    })
+}
+
+#[total]
+pub fn frequency(tag: &str, speed: &str) -> Option<u64>
+    ensures {
+        elim result [
+            Some mhz ↦ (tag.now ≡ [ 67, 80, 85 ]) × (specs.counter speed.now ≡ Some mhz) × (mhz ≤ 100000)
+          | None ↦ (tag.now ≢ [ 67, 80, 85 ]) ⊎ (specs.counter speed.now ≡ None)
+                ⊎ ((n : ℕ) × (specs.counter speed.now ≡ Some n) × (100000 < n))
+        ]
+    }
+{
+    if tag.as_bytes() != b"CPU" { return None; }
+    let mhz = wire::counter(speed.as_bytes())?;
+    if mhz > 100_000 { None } else { Some(mhz) }
+}
+
+/// Validate text before appending, and indicate whether a space is needed
+/// before the word. The size bound includes the inter-word separator.
+#[total]
+pub fn separator(used: usize, word: &str, limit: usize) -> Option<bool>
+    ensures {
+        elim result [
+            Some space ↦ (specs.graphic word.now ≡ true) × elim space [
+                true ↦ (0 < used) × (used + 1 + length word.now ≤ limit)
+              | false ↦ (used ≡ 0) × (length word.now ≤ limit)
+            ]
+          | None ↦ (specs.graphic word.now ≡ false)
+                ⊎ ((used ≡ 0) × (limit < length word.now))
+                ⊎ ((0 < used) × (limit ≤ used + length word.now))
+        ]
+    }
+{
+    if !wire::fits_word(used, word.len(), limit) || !wire::printable(word.as_bytes()) { return None; }
+    Some(used != 0)
+}
+
+#[derive(Drop, Copy, Clone)]
+pub enum Message { Empty, Partial, Sampling, Ready }
+
+#[derive(Drop, Copy, Clone)]
+pub enum Snapshot { Reading(bool), Reset, Commit(Message) }
+
+/// A malformed batch poisons its remaining records up to TPE. Empty rows
+/// take precedence over a partial or first reading when choosing the message.
+#[total]
+pub fn snapshot(line: &[u8], bad: bool, hz: u64, previous_hz: u64, rows: usize) -> Snapshot
+    ensures {
+        elim result [
+            types.stream-Snapshot.Reading accept ↦ (take 3 line.now ≢ [ 84, 80, 69 ])
+                × elim bad [ true ↦ accept ≡ false | false ↦ accept ≡ true ]
+          | types.stream-Snapshot.Reset ↦ (take 3 line.now ≡ [ 84, 80, 69 ])
+                × ((bad ≡ true) ⊎ (hz ≡ 0) ⊎ ((line.now ≢ [ 84, 80, 69 ])
+                    × (line.now ≢ [ 84, 80, 69, 32, 116, 114, 117, 110, 99, 97, 116, 101, 100 ])))
+          | types.stream-Snapshot.Commit message ↦ (bad ≡ false) × (0 < hz)
+                × elim message [
+                    types.stream-Message.Empty ↦ (rows ≡ 0) × ((line.now ≡ [ 84, 80, 69 ])
+                        ⊎ (line.now ≡ [ 84, 80, 69, 32, 116, 114, 117, 110, 99, 97, 116, 101, 100 ]))
+                  | types.stream-Message.Partial ↦ (0 < rows)
+                        × (line.now ≡ [ 84, 80, 69, 32, 116, 114, 117, 110, 99, 97, 116, 101, 100 ])
+                  | types.stream-Message.Sampling ↦ (0 < rows) × (previous_hz ≡ 0) × (line.now ≡ [ 84, 80, 69 ])
+                  | types.stream-Message.Ready ↦ (0 < rows) × (0 < previous_hz) × (line.now ≡ [ 84, 80, 69 ])
+                ]
+        ]
+    }
+{
+    use crate::proc_rules::Batch;
+    let batch = proc_rules::batch(line, bad, hz);
+    if matches!(batch, Batch::Reading) { return Snapshot::Reading(!bad); }
+    if matches!(batch, Batch::Invalid) { return Snapshot::Reset; }
+    let message = if rows == 0 { Message::Empty }
+        else if matches!(batch, Batch::Truncated) { Message::Partial }
+        else if previous_hz == 0 { Message::Sampling }
+        else { Message::Ready };
+    Snapshot::Commit(message)
+}
+
+#[derive(Drop, Copy, Clone)]
+pub enum Action { Timeout, Stop, Poll }
+
+/// A pending process request can expire even if the host stream is live.
+/// At the last representable millisecond all pending deadlines have passed.
+#[total]
+pub fn after_read(now: u64, waiting: bool, timeout: u64, pending: bool,
+                  poll: u64, single: bool, live: bool) -> Action
+    ensures {
+        elim result [
+            types.stream-Action.Timeout ↦ ((waiting ≡ true) × (timeout ≤ now))
+                ⊎ ((pending ≡ true) × ((poll + 8000 ≤ now) ⊎ (now ≡ 18446744073709551615)))
+          | types.stream-Action.Stop ↦ (single ≡ true) × (live ≡ true)
+                × ((waiting ≡ false) ⊎ (now < timeout))
+                × ((pending ≡ false) ⊎ ((now < poll + 8000) × (now < 18446744073709551615)))
+          | types.stream-Action.Poll ↦ ((single ≡ false) ⊎ (live ≡ false))
+                × ((waiting ≡ false) ⊎ (now < timeout))
+                × ((pending ≡ false) ⊎ ((now < poll + 8000) × (now < 18446744073709551615)))
+        ]
+    }
+{
+    if (waiting && now >= timeout) || (pending && now >= schedule::deadline(poll, schedule::CONNECT_MS)) {
+        return Action::Timeout;
+    }
+    if single && live { Action::Stop } else { Action::Poll }
+}
+
+/// A recently closed detail pane may still have rows in flight. Keep the
+/// large budget until the first traffic window after the last process poll.
+#[total]
+pub fn traffic(prior: usize, read: usize, pending: bool, active: bool, poll: u64, window: u64) -> Option<usize>
+    ensures {
+        elim result [
+            Some n ↦ (n ≡ prior + read) × (n ≤ 6291456)
+                × ((n ≤ 65536) ⊎ (pending ≡ true) ⊎ (active ≡ true) ⊎ (window ≤ poll))
+          | None ↦ (6291456 < prior + read)
+                ⊎ ((65536 < prior + read) × (pending ≡ false) × (active ≡ false) × (poll < window))
+        ]
+    }
+{
+    wire::traffic(prior, read, pending || active || poll >= window)
+}
+
+/// Only one host poll may be outstanding. A new request receives the
+/// refresh interval plus 2.5 seconds of grace, without either addition wrapping.
+#[total]
+pub fn host_poll(now: u64, waiting: bool, last: u64, interval: u64) -> Option<u64>
+    ensures {
+        elim result [
+            Some until ↦ (waiting ≡ false) × ((last + interval ≤ now) ⊎ (now ≡ 18446744073709551615))
+                × (now ≤ until) × ((until ≡ now + interval + 2500)
+                    ⊎ ((until ≡ 18446744073709551615) × (18446744073709551615 < now + interval + 2500)))
+          | None ↦ (waiting ≡ true) ⊎ ((now < last + interval) × (now < 18446744073709551615))
+        ]
+    }
+{
+    if waiting || now < schedule::deadline(last, interval) { return None; }
+    Some(schedule::deadline(now, interval.saturating_add(2500)))
+}
+
+/// An active process pane requests a full snapshot on first use and
+/// after a reset. Shell samplers always require a full snapshot.
+#[total]
+pub fn process_poll(now: u64, due: u64, visible: bool, pending: bool,
+                    baseline_needed: Option<bool>, native: bool) -> Option<(u8, bool)>
+    ensures {
+        elim result [
+            Some req ↦ (visible ≡ true) × (pending ≡ false) × (due ≤ now)
+                × (baseline_needed ≡ Some req.1)
+                × (((req.0 ≡ 100) × (native ≡ true) × (req.1 ≡ false))
+                    ⊎ ((req.0 ≡ 112) × ((native ≡ false) ⊎ (req.1 ≡ true))))
+          | None ↦ (visible ≡ false) ⊎ (pending ≡ true) ⊎ (now < due) ⊎ (baseline_needed ≡ None)
+        ]
+    }
+{
+    if !visible || pending || now < due { return None; }
+    let first = baseline_needed?;
+    Some((schedule::process_request(native, first), first))
+}

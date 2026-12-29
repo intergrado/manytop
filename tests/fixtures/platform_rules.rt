@@ -1,0 +1,122 @@
+//! Boundary cases for the same platform rules used by the collectors.
+use crate::platform_rules::*;
+
+pub fn check() {
+    assert!(!digits(b"") && !digits(b"-1") && !digits(b"41\n"));
+    assert!(digits(b"0000000000000000000000000000000000000000000001"));
+    assert!(has_letter(b"1Z") && has_letter(b"1a") && !has_letter(b"42\xff"));
+    assert_eq!(name_end(b"\0abc"), 0);
+    assert_eq!(name_end(b"abc\0d"), 3);
+    assert_eq!(name_end(b"abc"), 3);
+    assert_eq!(comm_end(b") S 1"), Some(1));
+    assert_eq!(comm_end(b"x) S (\xff\n) R 1"), Some(9));
+    assert_eq!(comm_end(b"x("), None);
+    assert_eq!(unsigned(b"+0002", 2), Some(2));
+    assert_eq!(unsigned(b"18446744073709551615", u64::MAX), Some(u64::MAX));
+    assert_eq!(unsigned(b"18446744073709551616", u64::MAX), None);
+    assert_eq!(unsigned(b"3", 2), None);
+    assert_eq!(unsigned(b"+", 0), None);
+    assert_eq!(linux_pid(b"1"), Some(1));
+    assert_eq!(linux_pid(b"9999999"), Some(9_999_999));
+    for raw in ["", "0", "09", "10000000", "12a", "+12", "-12", "12 "] {
+        assert_eq!(linux_pid(raw.as_bytes()), None);
+    }
+
+    assert_eq!(linux_ticks(1, 2, 3, 4, 5, 6, 7, 8, 36), Some((36, 9)));
+    assert_eq!(linux_ticks(1, 2, 3, 4, 5, 6, 7, 8, 35), None);
+    assert_eq!(linux_ticks(0, 0, 0, u64::MAX, 1, 0, 0, 0, u64::MAX), None);
+    assert_eq!(mach_ticks(&[u32::MAX, 7, 22, 8, 9], 4), Some((4_294_967_341, 9)));
+    assert_eq!(mach_ticks(&[1, 2, 3], 3), None);
+    assert_eq!(mach_ticks(&[], 0), None);
+    assert_eq!(pid_bytes(0), None);
+    assert_eq!(pid_bytes(536_870_911), Some(2_147_483_644));
+    assert_eq!(pid_bytes(536_870_912), None);
+    assert_eq!(voltage_word(&[1, 2, 3, 4, 5, 6, 7, 8]), Some(0x04030201));
+    assert_eq!(voltage_word(&[0; 7]), None);
+    assert_eq!(active_state("DOWN", 1), Some(false));
+    assert_eq!(active_state("OFF", 0), Some(false));
+    assert_eq!(active_state("V+01P+0", 1), Some(true));
+    for label in ["VP0", "V1P", "V2P3", "V1P3P1", "V1P-1", "V1P18446744073709551616"] {
+        assert_eq!(active_state(label, 1), None);
+    }
+    assert_eq!(ticks(u32::MAX, u32::MAX), u64::MAX);
+    assert_eq!(ticks(1, 2), 4_294_967_298);
+    assert_eq!(cpu_records(0, 3072, 3072, 48), Some(64));
+    assert_eq!(cpu_records(0, 0, 3072, 48), Some(0));
+    assert_eq!(cpu_records(-1, 96, 3072, 48), None);
+    assert_eq!(cpu_records(0, 95, 3072, 48), None);
+    assert_eq!(cpu_records(0, 3120, 3072, 48), None);
+    assert_eq!(cpu_records(0, 96, 3072, 0), None);
+
+    assert_eq!(mach_buffer(0, 3, 8), Some(12));
+    assert_eq!(mach_buffer(1, 3, 8), None);
+    assert_eq!(mach_buffer(0, 0, 0), None);
+    assert_eq!(mach_buffer(0, 3, 9), None);
+    assert_eq!(mach_buffer(0, 3, usize::MAX), None);
+    let mut index = 0;
+    let states = [800_000, 1_200_000];
+    assert_eq!(residency(&states, &mut index, -1), None);
+    assert_eq!(index, 0);
+    assert_eq!(residency(&states, &mut index, 0), Some((800_000, 0, 0)));
+    assert_eq!(residency(&states, &mut index, 5), Some((1_200_000, 5, 5)));
+    assert_eq!(residency(&states, &mut index, 10), None);
+    assert_eq!(index, 2);
+
+    let mut previous = None;
+    for (time, expected) in [(Some(2), None), (Some(3), Some(800)), (None, None),
+        (Some(5), None), (Some(6), Some(800)), (Some(1), None), (Some(2), Some(800))]
+    {
+        let next = time.map(|t| vec![(800_000, t, t)]);
+        assert_eq!(crate::macos::record_clock(&mut previous, next), expected);
+    }
+    assert_eq!(power_buffer(0, 24), None);
+    assert_eq!(power_buffer(65_536, 24), Some((65_536, 1_572_864)));
+    assert_eq!(power_buffer(65_537, 24), None);
+    assert_eq!(power_buffer(1, 0), None);
+    assert_eq!(power_buffer(2, usize::MAX), None);
+    let mut primed = false;
+    assert_eq!(performance_flags(&mut primed, 0), None);
+    assert_eq!(performance_flags(&mut primed, 0), Some(0x8200));
+    assert_eq!(performance_flags(&mut primed, 1), None);
+    assert_eq!(performance_flags(&mut primed, 0), None);
+    assert_eq!(performance_flags(&mut primed, 0), Some(0x8200));
+    assert_eq!(crate::windows::wide("ab"), vec![97, 98, 0]);
+    assert_eq!(crate::windows::name_from_buffer(&[97, 0, 98]).as_str(), "a");
+    assert_eq!(crate::windows::name_from_buffer(&[97, 98]).as_str(), "ab");
+
+    // A non-finite PDH result must fall back to the current power readings.
+    let cpus = crate::windows_api::processor_power().unwrap();
+    for percent in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert_eq!(crate::windows::clock_mhz(&cpus, Some(percent)), Some(1351));
+    }
+
+    let mut dst = [0xffu8; 4];
+    assert_eq!(clean_model(b"a", &mut []), 0);
+    assert_eq!(clean_model(b" abc\t x", &mut dst), 3);
+    assert_eq!(dst, [b'a', b'b', b'c', 0xff]);
+    assert_eq!(clean_model(b"\x1bx \t\xffyz!", &mut dst), 4);
+    assert_eq!(dst, [b'x', b' ', b'y', b'z']);
+    assert_eq!(crate::cpu::clean("\nCPU\tname \u{00a0} X\0").as_str(), "CPU name X");
+
+    // Compare against the original binary64 order, including both tie
+    // directions and cancellation down to a single available KiB.
+    let max = 9_007_199_254_740_991u64;
+    assert_eq!(rounded_memory(max, max + 1, 0, 0, 0, 0), None);
+    for free in [0, max - 3, max - 1, max] {
+        for buffers in [0, 1, 2, 3, 4, max] {
+            for cached in [0, 1, 2, 3, 4, max] {
+                let cache = free as f64 + buffers as f64 + cached as f64;
+                for shared in [0, 3, 7, max] {
+                    for reclaimable in [0, 1, max - 1, max] {
+                        let slab = reclaimable as f64 - shared as f64;
+                        for total in [1, max - 3, max] {
+                            let expected = (cache + slab).max(0.0).min(total as f64) as u64;
+                            let actual = rounded_memory(total, free, buffers, cached, reclaimable, shared);
+                            assert_eq!(actual, Some(expected));
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

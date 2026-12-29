@@ -1,0 +1,17 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.manytop_interaction.crate.given use sgr_fields-given
+from Rattle.manytop_interaction.specs use fields, report
+from Prim.Native.Nat use ◌≤◌
+from std.Path use ◌≡◌
+
+abbrev pub sgr_fields {𝓁} : sgr_fields-given {𝓁, _}
+sgr_fields = record {
+  loop-c = λ now. (now.separators ≤ 2) × (now.digits ≤ 5)
+    × (now.value ≤ 99999) × (now.a ≤ 99999) × (now.b ≤ 99999)
+    × (now.digits ≤ 4 → now.value ≤ 9999) × (now.digits ≤ 3 → now.value ≤ 999)
+    × (now.digits ≤ 2 → now.value ≤ 99) × (now.digits ≤ 1 → now.value ≤ 9)
+    × (now.digits ≤ 0 → now.value ≤ 0)
+    × (fields now.c-iterator now.separators now.a now.b now.digits now.value ≡ report now.payload.now);
+}

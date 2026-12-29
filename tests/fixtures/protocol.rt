@@ -1,5 +1,5 @@
 //! Boundary examples supplement the formal contracts and exercise their callers.
-use crate::{controls, metrics, schedule, wire};
+use crate::{controls, schedule, wire};
 use controls::Request;
 use wire::Reply;
 
@@ -9,7 +9,7 @@ pub fn check() {
     assert_eq!(wire::counter(b"00000000000000001"), None);
     assert_eq!(wire::counter(b"9007199254740991"), Some(crate::rates::MAX_COUNTER));
     for field in ["", "+1", "-0", "0x1", "5\n", " 12", "9007199254740992", "18446744073709551616"] {
-        assert_eq!(metrics::counter(field), None);
+        assert_eq!(wire::counter(field.as_bytes()), None);
     }
     let head = wire::header(b"TT1", b"0010", b"9", b"20", b"5", b"1048576").unwrap();
     assert_eq!((head.total, head.idle, head.memory, head.available, head.count), (10, 9, 20, 5, 1048576));
@@ -83,4 +83,32 @@ pub fn check() {
     assert_eq!(schedule::process_request(true, false), b'd');
     assert_eq!(schedule::process_request(false, false), b'p');
     assert_eq!(schedule::backoff(u64::MAX), 30);
+}
+
+pub fn routing_and_coordinates() {
+    use crate::options::{self, Backend, Output};
+    use crate::drawing::{canvas, last_page, region, share, wave};
+    for host in ["alice@HOST", "host.", "host.example", "localhost.", "[::1]", "127.0.0.1"] {
+        assert!(options::is_local(host.as_bytes(), b"Host.Example."));
+    }
+    for host in ["", ".", "host.example.net", "user@host.alt", "localhost.attacker", "host.."] {
+        assert!(!options::is_local(host.as_bytes(), b"host.example"));
+    }
+    assert!(matches!(options::backend(b"auto"), Some(Backend::Auto)));
+    assert!(matches!(options::backend(b"Shell"), None));
+    assert!(matches!(options::output(false, false, false), Output::Snapshot));
+    assert!(matches!(options::output(true, true, true), Output::Conflict));
+    assert!(matches!(options::output(false, true, false), Output::Once));
+    assert!(matches!(options::output(true, false, false), Output::Interactive));
+    assert!(region(500, 182, 12, 10));
+    assert!(!region(500, 182, 13, 10));
+    assert!(!region(usize::MAX, 0, 1, 0));
+    assert_eq!(canvas(usize::MAX, usize::MAX), (512, 192));
+    assert_eq!(last_page(64, 3), 0);
+    assert_eq!(last_page(65, 35), 2);
+    assert_eq!(wave(12, 0), 0);
+    assert_eq!(wave(12, 24), 100);
+    assert_eq!(wave(usize::MAX, usize::MAX), 0);
+    assert_eq!(share(u64::MAX, 100), (u64::MAX, 0));
+    assert_eq!(share(999, 50), (499, 500));
 }

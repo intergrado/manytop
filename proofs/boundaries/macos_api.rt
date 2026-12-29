@@ -1,0 +1,21 @@
+//! Proof boundary for macos.rt. Only the types of successful values and
+//! errors are known. The native implementation and the OS remain external.
+use crate::macos::{Memory, Task};
+
+// Darwin CPU and process state identifiers, as in the collector fixtures.
+pub const STATES: usize = 4;
+pub const IDLE: usize = 2;
+pub const SIDL: u32 = 1;
+pub const SRUN: u32 = 2;
+pub const SSLEEP: u32 = 3;
+pub const SSTOP: u32 = 4;
+pub const SZOMB: u32 = 5;
+
+unsafe extern "Rattle" {
+    pub safe fn host_counters() -> Result<(Memory, Vec<(u64, u64)>), &'static str>;
+    pub safe fn clock() -> Result<(u32, u32, u64), &'static str>;
+    pub safe fn task(pid: i32) -> Option<Task>;
+    pub safe fn pids(ids: &mut [i32]) -> Result<usize, &'static str>;
+    pub safe fn brand() -> String;
+    pub safe fn sample_frequency() -> Option<u64>;
+}

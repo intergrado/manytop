@@ -1,0 +1,22 @@
+//! Portable thread-local storage. The UI thread owns its session and
+//! shuts it down explicitly before returning from main.
+use std::cell::RefCell;
+use std::time::Instant;
+use crate::runtime::Session;
+
+thread_local! {
+    static START: Instant = Instant::now();
+    static STATE: RefCell<Option<Session>> = const { RefCell::new(None) };
+}
+
+pub fn rf_now() -> u64 {
+    // Zero is reserved for "no sample yet" in the scheduling code.
+    START.with(|t| t.elapsed().as_millis().min(u64::MAX as u128) as u64).saturating_add(1)
+}
+
+pub fn with_session(f: impl FnOnce(&mut Option<Session>) -> i32 + Unconditional + Drop) -> i32 {
+    STATE.with(|cell| {
+        let Ok(mut slot) = cell.try_borrow_mut() else { return -1; };
+        f(&mut slot)
+    })
+}

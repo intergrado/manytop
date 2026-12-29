@@ -3,19 +3,21 @@
 use crate::cli::Target;
 use crate::metrics::{Panel, Stats, HISTORY};
 use crate::process::Row;
+use crate::drawing::{wave, share};
+use crate::schedule::{deadline, milliseconds};
 
 fn processes(panel: &mut Panel, tick: usize, now: u64) {
     let names = ["renderer", "compiler", "indexer", "preview", "worker", "encoder",
                  "sync", "scheduler", "database", "shell", "logger", "queue"];
     let mut total = 0u64;
     if let Some(stats) = &panel.stats {
-        total = stats.cpu.unwrap_or(0) as u64 * stats.cpus as u64;
+        total = (stats.cpu.unwrap_or(0) as u64).saturating_mul(stats.cpus as u64);
     }
     let mut rows = Vec::new();
     for i in 0..48 {
-        let weight = if i == 47 { 100 } else { (wave(tick + i * 5, 37) / 3 + 8) as u64 };
-        let cpu = total * weight / 100;
-        total -= cpu;
+        let weight = if i == 47 { 100 } else { (wave(tick.wrapping_add(i * 5), 37) / 3 + 8) as u64 };
+        let (cpu, remaining) = share(total, weight);
+        total = remaining;
         rows.push(Row {
             pid: (710 + i * 13) as u64,
             name: format!("{}-{}", names[i % names.len()], i / names.len() + 1),
@@ -29,13 +31,15 @@ fn processes(panel: &mut Panel, tick: usize, now: u64) {
     panel.processes.updated = now;
 }
 
-fn wave(t: usize, period: usize) -> i32 {
-    let phase = (t % period) * 200 / period;
-    100 - (phase as i32 - 100).abs()
-}
-
-fn noise(t: usize, seed: usize) -> i32 {
-    let mut x = ((t % 1_000_000) * 8677 + seed * 1013 + 97) as u32;
+#[total]
+fn noise(t: usize, seed: usize) -> i32
+    ensures {
+        (pos 0 -ℤ pos 50 ≤ℤ result) × (result ≤ℤ pos 50)
+    }
+{
+    // The generator intentionally uses the low 32 bits on every CPU.
+    let mixed = (t % 1_000_000) as u128 * 8677 + seed as u128 * 1013 + 97;
+    let mut x = (mixed % 4_294_967_296) as u32;
     x ^= x << 13;
     x ^= x >> 17;
     x ^= x << 5;
@@ -43,31 +47,33 @@ fn noise(t: usize, seed: usize) -> i32 {
 }
 
 fn stats(index: usize, tick: usize) -> Stats {
-    let t = tick + index * 71;
-    let a = wave(t, 87);
-    let b = wave(t, 30);
-    let c = wave(t + 22, 57);
-    let jitter = noise(t, 17);
+    let t = tick.wrapping_add(index.wrapping_mul(71));
+    let a = wave(t, 87) as i32;
+    let b = wave(t, 30) as i32;
+    let c = wave(t.wrapping_add(22), 57) as i32;
+    let jitter = noise(t, 17).clamp(-50, 50);
     let (base, ram, cpus, gib) = match index % 4 {
         0 => (260 + a * 3 + c + jitter * 2, 520 + a / 2 + b / 5, 8, 32),
         1 => (75 + b + (a - 74).max(0) * 15 + jitter, 285 + c + b / 6, 4, 16),
         2 => (630 + b * 2 + a + jitter * 2, 725 + a + c / 3, 16, 64),
         _ => (175 + c * 4 + b * 2 + jitter, 430 + b / 4 + (t % 72) as i32 * 2, 12, 32),
     };
+    let base = i64::from(base);
     let mut cores = Vec::new();
     let mut sum = 0u32;
     for core in 0..cpus {
-        let value = (base + noise(t + 5, core) * 4 + wave(t + core * 9, 21) - 50).clamp(0, 1000) as u16;
+        let value = (base + i64::from(noise(t.wrapping_add(5), core)) * 4
+            + wave(t.wrapping_add(core * 9), 21) as i64 - 50).clamp(0, 1000) as u16;
         cores.push(Some(value));
-        sum += value as u32;
+        sum = sum.saturating_add(value as u32);
     }
-    let mem = (ram + noise(t, 3) / 6).clamp(0, 1000) as u16;
+    let mem = (i64::from(ram) + i64::from(noise(t, 3)) / 6).clamp(0, 1000) as u16;
     let total_kib: u64 = gib * 1_048_576;
     let model = ["Apple M2", "Intel Core i3-7100", "AMD Ryzen 7 9700X", "Apple M4 Pro"][index % 4];
-    let mhz = (1800 + base * 3 + jitter).clamp(800, 5300) as u64;
+    let mhz = (1800 + base * 3 + i64::from(jitter)).clamp(800, 5300) as u64;
     Stats {
         hardware: Some(crate::cpu::Hardware::new(model, mhz)),
-        cpu: Some((sum / cpus as u32) as u16), mem, cpus, total_kib,
+        cpu: Some((sum / cpus as u32).min(1000) as u16), mem, cpus, total_kib,
         used_kib: total_kib * mem as u64 / 1000, cores,
     }
 }
@@ -75,11 +81,11 @@ fn stats(index: usize, tick: usize) -> Stats {
 pub fn seed(count: usize, now: u64, interval: u64) -> Vec<Panel> {
     let names = ["atlas", "birch", "cinder", "delta", "equinox", "fjord", "grove", "helios"];
     let mut panels = Vec::new();
-    for index in 0..count {
+    for index in 0..count.min(crate::cli::MAX_HOSTS) {
         let name = format!("{}-{:02}", names[index % names.len()], index + 1);
         let mut panel = Panel::new(Target { name, local: false });
         for i in 0..HISTORY {
-            panel.update(stats(index, i), i as u64 * interval * 1000);
+            panel.update(stats(index, i), (i as u64).saturating_mul(milliseconds(interval)));
         }
         panel.sampled_at = now;
         processes(&mut panel, index * 13, now);
@@ -90,10 +96,10 @@ pub fn seed(count: usize, now: u64, interval: u64) -> Vec<Panel> {
 
 pub fn advance(panels: &mut [Panel], tick: usize, now: u64, interval: u64) {
     for (index, panel) in panels.iter_mut().enumerate() {
-        let i = tick + HISTORY - 1;
-        let stamp = panel.history.last().map(|p| p.at).unwrap_or(0) + interval * 1000;
+        let i = tick.wrapping_add(HISTORY - 1);
+        let stamp = deadline(panel.history.last().map(|p| p.at).unwrap_or(0), milliseconds(interval));
         panel.update(stats(index, i), stamp);
         panel.sampled_at = now;
-        processes(panel, tick + index * 13, now);
+        processes(panel, tick.wrapping_add(index.wrapping_mul(13)), now);
     }
 }

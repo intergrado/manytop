@@ -2,29 +2,20 @@
 //! bounded channel per stream keeps slow SSH peers out of the paint loop.
 use crate::collector::Collector;
 use crate::terminal::{Terminal, Wake};
-use std::cell::RefCell;
+use crate::tls::with_session;
 use std::io::{self, IsTerminal, Read, Write};
 use crate::driver::{self, Child};
 use std::sync::Arc;
 use std::lang::rust::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
 use std::thread;
-use std::time::Instant;
+pub use crate::tls::rf_now;
 
 pub use crate::terminal::{clock as rf_clock, hostname, size as rf_size};
 
 const BLOCK: usize = 8192;
 const SLOTS: usize = 64;
 
-thread_local! {
-    static START: Instant = Instant::now();
-    static STATE: RefCell<Option<Session>> = const { RefCell::new(None) };
-}
-
-pub fn rf_now() -> u64 {
-    // Zero is reserved for "no sample yet" in the scheduling code.
-    START.with(|t| t.elapsed().as_millis() as u64 + 1)
-}
-
+#[unconfined]
 pub fn rf_interactive() -> i32 {
     i32::from(io::stdin().is_terminal() && io::stdout().is_terminal())
 }
@@ -32,7 +23,7 @@ pub fn rf_interactive() -> i32 {
 pub use crate::driver::{rf_clock_ticks, rf_page_bytes};
 
 #[derive(Drop)]
-struct Session {
+pub struct Session {
     terminal: Terminal,
     slots: Vec<Option<Peer>>,
     consumed: bool,
@@ -58,7 +49,21 @@ impl Reader {
         )
     }
 
-    fn read(&mut self, buf: &mut [u8]) -> i32 {
+    // A positive return copies exactly that prefix from the pending
+    // chunk. Only an exhausted chunk may be replaced by a new one.
+    fn read(&mut self, buf: &mut [u8]) -> i32
+        ensures {
+            (((result ≡ pos 0 -ℤ pos 1) × (length self.old.pending ≤ self.old.start))
+                ⊎ ((result ≡ pos 0) × ((length buf.old ≡ 0) ⊎ (self.old.start ≡ length self.old.pending))))
+                × (buf.new ≡ buf.old)
+            ⊎ ((start n : ℕ) × (result ≡ pos n) × (0 < n) × (n ≤ length buf.old)
+                × (self.new.start ≡ start + n) × (self.new.start ≤ length self.new.pending)
+                × ((self.new.start ≡ length self.new.pending) ⊎ (n ≡ length buf.old) ⊎ (n ≡ 2147483647))
+                × (((start ≡ self.old.start) × (self.new.pending ≡ self.old.pending))
+                    ⊎ ((start ≡ 0) × (self.old.start ≡ length self.old.pending)))
+                × (buf.new ≡ take n (drop start self.new.pending) ++ drop n buf.old))
+        }
+    {
         if self.start == self.pending.len() {
             match self.queue.try_recv() {
                 Ok(data) => {
@@ -77,7 +82,8 @@ impl Reader {
     }
 }
 
-fn worker(f: impl FnOnce() + Send + Drop + 'static) -> io::Result<()> {
+#[unconfined]
+fn worker(f: impl FnOnce() + Unconditional + Send + Drop + 'static) -> io::Result<()> {
     // Reader threads have no recursion. Bound stack reservations on 32-bit hosts.
     thread::Builder::new()
         .stack_size(512 * 1024)
@@ -85,6 +91,7 @@ fn worker(f: impl FnOnce() + Send + Drop + 'static) -> io::Result<()> {
         .map(drop)
 }
 
+#[unconfined]
 fn pump(
     mut pipe: impl Read + Send + Drop + 'static,
     send: SyncSender<Vec<u8>>,
@@ -98,7 +105,8 @@ fn pump(
                 Ok(0) | Err(_) => break,
                 Ok(n) => n,
             };
-            if send.send(block[..count].to_vec()).is_err() {
+            let Some(data) = block.get(..count) else { break; };
+            if send.send(data.to_vec()).is_err() {
                 break;
             }
             wake.notify();
@@ -116,6 +124,7 @@ struct Peer {
 }
 
 impl Peer {
+    #[unconfined]
     fn open(args: &[u8], wake: Arc<Wake>) -> io::Result<Self> {
         let bytes = args.strip_suffix(&[0]).ok_or(io::ErrorKind::InvalidInput)?;
         let text = std::str::from_utf8(bytes).map_err(|_| io::ErrorKind::InvalidInput)?;
@@ -175,28 +184,33 @@ impl Peer {
     }
 }
 
+#[unconfined]
 pub fn rf_setup(interactive: i32) -> i32 {
     let Ok(terminal) = Terminal::open(interactive != 0) else {
         return -1;
     };
-    STATE.with(|slot| {
-        *slot.borrow_mut() = Some(Session {
+    with_session(|slot| {
+        *slot = Some(Session {
             terminal,
             slots: (0..SLOTS).map(|_| None).collect(),
             consumed: false,
         });
-    });
-    0
+        0
+    })
 }
 
+#[unconfined]
 pub fn shutdown() {
-    STATE.with(|slot| drop(slot.borrow_mut().take()));
+    with_session(|slot| {
+        *slot = None;
+        0
+    });
 }
 
+#[unconfined]
 pub fn rf_start(slot: usize, args: &[u8]) -> i32 {
-    STATE.with(|cell| {
-        let mut guard = cell.borrow_mut();
-        let Some(s) = guard.as_mut() else {
+    with_session(|cell| {
+        let Some(s) = cell.as_mut() else {
             return -1;
         };
         let Some(place @ None) = s.slots.get_mut(slot) else {
@@ -214,22 +228,20 @@ pub fn rf_start(slot: usize, args: &[u8]) -> i32 {
     })
 }
 
+#[unconfined]
 pub fn rf_stop(slot: usize) {
-    STATE.with(|cell| {
-        if let Some(peer) = cell
-            .borrow_mut()
-            .as_mut()
-            .and_then(|s| s.slots.get_mut(slot))
-        {
+    with_session(|cell| {
+        if let Some(peer) = cell.as_mut().and_then(|s| s.slots.get_mut(slot)) {
             *peer = None;
         }
+        0
     });
 }
 
+#[unconfined]
 pub fn rf_request(slot: usize, op: u8) -> i32 {
-    STATE.with(|cell| {
-        let guard = cell.borrow();
-        let Some(Some(peer)) = guard.as_ref().and_then(|s| s.slots.get(slot)) else {
+    with_session(|cell| {
+        let Some(Some(peer)) = cell.as_ref().and_then(|s| s.slots.get(slot)) else {
             return -1;
         };
         if peer.requests.try_send(op).is_ok() {
@@ -240,15 +252,16 @@ pub fn rf_request(slot: usize, op: u8) -> i32 {
     })
 }
 
+#[unconfined]
 pub fn rf_read(slot: usize, stream: i32, buf: &mut [u8]) -> i32 {
-    STATE.with(|cell| {
-        let mut guard = cell.borrow_mut();
-        let Some(s) = guard.as_mut() else {
+    with_session(|cell| {
+        let Some(s) = cell.as_mut() else {
             return -1;
         };
         let Some(Some(peer)) = s.slots.get_mut(slot) else {
             return -1;
         };
+        if stream < 0 { return -1; }
         let Some(pipe) = peer.streams.get_mut(stream as usize) else {
             return -1;
         };
@@ -259,10 +272,10 @@ pub fn rf_read(slot: usize, stream: i32, buf: &mut [u8]) -> i32 {
     })
 }
 
+#[unconfined]
 pub fn rf_wait(timeout: i32, keys: &mut [u8]) -> i32 {
-    STATE.with(|cell| {
-        let mut guard = cell.borrow_mut();
-        let Some(s) = guard.as_mut() else {
+    with_session(|cell| {
+        let Some(s) = cell.as_mut() else {
             return -1;
         };
         let more = std::mem::take(&mut s.consumed);

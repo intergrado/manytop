@@ -1,0 +1,33 @@
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌
+from std.List use List, [], ◌∷◌
+from std.Bool use cond
+from native.Bool use eqb
+from native.List use take, drop, length
+from std.Path use ◌≡◌
+from Rattle.core.specs.Text.Str use SameButCase
+from std.Logic use ◌⊎◌
+
+abbrev pub position : List ℕ → ℕ → ℕ → ℕ
+position [] marker n = n
+position (b ∷ rest) marker n = cond (eqb b marker) n (position rest marker (n + 1))
+
+abbrev pub domain : List ℕ → List ℕ
+domain name =
+    let size = length name in
+    cond (eqb (position name 64 0) size) name (drop (position name 64 0 + 1) name)
+
+abbrev pub loopback : List ℕ → Type 0
+loopback host =
+    SameButCase host [ 108, 111, 99, 97, 108, 104, 111, 115, 116 ]
+    ⊎ (host ≡ [ 49, 50, 55, 46, 48, 46, 48, 46, 49 ])
+    ⊎ (host ≡ [ 58, 58, 49 ]) ⊎ (host ≡ [ 91, 58, 58, 49, 93 ])
+
+abbrev pub local : List ℕ → List ℕ → Type 0
+local host full = (0 < length host) ×
+  (loopback host ⊎ SameButCase host full ⊎ SameButCase host (take (position full 46 0) full))
+
+abbrev pub Rootless : List ℕ → List ℕ → Type 0
+Rootless name result =
+  let keep = length name - 1 in
+  ((drop keep name ≡ [ 46 ]) × (result ≡ take keep name))
+  ⊎ (((drop keep name ≡ [ 46 ]) → ⊥) × (result ≡ name))

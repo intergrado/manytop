@@ -6,6 +6,8 @@ ManyTop is a **multi-host system monitor** for **Linux, macOS and Windows**. Com
 
 ![ManyTop terminal dashboard with CPU and memory history for four simulated hosts in a 2×2 grid](docs/preview.png)
 
+[Watch the 23-second demo](https://github.com/intergrado/manytop/blob/main/docs/demo.gif) to see how to switch hosts, inspect busy processes and change the refresh interval.
+
 ## Quick start
 
 After installing ManyTop, run `manytop --demo` to try the interactive terminal UI (TUI) with four simulated hosts. Demo mode works offline.
@@ -210,6 +212,8 @@ cargo test --locked
 Run `target/release/manytop --demo` or `.\target\release\manytop.exe --demo` on Windows.
 
 ### How ManyTop uses Rattle
+
+ManyTop began as an experiment to see what the Rattle programming language could already do in a working system monitor. We generated the application with AI assistance.
 
 The [Rattle source](https://github.com/intergrado/manytop/tree/main/src) implements the dashboard, SSH session management, worker queues, collector protocol and all three samplers. Linux reads `/proc`. Rattle calls Win32 directly on Windows and uses Mach, libproc, sysctl and optional IOReport counters on macOS. Rattle also handles the portable Unix and Windows terminals, including mouse input.
 

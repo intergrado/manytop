@@ -44,13 +44,11 @@ pub fn bar(value: u16, ascii: bool) -> char
             true ↦ (32 ≤ result) × (result ≤ 126)
                 × (specs.display-get [ 46, 58, 45, 61, 43, 42, 35, 64 ]
                     (min 7 (value * 8 / 1000)) ≡ Some result)
-          | false ↦ ((value ≡ 0) × (result ≡ 183))
-                ⊎ ((0 < value) × (9601 ≤ result) × (result ≤ 9608)
-                    × (result ≡ 9601 + min 7 (value * 8 / 1000)))
+          | false ↦ (9601 ≤ result) × (result ≤ 9608)
+                × (result ≡ 9601 + min 7 (value * 8 / 1000))
         ]
     }
 {
-    if value == 0 { return if ascii { '.' } else { '·' }; }
     let index = bar_index(value);
     if ascii { b".:-=+*#@"[index] as char }
     else { ['▁','▂','▃','▄','▅','▆','▇','█'][index] }
@@ -148,7 +146,9 @@ pub fn chart(c: &mut Canvas, r: Rect, points: &[Point], cpu: bool)
         }
         let b = scale(v, extent);
         if dots_per_row == 1 {
-            if let Some(&ink) = colors.get(b) { c.put(col, floor - b, bar(v, c.ascii), ink); }
+            // A one-row history has no separate idle color. Keep its zero marker.
+            let glyph = if v == 0 && !c.ascii { '·' } else { bar(v, c.ascii) };
+            if let Some(&ink) = colors.get(b) { c.put(col, floor - b, glyph, ink); }
             continue;
         }
         let old = previous.unwrap_or(b);

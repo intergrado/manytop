@@ -209,9 +209,11 @@ fn core_strip(c: &mut Canvas, r: Rect, points: &[Point], stats: &Stats)
         let peak = stats.cores[a..b].iter().filter_map(|v| *v).max();
         let x = r.x + 7 + i * spacing;
         if let Some(busy) = peak {
-            c.put(x, r.y, bar(busy, c.ascii), load_color(busy, CPU));
+            // Idle and low activity share the lowest block, distinguished by color.
+            let ink = if busy == 0 && !c.ascii { DIM } else { load_color(busy, CPU) };
+            c.put(x, r.y, bar(busy, c.ascii), ink);
         } else {
-            c.put(x, r.y, '·', DIM);
+            c.put(x, r.y, if c.ascii { '.' } else { ' ' }, DIM);
         }
     }
     let samples = points.len();

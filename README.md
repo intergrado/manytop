@@ -168,7 +168,7 @@ The refresh interval defaults to **1 second**. Start at a different interval wit
 
 If you use `top`, `htop` or `btop` on individual servers, the grid helps you decide which machine to investigate first. Open the busiest host and press **Space** to freeze the process list while you read it. Sampling continues in the background.
 
-- **CPU** shows the share of busy time across logical CPUs between two readings. Idle time counts as inactive, as does Linux I/O wait. Individual CPU bars cover up to 128 CPUs. When space is tight, each group shows its busiest CPU.
+- **CPU** shows the share of busy time across logical CPUs between two readings. Idle time counts as inactive, as does Linux I/O wait. Individual CPU bars cover up to 128 CPUs. In the color grid, a dim `▁` means idle, colored blocks show activity and a blank means no reading. When space is tight, each group shows its busiest CPU.
 - **MEM** shows used physical memory out of total RAM. Linux uses `MemTotal − MemAvailable` when available. Windows reports total minus available physical RAM. macOS estimates use from nonpurgeable application, wired and compressed memory. These host counters can differ from container limits.
 - **Charts** run from 0 to 100%, with the newest point on the right. Every row has one color. The highest occupied row gets the brightest shade, so a chart peaking at 50% uses the brighter half of the gradient. Each host keeps up to 480 samples in memory.
 - **Top bar** shows the logical CPU count and used / total RAM for live machines on the current page. Open a host to see just its totals. Offline and late hosts are excluded. When space allows, the bar also shows CPU usage weighted by logical CPU count and the percentage of combined RAM in use.

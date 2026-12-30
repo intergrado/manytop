@@ -263,6 +263,26 @@ class Cli(MockSSH):
         self.assertEqual(self.cli("--demo", "64", "--once").count("CPU "), 64)
         self.assertFalse((self.directory / "hosts").exists())
 
+    def test_cpu_strip_uses_blocks_and_preserves_missing_slot(self):
+        # Two measured intervals in one write give the grid a core strip.
+        # The third core's counters stall while the others show 0%, 1% and 100%.
+        (self.directory / "ssh").write_text(r"""#!/usr/bin/env python3
+import os
+assert os.read(0, 2) == b"g\n"
+os.write(1, b"TT1 400 0 1000 500 4 100 0 100 0 100 0 100 0\n"
+            b"TT1 700 199 1000 500 4 200 100 200 99 100 0 200 0\n"
+            b"TT1 1000 398 1000 500 4 300 200 300 198 100 0 300 0\n")
+""")
+
+        def strip(mode):
+            grid = self.cli("first", "second", "--snapshot", mode, COLUMNS="120", LINES="30")
+            return next(row for row in grid.splitlines() if "CPUs" in row and "avg" in row)
+
+        self.assertIn("\033[22;38;2;125;147;173mCPUs   ▁ "
+                      "\033[22;38;2;79;230;220m▁   \033[22;38;2;255;136;126m█", strip("--color"))
+        self.assertIn("CPUs   ▁ ▁   █", strip("--no-color"))
+        self.assertIn("CPUs   . . . @", strip("--ascii"))
+
     def chart_colors(self, *hosts):
         snapshot = self.cli(*hosts, "--snapshot", "--color",
                             COLUMNS="90", LINES="38")

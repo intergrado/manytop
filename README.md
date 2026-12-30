@@ -171,7 +171,7 @@ If you use `top`, `htop` or `btop` on individual servers, the grid helps you dec
 - **CPU** shows the share of busy time across logical CPUs between two readings. Idle time counts as inactive, as does Linux I/O wait. Individual CPU bars cover up to 128 CPUs. When space is tight, each group shows its busiest CPU.
 - **MEM** shows used physical memory out of total RAM. Linux uses `MemTotal − MemAvailable` when available. Windows reports total minus available physical RAM. macOS estimates use from nonpurgeable application, wired and compressed memory. These host counters can differ from container limits.
 - **Charts** run from 0 to 100%, with the newest point on the right. Every row has one color. The highest occupied row gets the brightest shade, so a chart peaking at 50% uses the brighter half of the gradient. Each host keeps up to 480 samples in memory.
-- **Fleet** combines current, live hosts. CPU is weighted by logical CPU count and memory by total RAM.
+- **Top bar** shows the logical CPU count and used / total RAM for live machines on the current page. Open a host to see just its totals. Offline and late hosts are excluded. When space allows, the bar also shows CPU usage weighted by logical CPU count and the percentage of combined RAM in use.
 - **Processes** are sorted by CPU use over the latest interval. A fully busy logical CPU is 100%, so a multithreaded process can exceed 100%. A new process shows `--` until two readings match its PID and start time. `RSS` is resident memory (working set on Windows). `S` is the process state. Windows uses `A` for active processes.
 
 Only the machine open in details sends process data. Native collectors send a full first snapshot, then reuse unchanged rows. The list includes up to 16,384 readable processes and flags partial results. The command column shows the process name without its arguments. System permissions can hide processes.
@@ -221,7 +221,7 @@ On x86-64-v3 Linux, the distributed executable runs code produced by the [Rattle
 
 ### What is formally verified
 
-Rattle proves termination, freedom from panics and explicit result or state guarantees for **293 of 439 named Rattle functions (66.7%)**. Another 92 have safety checks, including 19 with guarantees that apply if the function returns. That brings combined coverage to 385 functions (87.7%). The remaining 54 handle platform APIs and resources. The checks apply to source libraries under stated assumptions. The final executable has no end-to-end proof. See the [proof inventory and limits](https://github.com/intergrado/manytop/tree/main/proofs) or run `make proof` on a supported Linux build host.
+Rattle proves termination, freedom from panics and explicit result or state guarantees for **294 of 440 named Rattle functions (66.8%)**. Another 92 have safety checks, including 19 with guarantees that apply if the function returns. That brings combined coverage to 386 functions (87.7%). The remaining 54 handle platform APIs and resources. The checks apply to source libraries under stated assumptions. The final executable has no end-to-end proof. See the [proof inventory and limits](https://github.com/intergrado/manytop/tree/main/proofs) or run `make proof` on a supported Linux build host.
 
 See the [build and packaging guide](https://github.com/intergrado/manytop/blob/main/packaging/README.md) for the Rattle build, native tests, proof scope and distribution packages.
 

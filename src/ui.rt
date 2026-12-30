@@ -2,21 +2,26 @@ use crate::canvas::*;
 use crate::cli::Options;
 use crate::display_math::{average, memory_share, plot_width};
 use crate::layout::{Grid, Rect};
-use crate::metrics::{Panel, State, percent};
+use crate::metrics::{Panel, State, Stats, memory, percent};
 use crate::tile;
 
 pub use crate::interaction::View;
 
 #[total]
-fn totals(panels: &[Panel], now: u64, options: &Options) -> (usize, u16, u16)
+fn totals(panels: &[Panel], now: u64, options: &Options) -> (usize, Stats)
     ensures {
-        (result.0 ≤ length panels.now) × (result.1 ≤ 1000) × (result.2 ≤ 1000)
-        × ((result.0 ≡ 0) → (result ≡ (0, 0, 0)))
+        (result.0 ≤ length panels.now) × (result.1.mem ≤ 1000)
+        × (result.1.hardware ≡ None) × (result.1.cores ≡ [])
+        × elim result.1.cpu [
+            None ↦ (result.0 ≡ 0) × (result.1.cpus ≡ 0) × (result.1.mem ≡ 0)
+                × (result.1.used_kib ≡ 0) × (result.1.total_kib ≡ 0)
+          | Some load ↦ (0 < result.0) × (load ≤ 1000)
+        ]
     }
 {
     // Match the share of all live logical CPUs and all live RAM in use.
     let mut online = 0usize;
-    let (mut busy, mut cpus) = (0u64, 0u64);
+    let (mut busy, mut cpus) = (0u64, 0usize);
     // Up to 64 hosts with 53-bit counters fit in a u64 before scaling.
     let (mut used, mut total) = (0u64, 0u64);
     for p in panels {
@@ -24,14 +29,17 @@ fn totals(panels: &[Panel], now: u64, options: &Options) -> (usize, u16, u16)
         if let Some(s) = &p.stats {
             online = online.saturating_add(1);
             busy = busy.saturating_add((s.cpu.unwrap_or(0) as u64).saturating_mul(s.cpus as u64));
-            cpus = cpus.saturating_add(s.cpus as u64);
+            cpus = cpus.saturating_add(s.cpus);
             used = used.saturating_add(s.used_kib);
             total = total.saturating_add(s.total_kib);
         }
     }
-    let cpu = average(busy, cpus);
-    let mem = memory_share(used, total);
-    (online, cpu, mem)
+    // Round only after summing. The header uses the same units and labels as a tile.
+    (online, Stats {
+        cpu: if online == 0 { None } else { Some(average(busy, cpus as u64)) },
+        cpus, mem: memory_share(used, total), used_kib: used, total_kib: total,
+        hardware: None, cores: Vec::new(),
+    })
 }
 
 #[total]
@@ -60,7 +68,7 @@ fn header(c: &mut Canvas, panels: &[Panel], options: &Options, view: &View, now:
     if compact_freeze { c.text(start, 0, "FROZEN", WARN | BOLD); }
     else if width < 23 { c.text(start, 0, "MT", TEXT | BOLD); }
     else { c.text(start, 0, "MANYTOP", TEXT | BOLD); }
-    let (online, cpu, mem) = totals(panels, now, options);
+    let (online, stats) = totals(panels, now, options);
     let mut right = width - 1;
     if width >= 60 {
         let local = format!("{:02}:{:02}:{:02}", clock / 10000, clock / 100 % 100, clock % 100);
@@ -92,18 +100,56 @@ fn header(c: &mut Canvas, panels: &[Panel], options: &Options, view: &View, now:
         c.right(right, 0, "DEMO", RAM | BOLD);
         right -= 6;
     }
-    let left = start + 11;
+    let left = start + 9;
     let status = format!("{online}/{} live", panels.len());
     if left + status.len() <= right {
         c.text(left, 0, &status, if online == panels.len() { GOOD } else { WARN });
     }
-    if panels.len() > 1 && online > 0 && right >= left + status.len() + 34 {
-        let x = left + status.len() + 3;
+    if online > 0 {
+        capacity(c, left + status.len() + 2, right, &stats, panels.len() > 1);
+    }
+}
+
+// Show only complete fields in the space left by the fixed controls.
+// On smaller terminals, keep the totals ahead of per-tile percentages.
+#[total]
+fn capacity(c: &mut Canvas, start: usize, end: usize, stats: &Stats, fleet: bool)
+    ensures {
+        specs.display-paint c.old c.new
+        × (((end ≤ start) ⊎ (c.old.w < end)) → (c.new ≡ c.old))
+    }
+{
+    if start >= end || end > c.w { return; }
+    let room = end - start;
+    let count = stats.cpu_count();
+    if count.len() > room { return; }
+
+    let ram = memory(stats);
+    let minimum = count.len().saturating_add(2).saturating_add(ram.len());
+    let labelled = minimum.saturating_add(4); // "MEM "
+    // Two eight-cell percentages (with padding) and an extra column between groups.
+    let with_rates = labelled.saturating_add(17);
+    let mut x = start;
+    if fleet && room >= with_rates.saturating_add(7) {
         c.text(x, 0, "fleet", DIM);
-        c.text(x + 7, 0, "CPU", CPU);
-        c.text(x + 11, 0, &percent(cpu), TEXT | BOLD);
-        c.text(x + 19, 0, "MEM", RAM);
-        c.text(x + 23, 0, &percent(mem), TEXT | BOLD);
+        x += 7;
+    }
+    c.text(x, 0, &count, CPU | BOLD);
+    if room < minimum { return; }
+
+    x += count.len();
+    if room >= with_rates {
+        c.right(x + 8, 0, &percent(stats.cpu.unwrap_or(0)), TEXT | BOLD);
+        x += 9;
+    }
+    x += 2;
+    if room >= labelled {
+        c.text(x, 0, "MEM", RAM);
+        x += 4;
+    }
+    c.text(x, 0, &ram, RAM | BOLD);
+    if room >= with_rates {
+        c.right(x.saturating_add(ram.len()).saturating_add(8), 0, &percent(stats.mem), TEXT | BOLD);
     }
 }
 
@@ -240,10 +286,11 @@ pub fn render(grid: Grid, panels: &[Panel], options: &Options, view: &View, now:
         }
         return c;
     }
-    header(&mut c, panels, options, view, now, clock);
+    let first = grid.first.min(panels.len());
+    let visible = grid.visible.min(panels.len() - first);
+    header(&mut c, &panels[first..first + visible], options, view, now, clock);
     // Keep the same number of samples in every plot even when tiles
     // differ in width, including a wider partial last row.
-    let visible = grid.visible.min(panels.len().saturating_sub(grid.first));
     let window = (0..visible).map(|i| plot_width(grid.tile(i).w)).min().unwrap_or(1);
     for i in 0..visible {
         let Some(index) = grid.first.checked_add(i) else { break; };

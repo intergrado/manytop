@@ -39,5 +39,5 @@ ui-header-returns known =
   let before : display-paint known.args.c.old known.if-width-ge60.c =
       grind_qf only (known.if-width-ge32, known.if-compact_freeze, known.if-width-ge60) in
   let after : display-paint known.if-not-snapshot.c known.args.c.new =
-      grind_qf only (known.after-if-frozen-2, known.after-if-demo-gt0, known.if-left-right, known.after-if-len-gt1) in
+      grind_qf only (known.after-if-frozen-2, known.after-if-demo-gt0, known.if-left-right, known.if-online-gt0) in
   grind_qf only (before, after, known.if-width-lt20, known.right, known.if-width-ge60, known.if-not-snapshot)

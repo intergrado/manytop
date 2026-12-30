@@ -216,6 +216,39 @@ class Cli(MockSSH):
                 self.assertLessEqual(abs(lower - h // 2), 1)
                 self.assertEqual(sum("MEM " in row for row in lines[1:]), 2)
 
+    def test_header_totals(self):
+        header = self.cli("--demo", "--snapshot", COLUMNS="120", LINES="36").splitlines()[0]
+        self.assertIn("40 CPUs", header)
+        # Sum the raw counters first. Adding the four rounded tile values gives 89.3.
+        self.assertIn("89.2 / 144.0 GiB", header)
+        self.assertIn("59.7%", header)
+        self.assertIn("62.0%", header)
+
+    def test_header_large_fleet(self):
+        header = self.cli("--demo", "64", "--snapshot", COLUMNS="320", LINES="90").splitlines()[0]
+        self.assertIn("640 CPUs", header)
+        self.assertIn("1.4 / 2.3 TiB", header)
+
+    def test_header_totals_exclude_offline_hosts(self):
+        header = self.cli("--snapshot", "healthy", "denied", status=1,
+                          COLUMNS="120", LINES="24").splitlines()[0]
+        self.assertIn("1/2 live", header)
+        self.assertIn("2 CPUs", header)
+        self.assertIn("3.0 / 8.0 GiB", header)
+
+        offline = self.cli("--snapshot", "denied", status=1, COLUMNS="120").splitlines()[0]
+        self.assertIn("0/1 live", offline)
+        self.assertNotIn("CPU", offline)
+        self.assertNotIn("GiB", offline)
+
+    def test_header_totals_follow_visible_page(self):
+        # Six tiles fit across one row, leaving one host on the second page.
+        rows = self.cli("--demo", "7", "--snapshot", COLUMNS="120", LINES="10").splitlines()
+        self.assertIn("52 CPUs", rows[0])
+        self.assertIn("111.9 / 192.0 GiB", rows[0])
+        self.assertIn("16 CPUs", rows[10])
+        self.assertIn("52.2 / 64.0 GiB", rows[10])
+
     def test_plain_and_color_modes(self):
         plain = self.cli("--demo", "--snapshot", "--ascii")
         self.assertTrue(plain.isascii())
@@ -407,6 +440,18 @@ class Interactive(Terminal, MockSSH):
                 return row.index(text) + 1, y
         self.fail(f"missing {text!r} in frame\n{frame}")
 
+    def test_compact_header_totals_and_details(self):
+        with self.tty("--demo", "--ascii", w=80, h=24) as (m, _, _proc):
+            grid = self.frame(m).splitlines()[0]
+            self.assertIn("40 CPUs", grid)
+            self.assertRegex(grid, r"\d+\.\d\s*/\s*144\.0 GiB")
+            details = self.frame(m, b"3\r").splitlines()[0]
+            self.assertIn("16 CPUs", details)
+            self.assertRegex(details, r"\d+\.\d\s*/\s*64\.0 GiB")
+            for label in ("DEMO", "[+]", "[-]"):
+                self.assertIn(label, grid)
+                self.assertEqual(grid.index(label), details.index(label))
+
     def test_mouse_select_and_open_details(self):
         with self.tty("--demo", "--ascii", w=80, h=24) as (m, _, _proc):
             grid = self.frame(m)
@@ -584,11 +629,16 @@ class Interactive(Terminal, MockSSH):
                 time.sleep(0.02)
             self.assertEqual(path.read_text().split(), ["g"])
             self.assertIn("PROCESSES", self.frame(m, b"\r"))
-            time.sleep(1.35)
+            # The first snapshot has no CPU deltas and is still in PID order.
+            # Wait for the second sample to reach the screen on busy hosts.
+            deadline = time.monotonic() + 4
             zoom = self.frame(m)
+            while "175.0%" not in zoom and time.monotonic() < deadline:
+                time.sleep(0.05)
+                zoom = self.frame(m)
+            self.assertIn("175.0%", zoom)
             self.assertLess(zoom.index("hot-worker"), zoom.index("current"))
             self.assertLess(zoom.index("current"), zoom.index("ancient"))
-            self.assertIn("175.0%", zoom)
             self.assertIn("5.0%", zoom)
             self.assertNotIn("300.0%", zoom)
             grid = self.frame(m, b"\r" + b"-" * 19)

@@ -1,16 +1,16 @@
 # ManyTop proof coverage
 
-ManyTop 0.14 upgrades **109 of the 201 safety-only functions from 0.13** to total contracts. Both releases have 439 named Rattle functions. Combined coverage remains at 385 functions (87.7%).
+ManyTop 0.14.0 upgraded **109 of the 201 safety-only functions from 0.13** to total contracts. The current source also checks the top bar’s capacity display, bringing combined coverage to 386 of 440 named functions (87.7%).
 
 | Guarantee | Functions | Share |
 | --- | ---: | ---: |
-| Totality and explicit postconditions | 293 | 66.7% |
-| Additional functions checked for safety | 92 | 21.0% |
+| Totality and explicit postconditions | 294 | 66.8% |
+| Additional functions checked for safety | 92 | 20.9% |
 | Outside the current proof | 54 | 12.3% |
 
 The totality checks show that the modeled computation terminates, cannot panic and meets its written postcondition. Some postconditions specify an exact result, others bound a value or describe a state change. A safety proof checks the language's safety obligations, including ordinary arithmetic, indexing and call preconditions. It can allow a panic, nontermination, I/O or a wrong result. The application proofs assume the declared contracts at the platform boundary.
 
-The counts cover function definitions and methods under `src/*.rt` across all supported platforms. A function used on multiple systems counts once. The inventory excludes foreign declarations, generated functions and test modules. These percentages measure functions. A short conversion and a large event loop carry equal weight. The 293 total functions include 166 standalone contracts and 127 checked in application context.
+The counts cover function definitions and methods under `src/*.rt` across all supported platforms. A function used on multiple systems counts once. The inventory excludes foreign declarations, generated functions and test modules. These percentages measure functions. A short conversion and a large event loop carry equal weight. The 294 total functions include 166 standalone contracts and 128 checked in application context.
 
 ## Reproduce the checks
 

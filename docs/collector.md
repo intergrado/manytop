@@ -64,7 +64,7 @@ A vertical bar separates devices. The first example shows a GPU busy 37% of the 
 
 | Record | Fields, in order |
 | --- | --- |
-| `F` | Measured RPM, channel name |
+| `F` | RPM, channel name. The suffix `tgt` identifies an NVIDIA target. |
 | `G` | GPU busy %, memory busy %, used MiB, total MiB, fan target %, memory kind (`V` for video or `S` for shared), GPU name |
 
 Each line accepts up to 2,048 bytes, eight GPUs and 16 fans. Labels are 1–32 printable ASCII bytes without commas or vertical bars. Percentages are whole numbers from 0 to 100. Bad sensor data makes this sample unavailable without invalidating the host or process records.
@@ -74,6 +74,21 @@ Each line accepts up to 2,048 bytes, eight GPUs and 16 fans. Labels are 1–32 p
 | Linux | [hwmon](https://docs.kernel.org/hwmon/sysfs-interface.html) supplies fan RPM. DRM exposes device-dependent counters, including [AMDGPU activity](https://docs.kernel.org/gpu/amdgpu/thermal.html). With the proprietary NVIDIA driver, the collector runs the optional [nvidia-smi](https://docs.nvidia.com/deploy/nvidia-smi/index.html) at `/usr/bin/nvidia-smi` directly, with a 500 ms timeout and a 4 KiB output limit. NVIDIA memory activity measures time spent accessing memory. Fan percentage is a target and can be unavailable independently of RPM. |
 | macOS | The collector reads AppleSMC fan tachometers and IOAccelerator performance statistics through IOKit. Apple silicon can report GPU memory in use without a dedicated VRAM capacity. Sleeping devices and fanless machines may lack counters. |
 | Windows | PDH supplies GPU engine activity and adapter memory use. ManyTop sums contributions on each engine and displays the busiest one after two samples. WDDM provides adapter names, memory capacity and fan speeds where supported. |
+
+### Optional fan sources
+
+**Linux.** Check `/sys/class/hwmon/hwmon*/fan*_input` on the monitored host. These files contain tachometer readings that ManyTop can read as a normal user. If none are available, check the exact motherboard or workstation model before selecting a kernel driver. Examples include [nct6775](https://docs.kernel.org/hwmon/nct6775.html) for compatible Nuvoton controllers and [hp-wmi-sensors](https://docs.kernel.org/hwmon/hp-wmi-sensors.html) for HP firmware that publishes numeric sensors. ManyTop never loads modules or writes to the controller.
+
+**NVIDIA on Linux.** The static executable uses an embedded [Python helper](../src/nvidia_fans.py) to call the driver's [NVML](https://docs.nvidia.com/deploy/nvml-api/) library through `ctypes`. It runs `/usr/bin/python3 -I -S -B` with the embedded code only when `nvidia-smi` reports GPUs in details. This separate query has a 500 ms timeout and a 4 KiB output limit. It needs no Python packages. The Rattle collector matches driver indices to the on-screen GPU numbers, then adds a channel for each successful `nvmlDeviceGetFanSpeedRPM` reading. For example, `F,0,GPU1.2 tgt` reports a target of zero RPM for the second fan on the first displayed GPU. These targets cannot confirm physical rotation. If the optional helper or the RPM API is unavailable, the other readings still work.
+
+**Windows.** If [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) already reports the desired speeds and serves its local `/metrics` endpoint, set `MANYTOP_LHM_PORT` to that port in the collector's environment. For example, to test port 8085 in a local PowerShell window, run the following commands.
+
+```powershell
+$env:MANYTOP_LHM_PORT = "8085"
+manytop --local
+```
+
+Open details with **Enter**. For a remote machine, the variable must be visible to its SSH login. Keep the provider restricted to the local machine. ManyTop never starts a server or installs drivers. Without the variable it makes no HTTP requests. It accepts only ports 1–65535 on `127.0.0.1`, no redirects or authentication, and a response with a declared length up to 1 MiB. A failed or slow query leaves native GPU readings intact. Only fan RPM metrics are imported. A provider with no fan sensors cannot supply a reading.
 
 ## Process records
 

@@ -182,9 +182,11 @@ Press **Enter** or double-click a host. Look below its CPU and memory charts. Us
 
 - **GPU BUSY** shows device activity, or the busiest engine on Windows. Graphics and compute work both contribute. It does not isolate a particular application or compute API.
 - **VRAM** shows the percentage and MiB of video memory in use. **SHARED** marks system memory used by a GPU. When there is no fixed pool, only the amount in use appears. **MEM BUSY** is the driver's separate measure of memory activity.
-- **FANS** shows measured RPM by channel. A GPU’s **FAN** percentage shows the driver’s fan target. A zero is a reported value. `--` indicates an unavailable reading. Widen or enlarge the terminal to see more device names and channels.
+- **FANS** shows RPM by channel. Labels ending in `tgt` are NVIDIA driver targets. For example, `GPU1.2 tgt` is the requested speed of the second fan on GPU 1. The GPU’s **FAN** percentage also shows the driver’s target. A zero is a reported value. `--` indicates an unavailable reading. Widen or enlarge the terminal to see more device names and channels.
 
 Use the current [source build](#build-from-source) on both ends for these readings. The published v0.14.0 packages and the Linux shell probe predate this feature. Hardware support and driver permissions determine which counters are visible. See the [collector details](docs/collector.md#fan-and-gpu-readings) for platform support.
+
+On Linux, motherboard fan readings appear when the kernel exposes tachometers through `hwmon`. NVIDIA per-fan targets also need the NVIDIA driver, `nvidia-smi` and system Python 3 with `ctypes`. On Windows you can [opt in to LibreHardwareMonitor](docs/collector.md#optional-fan-sources) if it already shows fan readings on that machine. ManyTop never adjusts fan speeds.
 
 ## Host files, reports and collector mode
 
@@ -231,7 +233,7 @@ On x86-64-v3 Linux, the distributed executable runs code produced by the [Rattle
 
 ### What is formally verified
 
-Rattle proves termination, freedom from panics and explicit result or state guarantees for **306 of 479 named Rattle functions (63.9%)**. Another 98 have safety checks, including 19 with guarantees that apply if the function returns. That brings combined coverage to 404 functions (84.3%). The remaining 75 handle platform APIs and resources. The checks apply to source libraries under stated assumptions. The final executable has no end-to-end proof. See the [proof inventory and limits](https://github.com/intergrado/manytop/tree/main/proofs) or run `make proof` on a supported Linux build host.
+Rattle proves termination, freedom from panics and explicit result or state guarantees for **311 of 490 named Rattle functions (63.5%)**. Another 104 have safety checks, including 19 with guarantees that apply if the function returns. That brings combined coverage to 415 functions (84.7%). The remaining 75 handle platform APIs and resources. The checks apply to source libraries under stated assumptions. The final executable has no end-to-end proof. See the [proof inventory and limits](https://github.com/intergrado/manytop/tree/main/proofs) or run `make proof` on a supported Linux build host.
 
 See the [build and packaging guide](https://github.com/intergrado/manytop/blob/main/packaging/README.md) for the Rattle build, native tests, proof scope and distribution packages.
 

@@ -1,16 +1,16 @@
 # ManyTop proof coverage
 
-ManyTop 0.14.0 upgraded **109 of the 201 safety-only functions from 0.13** to total contracts. The current source checks 404 of 479 named functions (84.3%), including the top bar, the sensor decoder and the detail display.
+ManyTop 0.14.0 upgraded **109 of the 201 safety-only functions from 0.13** to total contracts. The current source checks 415 of 490 named functions (84.7%), including the top bar, the sensor decoder and the detail display.
 
 | Guarantee | Functions | Share |
 | --- | ---: | ---: |
-| Totality and explicit postconditions | 306 | 63.9% |
-| Additional functions checked for safety | 98 | 20.5% |
-| Outside the current proof | 75 | 15.7% |
+| Totality and explicit postconditions | 311 | 63.5% |
+| Additional functions checked for safety | 104 | 21.2% |
+| Outside the current proof | 75 | 15.3% |
 
 The totality checks show that the modeled computation terminates, cannot panic and meets its written postcondition. Some postconditions specify an exact result, others bound a value or describe a state change. A safety proof checks the language's safety obligations, including ordinary arithmetic, indexing and call preconditions. It can allow a panic, nontermination, I/O or a wrong result. The application proofs assume the declared contracts at the platform boundary.
 
-The counts cover function definitions and methods under `src/*.rt` across all supported platforms. A function used on multiple systems counts once. The inventory excludes foreign declarations, generated functions and test modules. These percentages measure functions. A short conversion and a large event loop carry equal weight. The 306 total functions include 166 standalone contracts and 140 checked in application context.
+The counts cover function definitions and methods under `src/*.rt` across all supported platforms. A function used on multiple systems counts once. The inventory excludes foreign declarations, generated functions and test modules. These percentages measure functions. A short conversion and a large event loop carry equal weight. The 311 total functions include 166 standalone contracts and 145 checked in application context.
 
 ## Reproduce the checks
 
@@ -31,8 +31,8 @@ Examples of the guarantees and their limits follow.
 - **Live data.** The panel proof tracks history limits, timestamps, CPU warm-up and reset behavior. The process reader checks snapshot and baseline transitions. The delta encoder proves termination and line framing. Its separate step contract requires identical bytes before reusing a row. The encoder theorem alone does not establish full stream round-trip equivalence.
 - **Display.** Canvas proofs cover cell writes, hit-test priority and dimensions. Higher-level drawing proofs constrain geometry, preserved state and clipping. They do not specify every pixel. The summary proof checks the host and utilization prefix of live reports and the fallback message for offline hosts.
 - **Parsing and sampling.** Contracts cover Linux counters, CPU clock arithmetic, memory and percentage formatting, completion suggestions and option validation. Some parser contracts describe accepted records without proving that every valid input is accepted.
-- **Devices.** Contracts bound the number of GPU and fan records, check individual GPU counter ranges and constrain sensor rendering to preserve canvas dimensions and controls. The hardware measurements, NVIDIA process bridge and native OS bindings are outside these claims.
-- **Platform effects.** Among the 98 functions without total contracts, 64 permit unrestricted I/O or process effects. Another 19 have explicit postconditions on return, including bounds on Windows input counts and exact worker buffer transfers. The other 15 have the default safety guarantee. These functions include calls to OS services, synchronization, user-supplied callbacks and library routines whose termination cannot be inferred. Assuming those calls always succeed or return would weaken the evidence.
+- **Devices.** Contracts bound the number of GPU and fan records, check individual GPU counter ranges and constrain sensor rendering to preserve canvas dimensions and controls. They also bound the Linux NVIDIA fan indices, the number of RPM targets and the Windows loopback port and parsed RPM. The hardware measurements, Python NVML helper, NVIDIA process bridge and native OS bindings are outside these claims.
+- **Platform effects.** Among the 104 functions without total contracts, 67 permit unrestricted I/O or process effects. Another 19 have explicit postconditions on return, including bounds on Windows input counts and exact worker buffer transfers. The other 18 have the default safety guarantee. These functions include calls to OS services, synchronization, user-supplied callbacks and library routines whose termination cannot be inferred. Assuming those calls always succeed or return would weaken the evidence.
 
 ### Standalone libraries
 

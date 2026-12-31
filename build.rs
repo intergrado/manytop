@@ -112,6 +112,7 @@ fn main() -> io::Result<()> {
             "windows",
             "windows_api",
             "win_sensors",
+            "win_fans",
             "win_input",
             "win_console_api",
             "win_kernel_api",
@@ -198,6 +199,7 @@ fn main() -> io::Result<()> {
         modules.push_str(&format!("#[path = {target:?}]\n{visibility}mod {name};\n"));
     }
     if standalone.is_some() {
+        fs::copy("src/nvidia_fans.py", out.join("nvidia_fans.py"))?;
         for name in ["portable", "scripts", "linux_nvidia"] {
             fs::copy(format!("src/{name}.rs"), out.join(format!("{name}.rs")))?;
         }

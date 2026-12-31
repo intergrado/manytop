@@ -21,6 +21,7 @@ mod wire;
 mod process;
 mod sensors;
 mod win_sensors;
+mod win_fans;
 mod metrics;
 mod cpu;
 

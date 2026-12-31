@@ -20,7 +20,7 @@ MIXED = {
     "app", "canvas", "cli", "collector", "completion", "counters", "cpu", "delta",
     "demo", "devices", "feed", "host_stats", "input", "keys", "layout", "linux_cpu",
     "linux_sensors", "macos", "metrics", "os", "plot", "process", "process_stats", "records",
-    "runtime", "sampler", "sensors", "table", "tile", "ui", "unix_terminal", "win_console_api", "win_input",
+    "runtime", "sampler", "sensors", "table", "tile", "ui", "unix_terminal", "win_console_api", "win_fans", "win_input",
     "windows",
 }
 DEFINITION = re.compile(

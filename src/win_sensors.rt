@@ -126,16 +126,14 @@ impl Query {
         })
     }
 
-    fn collect(&self) -> String {
+    fn collect(&self, rows: &mut Vec<String>) {
         // SAFETY: query lifetime covers collection and all array reads.
-        if unsafe { PdhCollectQueryData(self.handle) } != 0 { return String::new(); }
+        if unsafe { PdhCollectQueryData(self.handle) } != 0 { return; }
         let mut gpus = Vec::new();
         read(self.dedicated, &mut gpus, Field::Dedicated);
         read(self.shared, &mut gpus, Field::Shared);
         read(self.engines, &mut gpus, Field::Engine);
-        let mut rows = Vec::new();
-        for gpu in &gpus { gpu.report(&mut rows); }
-        rows.join("|")
+        for gpu in &gpus { gpu.report(rows); }
     }
 }
 
@@ -278,11 +276,14 @@ std::thread_local! {
 }
 
 pub fn sample() -> String {
+    let mut rows = Vec::new();
     QUERY.with(|slot| {
         let mut query = slot.borrow_mut();
         if query.is_none() { *query = Query::open(); }
-        query.as_ref().map(Query::collect).unwrap_or_default()
-    })
+        if let Some(q) = query.as_ref() { q.collect(&mut rows); }
+    });
+    crate::win_fans::append(&mut rows);
+    rows.join("|")
 }
 
 pub fn reset() {

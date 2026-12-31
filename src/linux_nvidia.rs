@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 const LIMIT: usize = 4096;
 
-pub fn read(dst: &mut [u8]) -> i32 {
+pub fn read(dst: &mut [u8], fans: u8) -> i32 {
     if dst.len() != LIMIT {
         return 0;
     }
@@ -19,16 +19,31 @@ pub fn read(dst: &mut [u8]) -> i32 {
     if reader.set_nonblocking(true).is_err() {
         return 0;
     }
-    let Ok(mut child) = Command::new("/usr/bin/nvidia-smi")
-        .args([
-            "--query-gpu=utilization.gpu,utilization.memory,memory.used,memory.total,fan.speed,name",
+    let mut command = if fans == 0 {
+        let mut smi = Command::new("/usr/bin/nvidia-smi");
+        smi.args([
+            "--query-gpu=index,utilization.gpu,utilization.memory,memory.used,memory.total,fan.speed,name",
             "--format=csv,noheader,nounits",
-        ])
+        ]);
+        smi
+    } else {
+        // Ignore site packages, PYTHONPATH and the working directory. Failure
+        // of this optional driver query leaves the ordinary GPU report intact.
+        let mut python = Command::new("/usr/bin/python3");
+        python.args(["-I", "-S", "-B", "-c", include_str!("nvidia_fans.py")]);
+        python
+    };
+    let Ok(mut child) = command
         .env("LC_ALL", "C")
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .stdout(Stdio::from(OwnedFd::from(writer)))
-        .spawn() else { return 0; };
+        .spawn()
+    else {
+        return 0;
+    };
+    // Close the parent copy of the write end so a completed reply reaches EOF.
+    drop(command);
     let start = Instant::now();
     loop {
         match child.try_wait() {
@@ -60,10 +75,10 @@ pub fn read(dst: &mut [u8]) -> i32 {
 /// The Rattle caller supplies one exclusive mutable byte slice valid for
 /// this call, passed as a pointer followed by the slice length.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn rf_nvidia(dst: *mut u8, len: usize) -> i32 {
+pub unsafe extern "C" fn rf_nvidia(dst: *mut u8, len: usize, fans: u8) -> i32 {
     if dst.is_null() || len != LIMIT {
         return 0;
     }
     // SAFETY: the live Rattle slice owns the checked 4096 bytes exclusively.
-    read(unsafe { std::slice::from_raw_parts_mut(dst, len) })
+    read(unsafe { std::slice::from_raw_parts_mut(dst, len) }, fans)
 }

@@ -1,6 +1,6 @@
 //! The Rattle ABI passes a slice as pointer and length. The portable
 //! runtime owns the bounded child process and only fills the borrowed buffer.
 unsafe extern "C" {
-    pub safe fn rf_nvidia(dst: &mut [u8]) -> i32;
+    pub safe fn rf_nvidia(dst: &mut [u8], fans: u8) -> i32;
 }
 pub use self::rf_nvidia as read;

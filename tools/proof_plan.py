@@ -15,7 +15,7 @@ PORTS = {
     "unix": ({"unix_terminal", "stdio"}, {"unix_api"}),
     "macos": ({"macos", "sampler", "counters", "runtime", "stdio"},
               {"sensor_api", "macos_api", "driver", "terminal", "tls"}),
-    "windows": ({"windows", "sampler", "counters", "runtime", "stdio", "win_input", "win_console_api", "win_kernel_api"},
+    "windows": ({"windows", "sampler", "counters", "runtime", "stdio", "win_input", "win_console_api", "win_kernel_api", "win_fans"},
                 {"sensor_api", "windows_api", "driver", "win_event_api", "tls"}),
 }
 

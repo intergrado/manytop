@@ -126,6 +126,7 @@ pub struct Feed {
     last_poll: u64,
     waiting: bool,
     details: Option<Reader>,
+    sensors: Option<crate::sensors::Readings>,
     process_poll: u64,
     process_pending: bool,
     first_pair: bool,
@@ -151,7 +152,7 @@ impl Feed {
         let direct = !target.local && !matches!(backend, Backend::Shell);
         Self {
             slot, argv: command(target, backend, direct), backend, direct, running: false,
-            last_poll: 0, waiting: false, details: None,
+            last_poll: 0, waiting: false, details: None, sensors: None,
             process_poll: 0, process_pending: false, first_pair: false, discard: false,
             previous: None, line: Vec::new(), diagnostic: Vec::new(),
             timeout: 0, backoff: 2, interval: schedule::milliseconds(seconds),
@@ -245,6 +246,7 @@ impl Feed {
         if let Some((request, first)) = stream::process_poll(
             now, self.detail_due(), zoom, self.process_pending, baseline, native,
         ) {
+            self.sensors = None;
             self.first_pair = first;
             if rf_request(self.slot, request) != 0 {
                 self.fail(panel, now, "Sampler disconnected");
@@ -415,6 +417,7 @@ impl Feed {
                         Delivery::Read => {
                             if let Some(reader) = &mut self.details {
                                 if reader.ingest(&self.line, &mut panel.processes, now) {
+                                    panel.processes.sensors = self.sensors.take();
                                     self.process_pending = false;
                                 }
                             }
@@ -422,7 +425,14 @@ impl Feed {
                         Delivery::Ignore => {}
                     }
                 }
-                Reply::Ignore => {}
+                Reply::Ignore => {
+                    // A sensor line belongs to the in-flight process batch. Publish
+                    // them together at TPE and ignore replies after leaving a host.
+                    if self.process_pending && !self.discard && self.details.is_some()
+                        && matches!(panel.source, Source::Native) && self.line.starts_with(b"TS1 ") {
+                        self.sensors = crate::sensors::decode(&self.line);
+                    }
+                }
             }
             self.line.clear();
         }

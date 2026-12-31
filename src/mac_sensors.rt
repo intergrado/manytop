@@ -1,0 +1,300 @@
+//! Optional, read-only macOS hardware counters. The SMC user-client layout
+//! and GPU statistic names are driver interfaces, so check sizes and types
+//! and omit unknown values rather than treating missing samples as idle.
+use crate::macos_native::task_self;
+use std::ffi::{CStr, c_void};
+use std::ptr::null;
+
+type Ref = *const c_void;
+const UTF8: u32 = 0x0800_0100;
+
+unsafe extern "C" {
+    fn IOServiceMatching(class: *const i8) -> Ref;
+    fn IOServiceGetMatchingServices(port: u32, matching: Ref, iter: &mut u32) -> i32;
+    fn IOIteratorNext(iter: u32) -> u32;
+    fn IOObjectRelease(entry: u32) -> i32;
+    fn IOServiceOpen(entry: u32, task: u32, kind: u32, connection: &mut u32) -> i32;
+    fn IOServiceClose(connection: u32) -> i32;
+    fn IOConnectCallStructMethod(
+        connection: u32,
+        selector: u32,
+        input: &[u8; 80],
+        size: usize,
+        output: &mut [u8; 80],
+        count: &mut usize,
+    ) -> i32;
+    fn IORegistryEntrySearchCFProperty(
+        entry: u32,
+        plane: *const i8,
+        key: Ref,
+        alloc: Ref,
+        options: u32,
+    ) -> Ref;
+    fn CFRelease(obj: Ref);
+    fn CFGetTypeID(o: Ref) -> usize;
+    fn CFStringGetTypeID() -> usize;
+    fn CFStringCreateWithCString(alloc: Ref, data: *const i8, encoding: u32) -> Ref;
+    fn CFStringGetCString(s: Ref, dest: *mut i8, len: isize, encoding: u32) -> u8;
+    fn CFDictionaryGetTypeID() -> usize;
+    fn CFDictionaryGetValue(d: Ref, k: Ref) -> Ref;
+    fn CFNumberGetTypeID() -> usize;
+    fn CFNumberGetValue(n: Ref, kind: isize, out: &mut i64) -> u8;
+    fn CFDataGetTypeID() -> usize;
+    fn CFDataGetLength(d: Ref) -> isize;
+    fn CFDataGetBytePtr(d: Ref) -> *const u8;
+}
+
+fn services(class: &CStr, limit: usize, rows: &mut Vec<String>, visit: fn(u32, &mut Vec<String>)) {
+    let mut iter = 0;
+    // SAFETY: matching consumes the new dictionary even on error. Each
+    // service is borrowed during the callback only, then its right is released.
+    unsafe {
+        let matching = IOServiceMatching(class.as_ptr());
+        if matching.is_null() || IOServiceGetMatchingServices(0, matching, &mut iter) != 0 {
+            return;
+        }
+        for _ in 0..limit {
+            let service = IOIteratorNext(iter);
+            if service == 0 {
+                break;
+            }
+            visit(service, rows);
+            IOObjectRelease(service);
+        }
+        IOObjectRelease(iter);
+    }
+}
+
+// Read only key metadata (9) and bytes (5) via AppleSMC method 2. Use
+// explicit offsets to avoid language-specific struct padding differences.
+fn smc(connection: u32, key: [u8; 4]) -> Option<([u8; 4], u32, [u8; 4])> {
+    let mut input = [0u8; 80];
+    input[..4].copy_from_slice(&u32::from_be_bytes(key).to_ne_bytes());
+    let mut output = [0u8; 80];
+    let mut kind = [0u8; 4];
+    let mut size = 0;
+    for command in [9, 5] {
+        input[42] = command;
+        let mut count = 80;
+        // SAFETY: fixed-size independent input/output records and an in/out
+        // byte count. The caller owns a live, read-only-use connection.
+        let status = unsafe {
+            IOConnectCallStructMethod(connection, 2, &input, 80, &mut output, &mut count)
+        };
+        if status != 0 || count != 80 || output[40] != 0 {
+            return None;
+        }
+        if command == 9 {
+            size = u32::from_ne_bytes(output[28..32].try_into().ok()?);
+            if size == 0 || size > 4 {
+                return None;
+            }
+            kind = u32::from_ne_bytes(output[32..36].try_into().ok()?).to_be_bytes();
+            input[28..32].copy_from_slice(&output[28..32]);
+        }
+    }
+    Some((kind, size, output[48..52].try_into().ok()?))
+}
+
+fn rpm(kind: [u8; 4], size: u32, bytes: [u8; 4]) -> Option<u32> {
+    if kind == *b"fpe2" && size == 2 {
+        return Some((u16::from_be_bytes([bytes[0], bytes[1]]) as u32 + 2) / 4);
+    }
+    if kind == *b"flt " && size == 4 {
+        let value = f32::from_le_bytes(bytes);
+        if (0.0..=100_000.0).contains(&value) {
+            return Some((value + 0.5) as u32);
+        }
+    }
+    None
+}
+
+fn fans(service: u32, rows: &mut Vec<String>) {
+    let mut connection = 0;
+    // SAFETY: service is live for this callback. The task port is borrowed
+    // and the new SMC connection is closed even when fan keys are absent.
+    if unsafe { IOServiceOpen(service, task_self(), 0, &mut connection) } != 0 {
+        return;
+    }
+    if let Some(([b'u', b'i', b'8', b' '], 1, bytes)) = smc(connection, *b"FNum") {
+        for i in 0..bytes[0].min(16) {
+            let digit = b"0123456789ABCDEF"[i as usize];
+            if let Some((kind, size, data)) = smc(connection, [b'F', digit, b'A', b'c']) {
+                if let Some(speed) = rpm(kind, size, data) {
+                    rows.push(format!("F,{speed},Fan {}", i + 1));
+                }
+            }
+        }
+    }
+    unsafe {
+        IOServiceClose(connection);
+    }
+}
+
+struct Owned(Ref);
+impl Drop for Owned {
+    fn drop(&mut self) {
+        // SAFETY: only non-null +1 references are wrapped.
+        unsafe { CFRelease(self.0) }
+    }
+}
+
+impl Owned {
+    fn key(name: &CStr) -> Option<Self> {
+        // SAFETY: the string constructor copies the NUL-terminated key.
+        let r = unsafe { CFStringCreateWithCString(null(), name.as_ptr(), UTF8) };
+        if r.is_null() { None } else { Some(Self(r)) }
+    }
+
+    fn property(service: u32, name: &CStr, parents: bool) -> Option<Self> {
+        let key = Self::key(name)?;
+        // SAFETY: the service and key are live throughout the search. PCI
+        // device names and total VRAM can belong to a parent of the driver.
+        let r = unsafe {
+            IORegistryEntrySearchCFProperty(
+                service,
+                c"IOService".as_ptr(),
+                key.0,
+                null(),
+                if parents { 3 } else { 0 },
+            )
+        };
+        if r.is_null() { None } else { Some(Self(r)) }
+    }
+
+    fn number(&self, field: Option<&CStr>) -> Option<u64> {
+        // SAFETY: dictionary contents are borrowed while self lives. Verify
+        // both types before requesting a signed 64-bit value (CF type 4).
+        unsafe {
+            let value = if let Some(name) = field {
+                if CFGetTypeID(self.0) != CFDictionaryGetTypeID() {
+                    return None;
+                }
+                CFDictionaryGetValue(self.0, Self::key(name)?.0)
+            } else {
+                self.0
+            };
+            let mut n = 0;
+            if value.is_null()
+                || CFGetTypeID(value) != CFNumberGetTypeID()
+                || CFNumberGetValue(value, 4, &mut n) == 0
+                || n < 0
+            {
+                return None;
+            }
+            Some(n as u64)
+        }
+    }
+
+    fn model(&self) -> Option<String> {
+        let mut buf = [0u8; 256];
+        // SAFETY: model properties are strings on Apple Silicon and byte
+        // buffers on PCI displays. Only read the reported, bounded length.
+        unsafe {
+            let kind = CFGetTypeID(self.0);
+            if kind == CFStringGetTypeID() {
+                if CFStringGetCString(self.0, buf.as_mut_ptr().cast(), 256, UTF8) == 0 {
+                    return None;
+                }
+            } else if kind == CFDataGetTypeID() {
+                let len = CFDataGetLength(self.0);
+                let bytes = CFDataGetBytePtr(self.0);
+                if len <= 0 || len > 256 || bytes.is_null() {
+                    return None;
+                }
+                buf[..len as usize]
+                    .copy_from_slice(std::slice::from_raw_parts(bytes, len as usize));
+            } else {
+                return None;
+            }
+        }
+        let mut name = String::new();
+        for b in buf {
+            if b == 0 || name.len() == 32 {
+                break;
+            }
+            if (32..=126).contains(&b) && b != b',' && b != b'|' {
+                name.push(b as char);
+            }
+        }
+        if name.trim().is_empty() {
+            None
+        } else {
+            Some(name.trim().to_string())
+        }
+    }
+}
+
+fn field(n: Option<u64>) -> String {
+    if let Some(n) = n {
+        n.to_string()
+    } else {
+        "-".to_string()
+    }
+}
+
+fn gpu(service: u32, rows: &mut Vec<String>) {
+    let Some(stats) = Owned::property(service, c"PerformanceStatistics", false) else {
+        return;
+    };
+    let name = Owned::property(service, c"model", true)
+        .and_then(|v| v.model())
+        .unwrap_or_else(|| "GPU".to_string());
+    let busy = stats
+        .number(Some(c"Device Utilization %"))
+        .or_else(|| stats.number(Some(c"GPU Activity(%)")))
+        .filter(|v| *v <= 100);
+    // Intel reports a dynamic shared-memory limit under the same name.
+    let dedicated = Owned::property(service, c"VRAM,totalMB", true)
+        .and_then(|v| v.number(None))
+        .filter(|n| (1..=1_073_741_824).contains(n) && !name.starts_with("Intel"));
+    let (kind, used) = if dedicated.is_some() {
+        ("V", stats.number(Some(c"inUseVidMemoryBytes")))
+    } else {
+        (
+            "S",
+            stats
+                .number(Some(c"In use system memory"))
+                .or_else(|| stats.number(Some(c"inUseSysMemoryBytes"))),
+        )
+    };
+    // Shared allocations have no fixed VRAM pool. On discrete GPUs the
+    // usable pool can change between the reads of the two properties.
+    let used = used
+        .map(|bytes| bytes / 1_048_576)
+        .filter(|mib| *mib <= dedicated.unwrap_or(1_073_741_824));
+    if busy.is_none() && used.is_none() && dedicated.is_none() {
+        return;
+    }
+    rows.push(format!(
+        "G,{},-,{},{},-,{kind},{name}",
+        field(busy),
+        field(used),
+        field(dedicated)
+    ));
+}
+
+pub fn sample() -> String {
+    let mut rows = Vec::new();
+    services(c"AppleSMC", 1, &mut rows, fans);
+    services(c"IOAccelerator", 8, &mut rows, gpu);
+    rows.join("|")
+}
+
+// No driver handles or previous samples persist between polls.
+pub fn reset() {}
+
+#[cfg(test)]
+mod tests {
+    use super::rpm;
+
+    #[test]
+    fn read_fan_encodings() {
+        assert_eq!(rpm(*b"fpe2", 2, [0x1f, 0x40, 0, 0]), Some(2000));
+        assert_eq!(rpm(*b"flt ", 4, 2300.75f32.to_le_bytes()), Some(2301));
+        assert_eq!(rpm(*b"flt ", 4, [0; 4]), Some(0));
+        assert_eq!(rpm(*b"flt ", 4, [255; 4]), None);
+        assert_eq!(rpm(*b"flt ", 2, [0; 4]), None);
+        assert_eq!(rpm(*b"ui32", 4, [0; 4]), None);
+    }
+}

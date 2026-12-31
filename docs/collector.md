@@ -11,7 +11,7 @@ Commands are single ASCII characters terminated by LF or CRLF. They are processe
 | `g` | One `TT1` line of host counters. Does not enumerate processes. |
 | `p` | A full process snapshot. Replaces the process baseline. |
 | `d` | A snapshot with references to unchanged runs of rows. A request without a baseline returns a full snapshot. |
-| `x` | Release the process baseline. No output. |
+| `x` | Release the process baseline and reset device sampling. No output. |
 | `q` | Exit. Closing stdin also ends the session. |
 
 A plain session starts silently when piped. `manytop --collector --protocol` prints `rackfinch/1` and exits. ManyTop keeps that identifier for compatibility with Rackfinch collectors and consoles. `manytop --collector --once` is equivalent to sending one `g` and ending the session.
@@ -49,6 +49,31 @@ Frequency is a whole number from 1 to 100000 MHz, or 0 if unavailable. The rest 
 | Windows | The system's Processor Performance counter relative to nominal MHz, including boost. During warm-up or if the counter is unavailable, the collector uses the mean current MHz reported by the power API. |
 
 An unavailable clock leaves utilization, memory and process sampling intact. The console displays `-- GHz` for missing or stale clocks. Older collectors omit the entire extension.
+
+## Fan and GPU readings
+
+With `--hardware`, each `p` or `d` reply starts with a single optional `TS1` line before the process snapshot. The console displays the readings when the snapshot ends. Closing the pane discards in-flight readings. The grid only sends `g`, which never reads these devices. Plain `--collector` sessions have no additional lines. Older consoles ignore the new record, and older collectors simply omit it.
+
+```text
+TS1 G,37,8,1024,4096,0,V,Example GPU|F,1200,CPU|F,0,Case
+TS1 G,11,-,156,-,-,S,Integrated GPU
+TS1 -
+```
+
+A vertical bar separates devices. The first example shows a GPU busy 37% of the time with 8% memory activity and 1,024 of 4,096 MiB allocated (25%). Its fan target is 0%. The CPU fan is turning at 1,200 RPM and the case fan reads zero. A dash indicates missing data. `TS1 -` means no readings were available.
+
+| Record | Fields, in order |
+| --- | --- |
+| `F` | Measured RPM, channel name |
+| `G` | GPU busy %, memory busy %, used MiB, total MiB, fan target %, memory kind (`V` for video or `S` for shared), GPU name |
+
+Each line accepts up to 2,048 bytes, eight GPUs and 16 fans. Labels are 1–32 printable ASCII bytes without commas or vertical bars. Percentages are whole numbers from 0 to 100. Bad sensor data makes this sample unavailable without invalidating the host or process records.
+
+| Platform | Read-only sources and limitations |
+| --- | --- |
+| Linux | [hwmon](https://docs.kernel.org/hwmon/sysfs-interface.html) supplies fan RPM. DRM exposes device-dependent counters, including [AMDGPU activity](https://docs.kernel.org/gpu/amdgpu/thermal.html). With the proprietary NVIDIA driver, the collector runs the optional [nvidia-smi](https://docs.nvidia.com/deploy/nvidia-smi/index.html) at `/usr/bin/nvidia-smi` directly, with a 500 ms timeout and a 4 KiB output limit. NVIDIA memory activity measures time spent accessing memory. Fan percentage is a target and can be unavailable independently of RPM. |
+| macOS | The collector reads AppleSMC fan tachometers and IOAccelerator performance statistics through IOKit. Apple silicon can report GPU memory in use without a dedicated VRAM capacity. Sleeping devices and fanless machines may lack counters. |
+| Windows | PDH supplies GPU engine activity and adapter memory use. ManyTop sums contributions on each engine and displays the busiest one after two samples. WDDM provides adapter names, memory capacity and fan speeds where supported. |
 
 ## Process records
 

@@ -235,7 +235,7 @@ fn help(c: &mut Canvas)
         ("? / Esc", "Close help"),
         ("q", "Quit"),
         ("Tab / arrows", "Select a machine"),
-        ("Enter", "Show processes or return to grid"),
+        ("Enter", "Processes, GPU and fan readings"),
         ("+ / -", "Interval +1s / -1s (1 to 60 seconds)"),
         ("Click", "Select a tile or use a control"),
         ("Double-click", "Open details or return to grid"),
@@ -300,7 +300,7 @@ pub fn render(grid: Grid, panels: &[Panel], options: &Options, view: &View, now:
         let r = grid.tile(i);
         let (card, processes) = if view.zoom { crate::table::split(r) } else { (r, None) };
         tile::draw(&mut c, card, index, panel,
-            index == view.selected, detail, now, late, window.min(plot_width(card.w)));
+            index == view.selected, detail, now, late, window.min(plot_width(card.w)), view.zoom);
         if let Some(area) = processes {
             crate::table::draw(&mut c, area, &panel.processes, view.process_page, view.frozen);
         }

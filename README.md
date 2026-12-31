@@ -1,6 +1,6 @@
 # ManyTop — Monitor multiple servers over SSH
 
-ManyTop is a **multi-host system monitor** for **Linux, macOS and Windows**. Compare live CPU and memory (RAM) usage across up to 64 machines in one terminal dashboard. Double-click a host or press **Enter** to see per-core activity and processes ranked by current CPU usage.
+ManyTop is a **multi-host system monitor** for **Linux, macOS and Windows**. Compare live CPU and memory (RAM) usage across up to 64 machines in one terminal dashboard. Double-click a host or press **Enter** to see per-core activity, GPU and fan readings, and processes ranked by current CPU usage.
 
 [Download the latest release](https://github.com/intergrado/manytop/releases/latest) · [Linux](#linux) · [macOS](#macos) · [Windows](#windows) · [Shell completions](#shell-completions) · [SSH setup](#connect-to-remote-machines) · [Controls](#controls)
 
@@ -24,11 +24,11 @@ Use the same hostnames and aliases you use with `ssh`. For example, `manytop --l
 
 Each host shows its **CPU model, logical CPU count and current clock** together, for example `AMD Ryzen 7 9700X  16 CPUs  4.12 GHz`. The clock refreshes with the CPU graph. It summarizes the speeds reported across cores, which can run at different frequencies. A narrow tile may shorten the model. Open the host to see more detail.
 
-Install ManyTop 0.10.0 or newer on both ends for hardware details. Older collectors still show the CPU count. A clock of `-- GHz` means the collector needs another sample or the operating system has no usable reading. See [how each platform measures frequency](docs/collector.md#cpu-model-and-frequency).
+Install ManyTop 0.10.0 or newer on both ends for CPU details. Older collectors still show the CPU count. A clock of `-- GHz` means the collector needs another sample or the operating system has no usable reading. See [how each platform measures frequency](docs/collector.md#cpu-model-and-frequency).
 
 ### How remote monitoring works
 
-- **One connection per host.** ManyTop reads local counters directly and keeps an SSH session open for each remote machine. It requests process lists only while you have a host open in detail view.
+- **One connection per host.** ManyTop reads local counters directly and keeps an SSH session open for each remote machine. Only the open detail view requests process lists, fan speeds and GPU counters.
 - **Agentless Linux monitoring.** ManyTop can read Linux `/proc` counters over SSH with `sh` and `awk`. You can try it on an existing homelab or VPS without installing a remote agent.
 - **Native collectors for all three operating systems.** The same executable runs the dashboard and the collector. Your grid can mix x86 and ARM machines. SSH starts the collector on demand, with no background service or extra listening port.
 
@@ -164,7 +164,7 @@ The refresh interval defaults to **1 second**. Start at a different interval wit
 
 ## Reading the dashboard
 
-![ManyTop process monitor showing per-core activity, RAM usage and processes sorted by CPU usage](docs/details.png)
+![ManyTop details showing per-core activity, GPU utilization, video memory, two fan speeds and CPU-ranked processes](docs/details.png)
 
 If you use `top`, `htop` or `btop` on individual servers, the grid helps you decide which machine to investigate first. Open the busiest host and press **Space** to freeze the process list while you read it. Sampling continues in the background.
 
@@ -175,6 +175,16 @@ If you use `top`, `htop` or `btop` on individual servers, the grid helps you dec
 - **Processes** are sorted by CPU use over the latest interval. A fully busy logical CPU is 100%, so a multithreaded process can exceed 100%. A new process shows `--` until two readings match its PID and start time. `RSS` is resident memory (working set on Windows). `S` is the process state. Windows uses `A` for active processes.
 
 Only the machine open in details sends process data. Native collectors send a full first snapshot, then reuse unchanged rows. The list includes up to 16,384 readable processes and flags partial results. The command column shows the process name without its arguments. System permissions can hide processes.
+
+### GPU and fan readings
+
+Press **Enter** or double-click a host. Look below its CPU and memory charts. Use **Tab** to switch machines and **Esc** to return to the grid. Try `manytop --demo` for simulated readings.
+
+- **GPU BUSY** shows device activity, or the busiest engine on Windows. Graphics and compute work both contribute. It does not isolate a particular application or compute API.
+- **VRAM** shows the percentage and MiB of video memory in use. **SHARED** marks system memory used by a GPU. When there is no fixed pool, only the amount in use appears. **MEM BUSY** is the driver's separate measure of memory activity.
+- **FANS** shows measured RPM by channel. A GPU’s **FAN** percentage shows the driver’s fan target. A zero is a reported value. `--` indicates an unavailable reading. Widen or enlarge the terminal to see more device names and channels.
+
+Use the current [source build](#build-from-source) on both ends for these readings. The published v0.14.0 packages and the Linux shell probe predate this feature. Hardware support and driver permissions determine which counters are visible. See the [collector details](docs/collector.md#fan-and-gpu-readings) for platform support.
 
 ## Host files, reports and collector mode
 
@@ -221,7 +231,7 @@ On x86-64-v3 Linux, the distributed executable runs code produced by the [Rattle
 
 ### What is formally verified
 
-Rattle proves termination, freedom from panics and explicit result or state guarantees for **294 of 440 named Rattle functions (66.8%)**. Another 92 have safety checks, including 19 with guarantees that apply if the function returns. That brings combined coverage to 386 functions (87.7%). The remaining 54 handle platform APIs and resources. The checks apply to source libraries under stated assumptions. The final executable has no end-to-end proof. See the [proof inventory and limits](https://github.com/intergrado/manytop/tree/main/proofs) or run `make proof` on a supported Linux build host.
+Rattle proves termination, freedom from panics and explicit result or state guarantees for **306 of 479 named Rattle functions (63.9%)**. Another 98 have safety checks, including 19 with guarantees that apply if the function returns. That brings combined coverage to 404 functions (84.3%). The remaining 75 handle platform APIs and resources. The checks apply to source libraries under stated assumptions. The final executable has no end-to-end proof. See the [proof inventory and limits](https://github.com/intergrado/manytop/tree/main/proofs) or run `make proof` on a supported Linux build host.
 
 See the [build and packaging guide](https://github.com/intergrado/manytop/blob/main/packaging/README.md) for the Rattle build, native tests, proof scope and distribution packages.
 

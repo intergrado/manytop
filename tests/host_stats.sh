@@ -12,7 +12,7 @@ crates=()
 for crate in core os access global alloc heap std; do
     crates+=("$crate=$project/build/std/$crate.rti")
 done
-for module in canvas plot table input layout drawing options win_event_api win_console_api interaction platform_rules stream controls display_math proc_rules sampling schedule wire host_stats cpu linux_cpu metrics process rates records delta counters macos windows win_input; do
+for module in sensors canvas plot table input layout drawing options win_event_api win_console_api interaction platform_rules stream controls display_math proc_rules sampling schedule wire host_stats cpu linux_cpu metrics process rates records delta counters macos windows win_input; do
     ln -s "$project/src/$module.rt" "$scratch/$module.rt"
 done
 # Compile both non-Linux samplers as plain Rattle, substituting only their

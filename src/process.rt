@@ -16,6 +16,7 @@ pub struct Row {
 #[derive(Drop, Clone)]
 pub struct List {
     pub rows: Vec<Row>,
+    pub sensors: Option<crate::sensors::Readings>,
     pub message: String,
     pub updated: u64,
 }
@@ -24,12 +25,12 @@ impl List {
     #[total]
     pub fn new() -> Self
         ensures {
-            (result.rows ≡ []) × (result.updated ≡ 0)
+            (result.rows ≡ []) × (result.updated ≡ 0) × (result.sensors ≡ None)
             × (result.message ≡ [ 77, 101, 97, 115, 117, 114, 105, 110, 103, 32, 112, 114, 111, 99, 101, 115, 115, 32,
                 97, 99, 116, 105, 118, 105, 116, 121, 226, 128, 166 ])
         }
     {
-        Self { rows: Vec::new(), message: "Measuring process activity…".to_string(), updated: 0 }
+        Self { rows: Vec::new(), sensors: None, message: "Measuring process activity…".to_string(), updated: 0 }
     }
 }
 

@@ -669,6 +669,20 @@ class Interactive(Terminal, MockSSH):
             self.assertGreaterEqual(path.read_text().count("g"), 2)
             self.assertEqual((self.directory / "hosts").read_text().split(), ["ranked"])
 
+    def test_device_panel_in_details_only(self):
+        for width, height in [(80, 24), (132, 30), (200, 46)]:
+            with self.subTest(width=width), self.tty("--demo", w=width, h=height) as (m, _, _proc):
+                grid = self.frame(m)
+                self.assertNotIn("GPU 1", grid)
+                self.assertNotIn("FANS", grid)
+                detail = self.frame(m, b"3\r")
+                for text in ("GPU 1", "Demo GPU", "BUSY", "VRAM", "/8192 MiB", "MEM BUSY",
+                             "FANS", "RPM", "LOGICAL CPUs", "PROCESSES"):
+                    self.assertIn(text, detail)
+                grid = self.frame(m, b"\r")
+                self.assertNotIn("GPU 1", grid)
+                self.assertNotIn("FANS", grid)
+
     def test_details_page_and_reset(self):
         with self.tty("--demo", w=80, h=24) as (m, _, _proc):
             self.assertIn("1-8 of 48", self.frame(m, b"\r"))

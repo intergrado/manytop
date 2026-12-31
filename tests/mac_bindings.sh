@@ -9,7 +9,7 @@ compiler=$(realpath "${RATTLE:-$dest/rattle}")
 mkdir -p "$base"
 scratch=$(mktemp -d "$base/mac-bindings.XXXXXXXX")
 trap 'rm -rf -- "$scratch"' EXIT
-for module in platform_rules stream proc_rules sampling schedule wire sampler counters records rates process metrics cpu stdio unix_calls unix_terminal macos macos_api macos_frequency; do
+for module in sensors mac_sensors platform_rules stream proc_rules sampling schedule wire sampler counters records rates process metrics cpu stdio unix_calls unix_terminal macos macos_api macos_frequency; do
     ln -s "$project/src/$module.rt" "$scratch/$module.rt"
 done
 ln -s "$project/tests/fixtures/macos_native.rt" "$scratch/macos_native.rt"
@@ -24,7 +24,7 @@ opts=(--library-crates core,os,access,global,alloc,heap,std --threads "${JOBS:-6
 "$compiler" imports --crate-name macbindings --output imports.o \
     "$std"/{core,os,access,global,alloc,heap,std}.rts mac.rts
 nm -u imports.o > imports.txt
-for symbol in mach_host_self host_processor_info host_statistics64 vm_deallocate mach_port_deallocate \
+for symbol in IOConnectCallStructMethod IOServiceGetMatchingServices IORegistryEntrySearchCFProperty mach_host_self host_processor_info host_statistics64 vm_deallocate mach_port_deallocate \
               sysctlbyname mach_timebase_info mach_absolute_time proc_listallpids proc_pidinfo \
               IORegistryEntryFromPath CFRelease dlsym tcgetattr tcsetattr poll gethostname; do
     grep -qw "$symbol" imports.txt || { echo "Missing Darwin import: $symbol" >&2; exit 1; }

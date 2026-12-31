@@ -1,0 +1,307 @@
+//! Detail-only WDDM counters. PDH supplies live adapter memory and engine
+//! activity. The adapter LUID joins those readings to the driver's metadata.
+use crate::windows::{name_from_buffer, wide};
+use std::cell::RefCell;
+use std::ffi::c_void;
+use std::mem::offset_of;
+use std::ptr::{null, null_mut};
+
+type Handle = *mut c_void;
+const PDH_MORE_DATA: u32 = 0x800007d2;
+const PDH_FMT_DOUBLE: u32 = 0x200;
+const MAX_BUFFER: u32 = 4 * 1024 * 1024;
+
+#[repr(C)]
+#[derive(Drop)]
+struct Value {
+    status: u32,
+    number: f64,
+}
+
+#[repr(C)]
+#[derive(Drop)]
+struct Item {
+    name: *const u16,
+    value: Value,
+}
+
+#[repr(C)]
+#[derive(Drop, Copy, Clone, PartialEq, Eq)]
+struct Luid {
+    low: u32,
+    high: u32,
+}
+
+#[repr(C)]
+#[derive(Drop)]
+struct Open {
+    luid: Luid,
+    handle: u32,
+}
+
+#[repr(C)]
+#[derive(Drop)]
+struct Info {
+    handle: u32,
+    kind: u32,
+    data: *mut c_void,
+    size: u32,
+}
+
+// SDK d3dkmthk.h. Both records start with the physical adapter index.
+#[repr(C)]
+#[derive(Drop, Default)]
+struct Performance {
+    index: u32,
+    frequencies_and_bandwidths: [u64; 5],
+    fan_rpm: u32,
+    power: u32,
+    temperature: u32,
+    override_state: u8,
+}
+
+#[repr(C)]
+#[derive(Drop, Default)]
+struct Caps {
+    index: u32,
+    bandwidths: [u64; 2],
+    max_rpm: u32,
+    temperatures: [u32; 2],
+}
+
+const _: () = {
+    assert!(size_of::<Value>() == 16 && offset_of!(Value, number) == 8);
+    assert!(size_of::<Item>() == 24 && offset_of!(Item, value) == 8);
+    assert!(align_of::<Item>() <= align_of::<u64>());
+    assert!(size_of::<Open>() == 12 && offset_of!(Info, data) == 8);
+    assert!(size_of::<Performance>() == 64 && offset_of!(Performance, fan_rpm) == 48);
+    assert!(size_of::<Caps>() == 40 && offset_of!(Caps, max_rpm) == 24);
+};
+
+unsafe extern "C" {
+    fn PdhOpenQueryW(source: *const u16, data: usize, query: *mut Handle) -> u32;
+    fn PdhAddEnglishCounterW(query: Handle, name: *const u16, data: usize, counter: *mut Handle) -> u32;
+    fn PdhCollectQueryData(query: Handle) -> u32;
+    fn PdhGetFormattedCounterArrayW(counter: Handle, flags: u32, bytes: *mut u32,
+        count: *mut u32, items: *mut Item) -> u32;
+    fn PdhCloseQuery(query: Handle) -> u32;
+    fn D3DKMTOpenAdapterFromLuid(open: *mut Open) -> i32;
+    fn D3DKMTQueryAdapterInfo(info: *const Info) -> i32;
+    fn D3DKMTCloseAdapter(handle: *const u32) -> i32;
+}
+
+struct Query {
+    handle: Handle,
+    engines: Handle,
+    dedicated: Handle,
+    shared: Handle,
+}
+
+impl Drop for Query {
+    fn drop(&mut self) {
+        // SAFETY: this query owns all three counters.
+        unsafe { PdhCloseQuery(self.handle); }
+    }
+}
+
+impl Query {
+    fn open() -> Option<Self> {
+        let mut handle = null_mut();
+        // SAFETY: null data source selects the local machine.
+        if unsafe { PdhOpenQueryW(null(), 0, &mut handle) } != 0 { return None; }
+        let add = |name| {
+            let path = wide(name);
+            let mut counter = null_mut();
+            // SAFETY: terminated UTF-16 path and open query.
+            if unsafe { PdhAddEnglishCounterW(handle, path.as_ptr(), 0, &mut counter) } != 0 {
+                return null_mut();
+            }
+            counter
+        };
+        Some(Self {
+            handle,
+            engines: add(r"\GPU Engine(*)\Utilization Percentage"),
+            dedicated: add(r"\GPU Adapter Memory(*)\Dedicated Usage"),
+            shared: add(r"\GPU Adapter Memory(*)\Shared Usage"),
+        })
+    }
+
+    fn collect(&self) -> String {
+        // SAFETY: query lifetime covers collection and all array reads.
+        if unsafe { PdhCollectQueryData(self.handle) } != 0 { return String::new(); }
+        let mut gpus = Vec::new();
+        read(self.dedicated, &mut gpus, Field::Dedicated);
+        read(self.shared, &mut gpus, Field::Shared);
+        read(self.engines, &mut gpus, Field::Engine);
+        let mut rows = Vec::new();
+        for gpu in &gpus { gpu.report(&mut rows); }
+        rows.join("|")
+    }
+}
+
+#[derive(Drop, Copy, Clone)]
+enum Field { Dedicated, Shared, Engine }
+
+#[derive(Drop)]
+struct Gpu {
+    luid: Luid,
+    index: u32,
+    dedicated: Option<u64>,
+    shared: Option<u64>,
+    engines: Vec<(u32, f64)>,
+}
+
+fn read(counter: Handle, gpus: &mut Vec<Gpu>, field: Field) {
+    if counter.is_null() { return; }
+    let (mut bytes, mut count) = (0, 0);
+    // SAFETY: the size query uses a null buffer and zero capacity.
+    let status = unsafe {
+        PdhGetFormattedCounterArrayW(counter, PDH_FMT_DOUBLE, &mut bytes, &mut count, null_mut())
+    };
+    if status != PDH_MORE_DATA || bytes == 0 || bytes > MAX_BUFFER { return; }
+    // PDH places both the item array and its UTF-16 strings in this buffer.
+    let mut buffer = vec![0u64; (bytes as usize).div_ceil(8)];
+    let base = buffer.as_mut_ptr();
+    // SAFETY: u64 storage has the alignment of Item on all Windows targets.
+    // If the instance count grew, drop this reading and retry on the next poll.
+    let status = unsafe {
+        PdhGetFormattedCounterArrayW(counter, PDH_FMT_DOUBLE, &mut bytes, &mut count, base.cast())
+    };
+    let len = bytes as usize;
+    if status != 0 || len > buffer.len() * 8 || count as usize > len / size_of::<Item>() { return; }
+    // SAFETY: PDH succeeded and the checked array fits the live buffer.
+    let items = unsafe { std::slice::from_raw_parts(base.cast::<Item>(), count as usize) };
+    for item in items {
+        let number = item.value.number;
+        if item.value.status > 1 || !number.is_finite() || number < 0.0 { continue; }
+        let Some(pos) = (item.name as usize).checked_sub(base as usize) else { continue; };
+        if pos >= len || pos % 2 != 0 || pos < items.len() * size_of::<Item>() { continue; }
+        // SAFETY: checked aligned offset into initialized storage. Never follow
+        // a driver-provided name beyond the caller-owned buffer.
+        let units = unsafe { std::slice::from_raw_parts(base.cast::<u16>().add(pos / 2),
+            ((len - pos) / 2).min(256)) };
+        let Some(end) = units.iter().position(|&n| n == 0) else { continue; };
+        let name = String::from_utf16_lossy(&units[..end]);
+        let Some((luid, index, engine)) = instance(&name) else { continue; };
+        let slot = gpus.iter().position(|g| g.luid == luid && g.index == index);
+        let gpu = match slot {
+            Some(i) => &mut gpus[i],
+            None if gpus.len() < 8 => {
+                gpus.push(Gpu { luid, index, dedicated: None, shared: None, engines: Vec::new() });
+                let Some(gpu) = gpus.last_mut() else { continue; };
+                gpu
+            }
+            _ => continue,
+        };
+        match field {
+            Field::Dedicated => gpu.dedicated = Some(number as u64),
+            Field::Shared => gpu.shared = Some(number as u64),
+            Field::Engine => {
+                let Some(id) = engine else { continue; };
+                if let Some((_, sum)) = gpu.engines.iter_mut().find(|(e, _)| *e == id) {
+                    *sum += number;
+                } else if gpu.engines.len() < 256 {
+                    gpu.engines.push((id, number));
+                }
+            }
+        }
+    }
+}
+
+fn instance(name: &str) -> Option<(Luid, u32, Option<u32>)> {
+    let (_, part) = name.split_once("luid_0x")?;
+    let (high, part) = part.split_once("_0x")?;
+    let (low, part) = part.split_once("_phys_")?;
+    let mut parts = part.split('_');
+    let index = parts.next()?.parse().ok()?;
+    let engine = if parts.next() == Some("eng") { Some(parts.next()?.parse().ok()?) } else { None };
+    let luid = Luid { low: u32::from_str_radix(low, 16).ok()?, high: u32::from_str_radix(high, 16).ok()? };
+    Some((luid, index, engine))
+}
+
+impl Gpu {
+    fn report(&self, rows: &mut Vec<String>) {
+        let mut device = Open { luid: self.luid, handle: 0 };
+        // SAFETY: LUID copied from PDH. Successful calls yield one owned handle.
+        if unsafe { D3DKMTOpenAdapterFromLuid(&mut device) } != 0 { return; }
+        let mut flags = 0u32;
+        let mut memory = [0u64; 3];
+        let mut registry = [0u16; 4 * 260];
+        let mut perf = Performance { index: self.index, ..Default::default() };
+        let mut caps = Caps { index: self.index, ..Default::default() };
+        // SAFETY: these SDK query IDs correspond respectively to ADAPTERTYPE,
+        // SEGMENTSIZEINFO, ADAPTERREGISTRYINFO, ADAPTER_PERFDATA and its CAPS.
+        // Each live output buffer has exactly the required size and alignment.
+        let (typed, sized, named, measured, rated) = unsafe {
+            let query = |kind, data, size| D3DKMTQueryAdapterInfo(&Info {
+                handle: device.handle, kind, data, size,
+            }) == 0;
+            let typed = query(15, std::ptr::addr_of_mut!(flags).cast(), 4);
+            let sized = query(3, memory.as_mut_ptr().cast(), size_of_val(&memory) as u32);
+            let named = query(8, registry.as_mut_ptr().cast(), size_of_val(&registry) as u32);
+            let measured = query(62, std::ptr::addr_of_mut!(perf).cast(), size_of::<Performance>() as u32);
+            let rated = query(63, std::ptr::addr_of_mut!(caps).cast(), size_of::<Caps>() as u32);
+            D3DKMTCloseAdapter(&device.handle);
+            (typed, sized, named, measured, rated)
+        };
+        if typed && flags & 4 != 0 { return; } // Skip WDDM software adapters.
+        let mut name = if named { name_from_buffer(&registry[..260]) } else { String::new() };
+        name.retain(|c| c == ' ' || (c.is_ascii_graphic() && c != '|' && c != ','));
+        name.truncate(32);
+        if name.trim().is_empty() { name = format!("Adapter {:X}", self.luid.low); }
+        // Like Task Manager, sum per-process contributions for each engine,
+        // then report the busiest engine rather than adding parallel engines.
+        let busy = self.engines.iter().map(|(_, v)| v.round().min(100.0) as u32).max();
+        let video = (sized && memory[0] != 0) || self.dedicated.is_some_and(|v| v > 0);
+        let (used, capacity, kind) = if video {
+            (self.dedicated, memory[0], 'V')
+        } else {
+            (self.shared, memory[2], 'S')
+        };
+        // An overcommitted or invalid segment must not invalidate the other sensors.
+        let mib = |n: u64| (n / 1_048_576).to_string();
+        let load = busy.map(|v| v.to_string()).unwrap_or_else(|| "-".into());
+        let used = used.filter(|&n| n <= 1 << 50);
+        let current = used.map(mib).unwrap_or_else(|| "-".into());
+        let total = if sized && (1_048_576..=1 << 50).contains(&capacity)
+            && used.unwrap_or(0) <= capacity { mib(capacity) } else { "-".into() };
+        rows.push(format!("G,{load},-,{current},{total},-,{kind},{name}"));
+        // Some drivers return two zeros for an unsupported tachometer.
+        if measured && (perf.fan_rpm > 0 || (rated && caps.max_rpm > 0)) && perf.fan_rpm <= 100_000 {
+            rows.push(format!("F,{},{}", perf.fan_rpm, name));
+        }
+    }
+}
+
+std::thread_local! {
+    static QUERY: RefCell<Option<Query>> = const { RefCell::new(None) };
+}
+
+pub fn sample() -> String {
+    QUERY.with(|slot| {
+        let mut query = slot.borrow_mut();
+        if query.is_none() { *query = Query::open(); }
+        query.as_ref().map(Query::collect).unwrap_or_default()
+    })
+}
+
+pub fn reset() {
+    QUERY.with(|slot| *slot.borrow_mut() = None);
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::{Luid, instance};
+
+    #[test]
+    fn gpu_counter_identity() {
+        let adapter = "luid_0x00000001_0x0000BC8D_phys_0";
+        let engine = "pid_123_luid_0x00000001_0x0000BC8D_phys_0_eng_13_engtype_Video Codec 0";
+        let id = Luid { low: 0xbc8d, high: 1 };
+        assert!(instance(adapter) == Some((id, 0, None)));
+        assert!(instance(engine) == Some((id, 0, Some(13))));
+        assert!(instance("_Total").is_none());
+        assert!(instance("luid_0x0_0x1_phys_0_eng_x").is_none());
+    }
+}

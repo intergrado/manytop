@@ -1,0 +1,156 @@
+//! Detail-only Linux telemetry. Sysfs reports fan tachometers in RPM,
+//! memory in bytes and GPU activity in percent. NVIDIA reports MiB and
+//! fan target percent instead. A missing measurement is never an idle one.
+use crate::platform_rules;
+use std::fs::File;
+use std::io::Read;
+
+const GPU_LIMIT: usize = 8;
+const FAN_LIMIT: usize = 16;
+
+#[unconfined]
+fn read(path: &str) -> Option<String> {
+    let file = File::open(path).ok()?;
+    let mut text = String::new();
+    file.take(257).read_to_string(&mut text).ok()?;
+    if text.len() > 256 { return None; }
+    Some(text.trim().to_string())
+}
+
+#[total]
+fn label(raw: &str) -> String
+    ensures {
+        (0 < length result) × (length result ≤ 32)
+    }
+{
+    // Match the CPU model's printable ASCII policy, excluding wire separators.
+    let safe = raw.replace(",", "_").replace("|", "_");
+    let mut bytes = [0u8; 32];
+    let len = platform_rules::clean_model(safe.as_bytes(), &mut bytes);
+    let text = std::str::from_utf8(&bytes[..len]).unwrap_or("");
+    if text.is_empty() { "device".to_string() } else { text.to_string() }
+}
+
+#[total]
+fn field(value: Option<u64>) -> String
+    ensures {
+        elim value [ Some n ↦ result ≡ specs.os-decimal n | None ↦ result ≡ [ 45 ] ]
+    }
+{
+    match value {
+        Some(n) => n.to_string(),
+        None => "-".to_string(),
+    }
+}
+
+// Do not let a transient or inconsistent VRAM pair invalidate the other sensors.
+#[total]
+fn memory(used: Option<u64>, total: Option<u64>) -> (Option<u64>, Option<u64>)
+    ensures {
+        elim total [
+            None ↦ result ≡ (used, None)
+          | Some size ↦ let amount : ℕ = elim used [ None ↦ 0 | Some n ↦ n ] in
+                (((size ≡ 0) ⊎ (size < amount)) × (result ≡ (None, None)))
+                ⊎ ((0 < size) × (amount ≤ size) × (result ≡ (used, Some size)))
+        ]
+    }
+{
+    if let Some(size) = total {
+        if size == 0 || used.unwrap_or(0) > size { return (None, None); }
+    }
+    (used, total)
+}
+
+#[unconfined]
+fn fans(out: &mut String) {
+    // Enumerate in channel order, including holes and stopped fans.
+    let mut count = 0usize;
+    for id in 0..64 {
+        let path = format!("/sys/class/hwmon/hwmon{id}");
+        let Some(chip) = read(&format!("{path}/name")) else { continue; };
+        for index in 1..=32 {
+            let Some(input) = read(&format!("{path}/fan{index}_input")) else { continue; };
+            let Some(rpm) = platform_rules::unsigned(input.as_bytes(), 1_000_000) else { continue; };
+            let name = match read(&format!("{path}/fan{index}_label")) {
+                Some(name) if !name.is_empty() => name,
+                _ => format!("{chip} #{index}"),
+            };
+            if !out.is_empty() { out.push('|'); }
+            out.push_str(&format!("F,{rpm},{}", label(&name)));
+            count = count.saturating_add(1);
+            if count == FAN_LIMIT { return; }
+        }
+    }
+}
+
+#[unconfined]
+fn nvidia(out: &mut String) -> usize {
+    if File::open("/proc/driver/nvidia/version").is_err() { return 0; }
+    let mut buf = [0u8; 4096];
+    let n = crate::linux_nvidia::read(&mut buf);
+    if n <= 0 { return 0; }
+    let Some(bytes) = buf.get(..n as usize) else { return 0; };
+    let Ok(text) = std::str::from_utf8(bytes) else { return 0; };
+    let mut count = 0usize;
+    for line in text.lines().take(GPU_LIMIT) {
+        let mut csv = line.split(',');
+        let mut values = [None; 5];
+        for (i, slot) in values.iter_mut().enumerate() {
+            let Some(field) = csv.next() else { break; };
+            let limit = if i == 2 || i == 3 { 1_073_741_824 } else { 100 };
+            *slot = platform_rules::unsigned(field.trim().as_bytes(), limit);
+        }
+        let Some(name) = csv.next() else { continue; };
+        if name.trim().is_empty() || csv.next().is_some() { continue; }
+        let [busy, mem, used, total, fan] = values;
+        let (used, total) = memory(used, total);
+        if !out.is_empty() { out.push('|'); }
+        out.push_str(&format!("G,{},{},{},{},{},V,{}", field(busy), field(mem),
+            field(used), field(total), field(fan), label(name)));
+        count = count.saturating_add(1);
+    }
+    count
+}
+
+#[unconfined]
+fn counter(path: &str, name: &str, limit: u64) -> Option<u64> {
+    let text = read(&format!("{path}/{name}"))?;
+    platform_rules::unsigned(text.as_bytes(), limit)
+}
+
+#[unconfined]
+pub fn sample() -> String {
+    let mut out = String::new();
+    let cards = nvidia(&mut out);
+    let mut count = cards;
+    for id in 0..32 {
+        if count == GPU_LIMIT { break; }
+        let path = format!("/sys/class/drm/card{id}/device");
+        let Some(vendor) = read(&format!("{path}/vendor")) else { continue; };
+        let maker = match vendor.as_str() {
+            "0x10de" if cards != 0 => continue,
+            "0x10de" => "NVIDIA",
+            "0x1002" => "AMD",
+            "0x8086" => "Intel",
+            _ => "DRM",
+        };
+        let busy = counter(&path, "gpu_busy_percent", 100);
+        let mem = counter(&path, "mem_busy_percent", 100);
+        let used = counter(&path, "mem_info_vram_used", 1 << 50).map(|v| v / 1_048_576);
+        let total = counter(&path, "mem_info_vram_total", 1 << 50).map(|v| v / 1_048_576);
+        let (used, total) = memory(used, total);
+        let name = match read(&format!("{path}/product_name")) {
+            Some(name) if !name.is_empty() => name,
+            _ => format!("{maker} card{id}"),
+        };
+        if !out.is_empty() { out.push('|'); }
+        out.push_str(&format!("G,{},{},{},{},-,V,{}", field(busy), field(mem),
+            field(used), field(total), label(&name)));
+        count = count.saturating_add(1);
+    }
+    fans(&mut out);
+    out
+}
+
+#[unconfined]
+pub fn reset() {}

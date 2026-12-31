@@ -8,7 +8,7 @@ compiler=${RATTLE:-$dest/rattle}
 mkdir -p "$base"
 scratch=$(mktemp -d "$base/win-api.XXXXXXXX")
 trap 'rm -rf -- "$scratch"' EXIT
-for module in interaction platform_rules stream proc_rules sampling schedule wire sampler windows windows_api win_input win_console_api win_event_api win_kernel_api counters records rates process metrics cpu; do
+for module in sensors win_sensors interaction platform_rules stream proc_rules sampling schedule wire sampler windows windows_api win_input win_console_api win_event_api win_kernel_api counters records rates process metrics cpu; do
     ln -s "$PWD/src/$module.rt" "$scratch/$module.rt"
 done
 /bin/cp -f tests/fixtures/win_api.rt "$scratch/main.rt"
@@ -22,7 +22,7 @@ opts=(--threads "${JOBS:-6}" --crate-name win_api --library-crates core,os,acces
 "$compiler" imports --crate-name win_api --output "$scratch/imports.o" \
     build/std/{core,os,access,global,alloc,heap,std}.rts "$scratch/api.rts"
 nm -u "$scratch/imports.o" | awk '{print $NF}' > "$scratch/imports"
-for symbol in GetModuleHandleA GetProcAddress NtQuerySystemInformation GlobalMemoryStatusEx \
+for symbol in D3DKMTCloseAdapter D3DKMTOpenAdapterFromLuid D3DKMTQueryAdapterInfo PdhGetFormattedCounterArrayW GetModuleHandleA GetProcAddress NtQuerySystemInformation GlobalMemoryStatusEx \
     GetActiveProcessorGroupCount GetActiveProcessorCount GetTickCount64 RegGetValueW \
     CallNtPowerInformation PdhOpenQueryW PdhAddEnglishCounterW PdhCollectQueryData \
     PdhGetFormattedCounterValue PdhCloseQuery CreateToolhelp32Snapshot Process32FirstW \

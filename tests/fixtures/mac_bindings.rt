@@ -11,6 +11,8 @@ mod sampling;
 mod schedule;
 mod wire;
 mod process;
+mod sensors;
+mod mac_sensors;
 mod metrics;
 mod cpu;
 mod macos;
@@ -28,6 +30,8 @@ mod cli {
 }
 
 fn main() {
+    drop(mac_sensors::sample());
+    mac_sensors::reset();
     let (mut width, mut height) = (0, 0);
     unix_terminal::size(&mut width, &mut height);
     println!("{:?} {} {width} {height}", unix_terminal::hostname(), unix_terminal::clock());

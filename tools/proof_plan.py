@@ -11,12 +11,12 @@ DEPENDS = {"stream": ("wire", "proc_rules", "rates", "schedule")}
 # Application crates check the ordinary contracts of the consumers as well as
 # the stronger total functions called from them. OS adapters stay outside.
 PORTS = {
-    "linux": ({"buffers", "os", "host_stats", "process_stats", "linux_cpu"}, set()),
+    "linux": ({"buffers", "os", "host_stats", "process_stats", "linux_cpu", "linux_sensors", "linux_nvidia_api"}, set()),
     "unix": ({"unix_terminal", "stdio"}, {"unix_api"}),
     "macos": ({"macos", "sampler", "counters", "runtime", "stdio"},
-              {"macos_api", "driver", "terminal", "tls"}),
+              {"sensor_api", "macos_api", "driver", "terminal", "tls"}),
     "windows": ({"windows", "sampler", "counters", "runtime", "stdio", "win_input", "win_console_api", "win_kernel_api"},
-                {"windows_api", "driver", "win_event_api", "tls"}),
+                {"sensor_api", "windows_api", "driver", "win_event_api", "tls"}),
 }
 
 
@@ -44,6 +44,8 @@ def application(root, libraries, system):
         for name in linux:
             text = text.replace(f"\nmod {name};", "")
         text = text.replace("use crate::linux_cpu as platform;", "")
+        text = text.replace("use crate::linux_sensors as sensor_api;", "")
+        text = text.replace("use crate::linux_nvidia_api as linux_nvidia;", "")
         text += "".join(f"mod {name};\n" for name in sorted(modules | boundaries))
         text += f"use {system} as platform;\nuse sampler::{{host_stats, process_stats}};\nuse runtime as os;\n"
         if system == "windows":

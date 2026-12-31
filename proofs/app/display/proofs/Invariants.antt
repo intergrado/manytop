@@ -183,3 +183,20 @@ canvas-impl-Canvas-encode = record {
   loop-x = λ now. ((now.snapshot ≡ true) → (now.y ≤ length now.out))
     × (((now.snapshot ≡ false) × (now.args.before ≡ None)) → (4 ≤ length now.out));
 }
+
+from Rattle.manytop_linux.crate.given use devices-fans-given, devices-draw-given, sensors-decode-given
+
+abbrev pub devices-fans {𝓁} : devices-fans-given {𝓁, _}
+devices-fans = record {
+  loop-i = λ now. display-paint now.args.c.old now.c.old;
+}
+
+abbrev pub devices-draw {𝓁} : devices-draw-given {𝓁, _}
+devices-draw = record {
+  loop-i = λ now. display-paint now.args.c.old now.c.old;
+}
+
+abbrev pub sensors-decode {𝓁} : sensors-decode-given {𝓁, _}
+sensors-decode = record {
+  loop-record = λ now. (length now.readings.gpus ≤ 8) × (length now.readings.fans ≤ 16);
+}

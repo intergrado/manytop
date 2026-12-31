@@ -83,6 +83,60 @@ read -r request
         replies = self.run_app("--collector", data=b"\ng\r\ng\nq\ng\n", PATH="")
         self.assertEqual(replies.count(b"TT1 "), 2)
 
+    def test_device_records_only_for_hardware_details(self):
+        ordinary = self.run_app("--collector", data=b"p\nd\nx\nq\n")
+        self.assertNotIn(b"TS1 ", ordinary)
+        grid = self.run_app("--collector", "--hardware", data=b"g\ng\nx\ng\nq\n")
+        self.assertEqual([row[:3] for row in grid.splitlines()], [b"TT1"] * 3)
+        detail = self.run_app("--collector", "--hardware", data=b"g\np\nd\nx\np\nq\n")
+        records = [row for row in detail.splitlines() if not row.startswith((b"TPR ", b"TPK "))]
+        self.assertEqual([row[:3] for row in records], [b"TT1"] + [b"TS1", b"TP1", b"TPE"] * 3)
+        for row in records[1::3]:
+            self.assertLessEqual(len(row), 2048)
+            self.assertRegex(row, rb"^TS1 [ -~]+$")
+
+    def test_sensors_are_scoped_to_the_current_process_batch(self):
+        self.program.write_text(r"""#!/bin/sh
+n=0
+while read -r op; do
+    case "$op" in
+      g) n=$((n+1)); echo "TT1 ${n}00 ${n}0 8192 4096 1 ${n}00 ${n}0" ;;
+      p|d)
+        if [ -f "$HOME/bad" ]; then
+          printf 'TS1 F,800,evil\033[2J\n'
+        else
+          printf 'TS1 G,37,8,1024,4096,0,V,Test GPU|F,1200,CPU|F,0,Case\r\n'
+        fi
+        printf 'TP1 100 100 1024\nTPR 2 3 4 5 1 A native-task\nTPE\n' ;;
+      x) ;;
+      *) exit 2 ;;
+    esac
+done
+""")
+        self.program.chmod(0o700)
+        with self.tty("local-script", w=160, h=36) as (master, _, _proc):
+            def wait_for(text):
+                limit = time.monotonic() + 5
+                while time.monotonic() < limit:
+                    frame = self.frame(master)
+                    if text in frame:
+                        return frame
+                    time.sleep(0.05)
+                self.fail(f"missing {text!r} in {frame!r}")
+
+            self.assertNotIn("Test GPU", self.frame(master))
+            self.frame(master, b"\r")
+            detail = wait_for("Test GPU")
+            for value in ("37%", "VRAM 25%", "1024/4096 MiB", "MEM BUSY 8%", "FAN 0%",
+                          "1200 RPM", " 0 RPM", "native-task"):
+                self.assertIn(value, detail)
+            (self.directory / "bad").touch()
+            updated = wait_for("GPU / FANS   unavailable")
+            self.assertNotIn("evil", updated)
+            self.assertNotIn("Test GPU", updated)
+            self.assertIn("native-task", updated)
+            self.assertNotIn("GPU / FANS", self.frame(master, b"\r"))
+
     def test_bad_requests_and_mixed_modes(self):
         for bad in (b"oops\n", b"g g\n", b"p\0\n", b"\xff\n", b"g"*65536):
             self.assertEqual(self.run_app("--collector", data=bad, status=1), b"")

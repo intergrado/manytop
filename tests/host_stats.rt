@@ -30,6 +30,7 @@ mod stream_checks;
 mod delta_checks;
 mod metrics;
 mod process;
+mod sensors;
 mod rates;
 mod interaction;
 mod platform_rules;
@@ -166,8 +167,33 @@ fn hardware() {
     assert_eq!(cpu::Hardware::new("", 0).clock().as_str(), "-- GHz");
 }
 
+fn devices() {
+    let absent = sensors::decode(b"TS1 -").unwrap();
+    assert!(absent.gpus.is_empty() && absent.fans.is_empty());
+    let readings = sensors::decode(b"TS1 F,0,Pump|F,2900,Case 2|G,0,45,1024,4096,0,V,Test 1|G,99,-,777,-,-,S,Shared").unwrap();
+    assert_eq!(readings.fans.len(), 2);
+    assert_eq!(readings.fans[0].1, 0);
+    assert_eq!(readings.fans[1].0.as_str(), "Case 2");
+    assert_eq!(readings.gpus.len(), 2);
+    assert_eq!(readings.gpus[0].busy, Some(0));
+    assert_eq!(readings.gpus[0].bandwidth, Some(45));
+    assert_eq!(readings.gpus[0].fan, Some(0));
+    assert!(readings.gpus[1].shared && readings.gpus[1].total.is_none());
+    for bad in ["F,12,bad\x1b[2J", "F,12,bad\r", "F,-,missing", "F,1000001,too fast", "F,50,",
+                "G,101,-,-,-,-,V,Test", "G,0,101,-,-,-,V,Test", "G,1,1,257,256,1,V,Test",
+                "G,2,2,0,0,1,V,Test", "G,3,3,0,2,101,V,Test", "G,1,1,-,-,-,Q,Test",
+                "G,-,-,-,-,-,S,", "G,5,0,1,10,5,V,Test,extra", "G,-,-,-,-,-,V,\u{2603}"] {
+        assert!(sensors::decode(format!("TS1 {bad}").as_bytes()).is_none());
+    }
+    assert!(sensors::decode(format!("TS1 {}F,0,x", "F,0,x|".repeat(16)).as_bytes()).is_none());
+    assert!(sensors::decode(format!("TS1 {}G,1,1,1,1,1,V,x", "G,1,1,1,1,1,V,x|".repeat(8)).as_bytes()).is_none());
+    assert!(sensors::decode(format!("TS1 F,1,{}", "x".repeat(33)).as_bytes()).is_none());
+    assert!(sensors::decode(b"TS1 F,100,\xff").is_none());
+}
+
 #[unconfined]
 fn main() -> u8 {
+    devices();
     hardware();
     cpu();
     memory();

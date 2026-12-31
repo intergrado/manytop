@@ -17,6 +17,14 @@ mod scripts;
 
 #[cfg(target_os = "linux")]
 use linux_cpu as platform;
+#[cfg(target_os = "linux")]
+mod linux_nvidia;
+#[cfg(target_os = "linux")]
+use linux_sensors as sensor_api;
+#[cfg(target_os = "macos")]
+use mac_sensors as sensor_api;
+#[cfg(windows)]
+use win_sensors as sensor_api;
 
 #[cfg(target_os = "macos")]
 mod macos_native;

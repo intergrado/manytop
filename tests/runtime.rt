@@ -4,6 +4,10 @@ mod runtime;
 mod tls;
 use crate::runtime as os;
 mod collector;
+mod sensor_api {
+    pub fn sample() -> String { String::new() }
+    pub fn reset() {}
+}
 mod cpu;
 mod delta;
 mod host_stats;

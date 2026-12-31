@@ -19,6 +19,8 @@ mod sampling;
 mod schedule;
 mod wire;
 mod process;
+mod sensors;
+mod win_sensors;
 mod metrics;
 mod cpu;
 
@@ -29,6 +31,8 @@ mod cli {
 
 #[unconfined]
 fn main() {
+    drop(win_sensors::sample());
+    win_sensors::reset();
     let (mut width, mut height) = (0, 0);
     win_input::size(&mut width, &mut height);
     println!("{:?} {} {width} {height}", win_input::hostname(), win_input::clock());

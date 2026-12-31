@@ -18,9 +18,9 @@ INVENTORY = PROOFS / "coverage.txt"
 # of the application. Standalone libraries must instead be entirely total.
 MIXED = {
     "app", "canvas", "cli", "collector", "completion", "counters", "cpu", "delta",
-    "demo", "feed", "host_stats", "input", "keys", "layout", "linux_cpu", "macos",
-    "metrics", "os", "plot", "process", "process_stats", "records", "runtime",
-    "sampler", "table", "tile", "ui", "unix_terminal", "win_console_api", "win_input",
+    "demo", "devices", "feed", "host_stats", "input", "keys", "layout", "linux_cpu",
+    "linux_sensors", "macos", "metrics", "os", "plot", "process", "process_stats", "records",
+    "runtime", "sampler", "sensors", "table", "tile", "ui", "unix_terminal", "win_console_api", "win_input",
     "windows",
 }
 DEFINITION = re.compile(
@@ -112,7 +112,7 @@ def inventory(root):
         clauses = re.findall(r"(?ms)^ *ensures \{.*?^ *\}\n *\{|^ *requires \{[^\n]*?\};", production_source(source))
         if clauses:
             manifest[f"postcondition/{name}"] = hashlib.sha256("\n".join(clauses).encode()).hexdigest()
-    for module in ("buffers", "os", "win_kernel_api"):
+    for module in ("buffers", "os", "win_kernel_api", "linux_nvidia_api"):
         path = root / f"src/{module}.rt"
         if path.exists():
             imports = re.findall(r'(?ms)^unsafe extern "C" \{.*?^\}', path.read_text())

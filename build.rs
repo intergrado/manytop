@@ -35,6 +35,8 @@ const MODULES: &[&str] = &[
     "process",
     "rates",
     "records",
+    "sensors",
+    "devices",
     "table",
     "tile",
     "ui",
@@ -95,20 +97,27 @@ fn main() -> io::Result<()> {
     let mut names = MODULES.to_vec();
     names.push("stdio");
     if system == "linux" {
-        names.extend(["host_stats", "process_stats", "linux_cpu"]);
+        names.extend(["host_stats", "process_stats", "linux_cpu", "linux_sensors"]);
     } else if system == "macos" {
-        names.extend(["sampler", "macos", "macos_api", "macos_frequency"]);
+        names.extend([
+            "sampler",
+            "macos",
+            "macos_api",
+            "macos_frequency",
+            "mac_sensors",
+        ]);
     } else if system == "windows" {
         names.extend([
             "sampler",
             "windows",
             "windows_api",
+            "win_sensors",
             "win_input",
             "win_console_api",
             "win_kernel_api",
             "win_event_api",
         ]);
-        for lib in ["ntdll", "powrprof", "advapi32", "pdh", "kernel32"] {
+        for lib in ["ntdll", "powrprof", "advapi32", "pdh", "kernel32", "gdi32"] {
             println!("cargo:rustc-link-lib={lib}");
         }
     }
@@ -131,7 +140,7 @@ fn main() -> io::Result<()> {
         let mut source = portable(&fs::read_to_string(path)?)?;
         // Rattle has only the C ABI. Win32 uses stdcall on 32-bit x86,
         // including callbacks and function pointers resolved at run time.
-        if matches!(name, "windows_api" | "win_kernel_api") {
+        if matches!(name, "windows_api" | "win_kernel_api" | "win_sensors") {
             source = source.replace(r#"extern "C""#, r#"extern "system""#);
         }
         if matches!(name, "linux_cpu" | "macos" | "tls") {
@@ -189,7 +198,7 @@ fn main() -> io::Result<()> {
         modules.push_str(&format!("#[path = {target:?}]\n{visibility}mod {name};\n"));
     }
     if standalone.is_some() {
-        for name in ["portable", "scripts"] {
+        for name in ["portable", "scripts", "linux_nvidia"] {
             fs::copy(format!("src/{name}.rs"), out.join(format!("{name}.rs")))?;
         }
     } else {

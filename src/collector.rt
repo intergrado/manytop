@@ -1,5 +1,5 @@
-//! Native stdin/stdout endpoint. No terminal setup, network listener or
-//! child processes. Each request is exactly one ASCII command on a line.
+//! Native stdin/stdout endpoint. No terminal setup or network listener.
+//! Each request is exactly one ASCII command on a line.
 use crate::stdio as io;
 use crate::{cpu, delta, host_stats, os, platform, process_stats};
 
@@ -14,7 +14,8 @@ Usage: manytop --collector [--once | --hardware | --protocol | --help]
 
 Options:
   --once         Print one raw host sample (TT1) and exit.
-  --hardware     Append CPU MHz and model to streamed TT1 replies.
+  --hardware     Include CPU model and MHz in TT1. Add GPU and fan readings
+                 (TS1) before process replies.
   --protocol     Print the protocol identifier and exit.
   -h, --help     Show this help and exit.
 
@@ -74,6 +75,19 @@ impl Collector {
                 self.buffer.as_bytes()
             }
             Request::Full | Request::Delta => {
+                // Existing consoles ignore non-TP records. Keep plain collector
+                // mode unchanged and never query devices on a grid-only poll.
+                if self.model.is_some() {
+                    let sample = crate::sensor_api::sample();
+                    self.buffer.push_str("TS1 ");
+                    if !sample.is_empty() && sample.len() <= 2044
+                        && sample.bytes().all(|b| (32..=126).contains(&b)) {
+                        self.buffer.push_str(&sample);
+                    } else {
+                        self.buffer.push('-');
+                    }
+                    self.buffer.push('\n');
+                }
                 if process_stats::sample(&mut self.buffer, self.ticks, self.page).is_err() {
                     self.previous.clear();
                     self.buffer.push_str("TPE error\n");
@@ -88,6 +102,7 @@ impl Collector {
                 }
             }
             Request::Forget => {
+                crate::sensor_api::reset();
                 self.buffer = String::new();
                 self.previous = String::new();
                 self.packed = String::new();

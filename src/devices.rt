@@ -1,0 +1,168 @@
+//! Detail-only sensor rows share the host tile, leaving process paging intact.
+use crate::canvas::*;
+use crate::layout::Rect;
+use crate::sensors::{Gpu, Readings};
+
+#[total]
+fn percent(value: Option<u64>) -> String
+    ensures {
+        elim value [
+            Some v ↦ result ≡ specs.display-decimal v ++ [ 37 ]
+          | None ↦ result ≡ [ 45, 45 ]
+        ]
+    }
+{
+    if let Some(v) = value {
+        let mut text = v.to_string();
+        text.push('%');
+        text
+    } else { "--".to_string() }
+}
+
+#[total]
+fn memory(g: &Gpu) -> String
+    ensures {
+        (prefix rest : List ℕ) × (result ≡ prefix ++ rest)
+        × elim g.now.shared [
+            true ↦ prefix ≡ [ 83, 72, 65, 82, 69, 68, 32 ]
+          | false ↦ prefix ≡ [ 86, 82, 65, 77, 32 ]
+        ]
+    }
+{
+    let mut text = if g.shared { "SHARED " } else { "VRAM " }.to_string();
+    let mut value = String::new();
+    if let Some(used) = g.used {
+        if let Some(total) = g.total {
+            let tenth = crate::display_math::memory_share(used, total);
+            value = format!("{}%  {used}/{total} MiB", (tenth + 5) / 10);
+        } else {
+            value = format!("{used} MiB");
+        }
+    } else {
+        value.push_str("--");
+    }
+    text.push_str(&value);
+    text
+}
+
+#[total]
+fn gpu(c: &mut Canvas, r: Rect, index: usize, g: &Gpu, expanded: bool)
+    ensures {
+        specs.display-paint c.old c.new
+        × ((specs.display-outside r ⊎ (r.w < 28) ⊎ (r.h ≡ 0)) → (c.new.cells ≡ c.old.cells))
+    }
+{
+    if !crate::drawing::region(r.x, r.y, r.w, r.h) || r.w < 28 || r.h == 0 { return; }
+    let end = r.x + r.w;
+    let full = expanded && r.h >= 2;
+    let mut y = r.y;
+    c.text(r.x, y, &format!("GPU {}", index.saturating_add(1)), SKY | BOLD);
+    let fan = if g.fan.is_some() { format!("FAN {}", percent(g.fan)) } else { String::new() };
+    if full {
+        c.clipped(r.x + 7, y, r.w.saturating_sub(9).saturating_sub(fan.len()), &g.name, TEXT | BOLD);
+        if fan.len() < r.w { c.right(end, y, &fan, GOOD); }
+        y += 1;
+        c.text(r.x, y, "BUSY", CPU);
+    }
+    c.right(r.x + 10, y, &percent(g.busy), TEXT | BOLD);
+    let mem = memory(g);
+    let extra = if g.bandwidth.is_some() {
+        format!("MEM BUSY {}", percent(g.bandwidth))
+    } else { String::new() };
+    let mut right = end;
+    let need = mem.len().saturating_add(14);
+    if !full && !fan.is_empty() && need.saturating_add(fan.len()) <= r.w {
+        c.right(right, y, &fan, GOOD);
+        right = right.saturating_sub(fan.len() + 2);
+    }
+    if !extra.is_empty() && need.saturating_add(extra.len()) <= right.saturating_sub(r.x) {
+        c.right(right, y, &extra, SOFT);
+        right = right.saturating_sub(extra.len() + 2);
+    }
+    let left = r.x + 12;
+    let width = right.saturating_sub(left);
+    let meter = width.saturating_sub(mem.len()).saturating_sub(2);
+    if meter >= 5 && g.busy.is_some() {
+        let load = g.busy.unwrap_or(0).min(100) as u16;
+        crate::plot::gauge(c, left, y, meter, load * 10, CPU);
+        c.right(right, y, &mem, RAM | BOLD);
+    } else {
+        c.clipped(left, y, width, &mem, RAM | BOLD);
+    }
+}
+
+// Fan numbers remain stable when one fan stops. Use all available columns
+// before wrapping, and mark additional channels on a short terminal.
+#[total]
+fn fans(c: &mut Canvas, r: Rect, readings: &Readings, columns: usize)
+    ensures {
+        specs.display-paint c.old c.new
+        × ((specs.display-outside r ⊎ (columns ≡ 0) ⊎ (r.h ≡ 0) ⊎ (r.w < 28))
+            → (c.new.cells ≡ c.old.cells))
+    }
+{
+    if !crate::drawing::region(r.x, r.y, r.w, r.h) || columns == 0 || r.h == 0 || r.w < 28 { return; }
+    c.text(r.x, r.y, "FANS", GOOD | BOLD);
+    if readings.fans.is_empty() {
+        c.text(r.x + 7, r.y, "-- RPM", DIM);
+        return;
+    }
+    let width = (r.w - 7) / columns;
+    if width < 10 { return; }
+    let slots = r.h.saturating_mul(columns);
+    for (i, (name, rpm)) in readings.fans.iter().take(slots).enumerate() {
+        let row = i / columns;
+        if row >= r.h { break; }
+        let x = r.x + 7 + (i % columns).saturating_mul(width);
+        let y = r.y + row;
+        if i + 1 == slots && readings.fans.len() > slots && slots > 1 {
+            c.clipped(x, y, width, &format!("+{} more", readings.fans.len() - i), DIM);
+            break;
+        }
+        let speed = format!("{rpm} RPM");
+        let room = width.saturating_sub(speed.len()).saturating_sub(2);
+        if room > 0 { c.clipped(x, y, room, name, SOFT); }
+        if speed.len() <= width {
+            c.right(x + width - 1, y, &speed, if *rpm == 0 { DIM } else { TEXT | BOLD });
+        }
+    }
+}
+
+#[total]
+pub fn draw(c: &mut Canvas, r: Rect, sensors: Option<&Readings>) -> usize
+    ensures {
+        specs.display-paint c.old c.new × (result ≤ r.h - 5)
+        × ((specs.display-outside r ⊎ (r.w < 28) ⊎ (r.h < 6))
+            → (result ≡ 0) × (c.new.cells ≡ c.old.cells))
+    }
+{
+    if !crate::drawing::region(r.x, r.y, r.w, r.h) || r.w < 28 || r.h < 6 { return 0; }
+    let room = r.h - 5;
+    let Some(readings) = sensors else {
+        c.clipped(r.x, r.y + r.h - 1, r.w, "GPU / FANS   unavailable", DIM);
+        return 1;
+    };
+    if readings.gpus.is_empty() && readings.fans.is_empty() {
+        c.clipped(r.x, r.y + r.h - 1, r.w, "GPU / FANS   unavailable", DIM);
+        return 1;
+    }
+    let columns = ((r.w - 7) / 21).max(1);
+    let fan_rows = crate::display_math::pages(readings.fans.len(), columns).max(1);
+    let count = readings.gpus.len().min(8);
+    let expanded = r.w >= 48 && count * 2 + fan_rows.min(16) <= room;
+    let step = if expanded { 2 } else { 1 };
+    let gpu_rows = if count == 0 && room == 1 { 0 }
+        else { (count * step).max(1).min(room.saturating_sub(1).max(1)) };
+    let fan_rows = fan_rows.min(room - gpu_rows);
+    let height = gpu_rows + fan_rows;
+    let top = r.y + r.h - height;
+    if count == 0 && gpu_rows != 0 {
+        c.text(r.x, top, "GPU    --", DIM);
+    }
+    for (i, device) in readings.gpus.iter().take(gpu_rows / step).enumerate() {
+        let y = top.saturating_add(i.saturating_mul(step));
+        gpu(c, Rect { x: r.x, y, w: r.w, h: step }, i, device, expanded);
+    }
+    fans(c, Rect { x: r.x, y: top + gpu_rows, w: r.w, h: fan_rows }, readings, columns);
+    if r.h >= height + 10 { height + 1 } else { height }
+}

@@ -45,7 +45,8 @@ SSH aliases can specify users, ports and jump hosts. ManyTop never prompts.
 Long options with a value accept both --option VALUE and --option=VALUE.
 
 Controls:
-  Arrows or Tab select a tile. Enter or double-click toggles process details.
+  Arrows or Tab select a tile. Enter or double-click opens host details.
+  Details include processes, GPU usage, GPU memory and available fan speeds.
   Esc or right-click goes back. Scroll or [ and ] change pages.
   + adds a second (slower), - removes one (faster). Click [+] or [-] too.
   Space freezes the view. r reconnects. ? shows shortcuts. q quits.

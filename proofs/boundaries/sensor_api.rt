@@ -1,0 +1,8 @@
+// Darwin and Windows expose optional, platform-specific counters.
+// The caller treats every byte returned by the OS adapter as untrusted.
+unsafe extern "Rattle" {
+    #[unconfined]
+    pub safe fn sample() -> String;
+    #[unconfined]
+    pub safe fn reset();
+}

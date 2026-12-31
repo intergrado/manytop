@@ -37,7 +37,7 @@ fn number(token: &str, limit: u64) -> Option<Option<u64>>
 }
 
 #[total]
-fn label(text: &str) -> Option<String>
+pub fn label(text: &str) -> Option<String>
     ensures {
         elim result [
             Some name ↦ (name ≡ text.now) × (0 < length name) × (length name ≤ 32)

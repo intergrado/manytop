@@ -1,0 +1,55 @@
+//! Built-in motherboard header maps. Match the full DMI vendor, board name
+//! and hwmon chip. Use Linux's one-based channel numbers, including gaps.
+//! See docs/collector.md for evidence and the rules for adding a profile.
+
+#[total]
+pub fn lookup(vendor: &str, board: &str, chip: &str, channel: usize) -> Option<&'static str>
+    ensures {
+        elim result [
+            Some name ↦ (1 ≤ channel) × (channel ≤ 5)
+                × (0 < length name.now) × (length name.now ≤ 32)
+          | None ↦ ⊤
+        ]
+    }
+{
+    if !vendor.eq_ignore_ascii_case("ASRock") { return None; }
+    if !board.eq_ignore_ascii_case("X870E Taichi") && !board.eq_ignore_ascii_case("X870E Taichi Lite") {
+        return None;
+    }
+    match (chip, channel) {
+        ("nct6799", 1) => Some("Chassis Fan 1"),
+        ("nct6799", 2) => Some("CPU Fan 1"),
+        ("nct6799", 3) => Some("CPU Fan 2"),
+        ("nct6799", 4) => Some("AIO Pump"),
+        ("nct6799", 5) => Some("Chassis Fan 2"),
+        ("nct6686", 1) => Some("Water Pump"),
+        ("nct6686", 2) => Some("Chassis Fan 3"),
+        ("nct6686", 3) => Some("Chassis Fan 4"),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::lookup;
+
+    #[test]
+    fn exact_board_and_chip_required() {
+        for board in ["X870E Taichi", "X870E Taichi Lite"] {
+            let names = ["Chassis Fan 1", "CPU Fan 1", "CPU Fan 2", "AIO Pump", "Chassis Fan 2"];
+            for (i, name) in names.iter().enumerate() {
+                assert_eq!(lookup("ASRock", board, "nct6799", i.saturating_add(1)), Some(*name));
+            }
+            assert_eq!(lookup("ASROCK", board, "nct6686", 3), Some("Chassis Fan 4"));
+            assert_eq!(lookup("ASRock", board, "nct6686", 4), None);
+            assert_eq!(lookup("ASRock", board, "nct6799", 0), None);
+            assert_eq!(lookup("ASRock", board, "nct6799", 6), None);
+            assert_eq!(lookup("ASRock", board, "nct6796", 2), None);
+            assert_eq!(lookup("Other", board, "nct6799", 2), None);
+        }
+        assert_eq!(lookup("asrock", "x870e taichi", "nct6799", 4), Some("AIO Pump"));
+        assert_eq!(lookup("ASRock", "X870E Taichi White", "nct6799", 4), None);
+        assert_eq!(lookup("ASUSTeK COMPUTER INC.", "ROG RAMPAGE VI EXTREME", "nct6796", 2), None);
+        assert_eq!(lookup("", "", "nct6799", 1), None);
+    }
+}

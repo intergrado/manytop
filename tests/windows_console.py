@@ -3,6 +3,7 @@ from ctypes import (Structure, Union, POINTER, WinDLL, WinError, byref, create_u
                     get_last_error, sizeof, c_void_p)
 from ctypes.wintypes import BOOL, DWORD, HANDLE, LPCWSTR, SHORT, WCHAR, WORD
 from pathlib import Path
+import os
 import subprocess
 import sys
 import tempfile
@@ -134,7 +135,10 @@ def wait_for(child, needle):
 def drive(exe):
     assert sizeof(Record) == 20
     saved = mode("CONIN$"), mode("CONOUT$")
-    child = subprocess.Popen([exe, "--demo", "--no-color", "--ascii"])
+    labels = Path(sys.argv[2]).with_name("fan names.conf")
+    labels.write_text("[delta-04]\nCPU = Cooler 4\n", encoding="utf-8-sig")
+    env = dict(os.environ, MANYTOP_FAN_LABELS=str(labels))
+    child = subprocess.Popen([exe, "--demo", "--no-color", "--ascii"], env=env)
     try:
         wait_for(child, "birch-02")
         click("[+]")
@@ -145,6 +149,7 @@ def drive(exe):
         wait_for(child, "> 02 birch-02")
         click("delta-04", twice=True)
         wait_for(child, "PROCESSES")
+        wait_for(child, "Cooler 4")
         click("PROCESSES", button=2)
         wait_for(child, "birch-02")
         key("\r")

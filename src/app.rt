@@ -1,5 +1,5 @@
 //! Both CPU paths call this entry after collecting the command line.
-use crate::{cli, collector, demo, os, table, ui};
+use crate::{cli, collector, demo, fan_labels, os, table, ui};
 use crate::canvas::Canvas;
 use crate::cli::{Command, Options};
 use crate::feed::Feed;
@@ -125,7 +125,7 @@ fn snapshot(options: &Options, feeds: &mut [Feed], panels: &mut [Panel]) -> u8 {
 }
 
 #[unconfined]
-fn watch(options: &mut Options, feeds: &mut [Feed], panels: &mut [Panel]) -> u8 {
+fn watch(options: &mut Options, feeds: &mut [Feed], panels: &mut [Panel], labels: &[fan_labels::Rule]) -> u8 {
     let mut keys = Decoder::new();
     let mut pointer = Pointer::new();
     let mut view = View::new();
@@ -144,6 +144,7 @@ fn watch(options: &mut Options, feeds: &mut [Feed], panels: &mut [Panel]) -> u8 
         if options.demo > 0 && now >= next_demo {
             tick = tick.saturating_add(1);
             demo::advance(panels, tick, now, options.interval);
+            for panel in panels.iter_mut() { fan_labels::apply(labels, panel); }
             next_demo = deadline(now, milliseconds(options.interval));
             dirty = true;
         }
@@ -152,6 +153,7 @@ fn watch(options: &mut Options, feeds: &mut [Feed], panels: &mut [Panel]) -> u8 
         for (i, (feed, panel)) in feeds.iter_mut().zip(panels.iter_mut()).enumerate() {
             let old = (panel.state, panel.sampled_at, panel.processes.updated);
             feed.tick(panel, now, false, view.zoom && i == view.selected);
+            if old.2 != panel.processes.updated { fan_labels::apply(labels, panel); }
             changed |= old != (panel.state, panel.sampled_at, panel.processes.updated);
             next = next.min(feed.next_due(panel));
         }
@@ -249,12 +251,22 @@ fn run(mut options: Options) -> u8 {
         panels.push(Panel::new(target.clone()));
     }
     let single = options.once || options.snapshot;
+    let labels = if single { Vec::new() } else {
+        match fan_labels::load() {
+            Ok(rules) => rules,
+            Err(e) => {
+                eprintln!("manytop: {e}");
+                return 2;
+            }
+        }
+    };
+    for panel in &mut panels { fan_labels::apply(&labels, panel); }
     if os::rf_setup(if single { 0 } else { 1 }) != 0 {
         eprintln!("manytop: cannot set up terminal. Try --once.");
         return 1;
     }
     if single { snapshot(&options, &mut feeds, &mut panels) }
-    else { watch(&mut options, &mut feeds, &mut panels) }
+    else { watch(&mut options, &mut feeds, &mut panels, &labels) }
 }
 
 #[unconfined]

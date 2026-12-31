@@ -91,6 +91,7 @@ class MockSSH(unittest.TestCase):
         self.env = dict(os.environ, PATH=f"{self.directory}:{os.environ['PATH']}",
                         RF_TEST_DIR=scratch.name, LC_ALL="C.UTF-8")
         self.env.pop("NO_COLOR", None)
+        self.env["MANYTOP_FAN_LABELS"] = ""
 
 
 class Cli(MockSSH):
@@ -668,6 +669,83 @@ class Interactive(Terminal, MockSSH):
             self.assertEqual(path.read_text().count("p"), before)
             self.assertGreaterEqual(path.read_text().count("g"), 2)
             self.assertEqual((self.directory / "hosts").read_text().split(), ["ranked"])
+
+    def test_fan_labels_preserve_channel_numbers(self):
+        (self.directory / "ssh").write_text(r"""#!/bin/sh
+n=0
+while read -r op; do
+    case "$op" in
+      g) n=$((n+1)); echo "TT1 ${n}00 ${n}0 8192 4096 1 ${n}00 ${n}0" ;;
+      p|d) fans='F,1300,Rear Chassis Fan0|F,1340,Rear Chassis Fan1|F,805,Front Chassis Fan0'
+           fans="$fans|F,1200,Long radiator intake #12|F,0,CPU0 Fan|F,10000,GPU1.12 tgt"
+           echo "TS1 $fans|F,1000,Intake 45 radiator port|F,1200,Intake ID 10345678 sensor"
+           printf 'TP1 100 100 1024\nTPE\n' ;;
+    esac
+done
+""")
+        with self.tty("fan-host", w=154, h=36) as (master, slave, _proc):
+            frame = self.frame(master, b"\r")
+            until = time.monotonic() + 4
+            while "FANS" not in frame and time.monotonic() < until:
+                time.sleep(0.05)
+                frame = self.frame(master)
+            for label in ("Rear 0", "Rear 1", "Front 0", "CPU0 Fan", "1.12 tgt"):
+                self.assertIn(label, frame)
+            self.assertRegex(frame, r"Long.*….*#12\s+1200 RPM")
+            self.assertIn("Intake 45", frame)
+            self.assertIn("10345678", frame)
+            self.resize(slave, 145, 36)
+            wide = self.frame(master)
+            self.assertIn("Rear Chassis Fan0", wide)
+            self.assertIn("Rear Chassis Fan1", wide)
+            self.assertIn("Front Chassis Fan0", wide)
+
+    def test_fan_aliases_by_host_and_source(self):
+        (self.directory / "ssh").write_text(r"""#!/bin/sh
+n=0
+while read -r op; do
+    case "$op" in
+      g) n=$((n+1)); echo "TT1 ${n}00 ${n}0 8192 4096 1 ${n}00 ${n}0" ;;
+      p|d) printf 'TS1 F,0,GPU1.1 tgt|F,1600,nct6796 #2|F,1200,CPU0 Fan\nTP1 100 100 1024\nTPE\n' ;;
+    esac
+done
+""")
+        cfg = self.directory / "manytop" / "fans.conf"
+        cfg.parent.mkdir()
+        cfg.write_bytes(b"\xef\xbb\xbf# Channel labels\r\n[first]\r\nnct6796 #2 = Old\r\n"
+                        b"nct6796 #2 = Intake 2\nIntake 2 = Wrong\nGPU1.1 tgt = Graphics card fan 9\n"
+                        b"[second]\nCPU0 Fan = Cooler A\n")
+        self.env.pop("MANYTOP_FAN_LABELS")
+        self.env["XDG_CONFIG_HOME"] = str(self.directory)
+        with self.tty("me@first", "second", w=154, h=36) as (master, _, _proc):
+            def wait_for(needle):
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline:
+                    frame = self.frame(master)
+                    if needle in frame:
+                        return frame
+                    time.sleep(0.05)
+                self.fail(f"missing {needle!r} in {frame!r}")
+
+            self.frame(master, b"\r")
+            first = wait_for("Intake 2")
+            self.assertRegex(first, r"Intake 2\s+1600 RPM")
+            self.assertRegex(first, r"9 tgt\s+0 RPM")
+            self.assertIn("CPU0 Fan", first)
+            self.assertNotIn("Wrong", first)
+            self.frame(master, b"\t")
+            second = wait_for("Cooler A")
+            self.assertIn("nct6796 #2", second)
+            self.assertIn("GPU1.1 tgt", second)
+            self.assertNotIn("Intake 2", second)
+
+    def test_explicit_fan_label_file_in_demo(self):
+        cfg = self.directory / "my fans.conf"
+        cfg.write_text("[atlas-01]\nCPU = Radiator 3\n")
+        self.env["MANYTOP_FAN_LABELS"] = str(cfg)
+        with self.tty("--demo", "--ascii", w=144, h=36) as (master, _, _proc):
+            self.assertIn("Radiator 3", self.frame(master, b"\r"))
+            self.assertNotIn("Radiator 3", self.frame(master, b"\t"))
 
     def test_device_panel_in_details_only(self):
         for width, height in [(80, 24), (132, 30), (200, 46)]:

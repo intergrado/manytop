@@ -91,6 +91,55 @@ fn gpu(c: &mut Canvas, r: Rect, index: usize, g: &Gpu, expanded: bool)
     }
 }
 
+// The wire format limits fan names to printable, single-cell ASCII. Shorten
+// firmware names only when necessary and keep the channel number visible.
+#[total]
+fn fan_label(c: &mut Canvas, x: usize, y: usize, room: usize, name: &str)
+    ensures {
+        specs.display-paint c.old c.new
+        × ((room ≡ 0) → (c.new ≡ c.old))
+    }
+{
+    if room == 0 { return; }
+    if name.len() <= room {
+        c.text(x, y, name, SOFT);
+        return;
+    }
+    let short = name.replace(" Chassis Fan ", " ").replace(" Chassis Fan", " ")
+        .replace("Chassis Fan ", "Chassis ");
+    let label = if short.len() > room && short.ends_with(" tgt") {
+        short.strip_prefix("GPU").unwrap_or(&short)
+    } else { short.as_str() };
+    if label.len() <= room {
+        c.text(x, y, label, SOFT);
+        return;
+    }
+    // Keep driver targets distinct from measured speeds, including when
+    // the user has replaced the default GPU label with a longer name.
+    let (label, room) = if room > 4 && label.ends_with(" tgt") {
+        c.text(x.saturating_add(room - 4), y, " tgt", DIM);
+        (label.strip_suffix(" tgt").unwrap_or(label), room - 4)
+    } else { (label, room) };
+    // Some custom labels put the ID before a descriptor. If it fits at
+    // the front, just clip the descriptor. Otherwise keep the ID at the end.
+    let numbered = label.trim_end_matches(|ch: char| !ch.is_ascii_digit());
+    if !numbered.is_empty() && numbered.len() < room {
+        c.clipped(x, y, room, label, SOFT);
+        return;
+    }
+    let label = if numbered.is_empty() { label } else { numbered };
+    let prefix = label.trim_end_matches(|ch: char| ch.is_ascii_digit());
+    let digits = label.len().saturating_sub(prefix.len());
+    let tail = digits.max((room - 1) / 2).min(room);
+    let suffix = label.get(label.len().saturating_sub(tail)..).unwrap_or("");
+    if tail == room {
+        c.text(x, y, suffix, SOFT);
+    } else {
+        let head = label.get(..room - tail - 1).unwrap_or("").trim_end();
+        c.text(x, y, &format!("{head}…{suffix}"), SOFT);
+    }
+}
+
 // Fan numbers remain stable when one fan stops. Use all available columns
 // before wrapping, and mark additional channels on a short terminal.
 #[total]
@@ -121,7 +170,7 @@ fn fans(c: &mut Canvas, r: Rect, readings: &Readings, columns: usize)
         }
         let speed = format!("{rpm} RPM");
         let room = width.saturating_sub(speed.len()).saturating_sub(2);
-        if room > 0 { c.clipped(x, y, room, name, SOFT); }
+        fan_label(c, x, y, room, name);
         if speed.len() <= width {
             c.right(x + width - 1, y, &speed, if *rpm == 0 { DIM } else { TEXT | BOLD });
         }

@@ -11,7 +11,7 @@ DEPENDS = {"stream": ("wire", "proc_rules", "rates", "schedule")}
 # Application crates check the ordinary contracts of the consumers as well as
 # the stronger total functions called from them. OS adapters stay outside.
 PORTS = {
-    "linux": ({"buffers", "os", "host_stats", "process_stats", "linux_cpu", "linux_sensors", "linux_nvidia_api"}, set()),
+    "linux": ({"buffers", "os", "host_stats", "process_stats", "linux_cpu", "fan_boards", "linux_sensors", "linux_nvidia_api"}, set()),
     "unix": ({"unix_terminal", "stdio"}, {"unix_api"}),
     "macos": ({"macos", "sampler", "counters", "runtime", "stdio"},
               {"sensor_api", "macos_api", "driver", "terminal", "tls"}),

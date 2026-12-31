@@ -188,6 +188,25 @@ Use the current [source build](#build-from-source) on both ends for these readin
 
 On Linux, motherboard fan readings appear when the kernel exposes tachometers through `hwmon`. NVIDIA per-fan targets also need the NVIDIA driver, `nvidia-smi` and system Python 3 with `ctypes`. On Windows you can [opt in to LibreHardwareMonitor](docs/collector.md#optional-fan-sources) if it already shows fan readings on that machine. ManyTop never adjusts fan speeds.
 
+### Fan labels
+
+ManyTop recognizes [supported Linux motherboards](docs/collector.md#motherboard-fan-labels) and matches fan channels to their physical header names. On other boards it uses the sensor label or a stable chip and channel number. Narrow displays shorten labels such as `Rear Chassis Fan0` to `Rear 0`, keeping neighboring fans distinguishable.
+
+To name fans yourself, create `~/.config/manytop/fans.conf` on the computer running the **dashboard**. On Windows use `%APPDATA%\manytop\fans.conf`. If set, `XDG_CONFIG_HOME` takes precedence over both defaults. You can also point `MANYTOP_FAN_LABELS` at a specific file, or set it to an empty string to disable aliases.
+
+```ini
+[workstation]
+nct6796 #2 = Rear intake 2
+Chassis Fan 1 = Front intake 1
+
+[local]
+CPU0 Fan = CPU cooler 0
+```
+
+Use the full original label on the left. For a remote machine, the section name is the SSH alias as typed. A bare host matches `user@host` as well. Use `[local]` for `--local` or the default target. Matching is case-sensitive and the last matching line wins. Lines starting with `#` are comments. Save as UTF-8 and restart the console. No remote config changes are needed.
+
+Names and aliases accept 1–32 printable ASCII characters excluding commas and vertical bars. NVIDIA target labels retain the `tgt` suffix. The file can contain up to 256 rules in 64 KiB. To see the original names without shortening, read the `F` fields of the [collector's TS1 line](docs/collector.md#fan-and-gpu-readings) or widen the terminal with aliases disabled.
+
 ## Host files, reports and collector mode
 
 For a repeatable layout, put up to 64 destinations in a file, one per line. Blank lines and `#` comments are welcome.
@@ -233,7 +252,7 @@ On x86-64-v3 Linux, the distributed executable runs code produced by the [Rattle
 
 ### What is formally verified
 
-Rattle proves termination, freedom from panics and explicit result or state guarantees for **311 of 490 named Rattle functions (63.5%)**. Another 104 have safety checks, including 19 with guarantees that apply if the function returns. That brings combined coverage to 415 functions (84.7%). The remaining 75 handle platform APIs and resources. The checks apply to source libraries under stated assumptions. The final executable has no end-to-end proof. See the [proof inventory and limits](https://github.com/intergrado/manytop/tree/main/proofs) or run `make proof` on a supported Linux build host.
+Rattle proves termination, freedom from panics and explicit result or state guarantees for **316 of 496 named Rattle functions (63.7%)**. Another 105 have safety checks, including 19 with guarantees that apply if the function returns. That brings combined coverage to 421 functions (84.9%). The remaining 75 handle platform APIs and resources. The checks apply to source libraries under stated assumptions. The final executable has no end-to-end proof. See the [proof inventory and limits](https://github.com/intergrado/manytop/tree/main/proofs) or run `make proof` on a supported Linux build host.
 
 See the [build and packaging guide](https://github.com/intergrado/manytop/blob/main/packaging/README.md) for the Rattle build, native tests, proof scope and distribution packages.
 

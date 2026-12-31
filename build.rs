@@ -26,6 +26,7 @@ const MODULES: &[&str] = &[
     "wire",
     "delta",
     "demo",
+    "fan_labels",
     "feed",
     "input",
     "keys",
@@ -97,7 +98,13 @@ fn main() -> io::Result<()> {
     let mut names = MODULES.to_vec();
     names.push("stdio");
     if system == "linux" {
-        names.extend(["host_stats", "process_stats", "linux_cpu", "linux_sensors"]);
+        names.extend([
+            "host_stats",
+            "process_stats",
+            "linux_cpu",
+            "fan_boards",
+            "linux_sensors",
+        ]);
     } else if system == "macos" {
         names.extend([
             "sampler",

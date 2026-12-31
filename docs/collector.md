@@ -75,6 +75,25 @@ Each line accepts up to 2,048 bytes, eight GPUs and 16 fans. Labels are 1–32 p
 | macOS | The collector reads AppleSMC fan tachometers and IOAccelerator performance statistics through IOKit. Apple silicon can report GPU memory in use without a dedicated VRAM capacity. Sleeping devices and fanless machines may lack counters. |
 | Windows | PDH supplies GPU engine activity and adapter memory use. ManyTop sums contributions on each engine and displays the busiest one after two samples. WDDM provides adapter names, memory capacity and fan speeds where supported. |
 
+### Motherboard fan labels
+
+On Linux the collector reads `board_vendor` and `board_name` from `/sys/class/dmi/id` when polling details. Only the resolved label and RPM travel over SSH. A [built-in profile](../src/fan_boards.rt) matches the full vendor and board name (ignoring ASCII case), the exact hwmon chip name and the one-based `fanN_input` number. It maps the connector on the board, which may be wired to a fan, pump or hub. It cannot determine what is plugged in.
+
+| DMI board (ASRock) | Chip | Linux channels in order, starting at 1 |
+| --- | --- | --- |
+| X870E Taichi and X870E Taichi Lite | nct6799 | Chassis Fan 1, CPU Fan 1, CPU Fan 2, AIO Pump, Chassis Fan 2 |
+| X870E Taichi and X870E Taichi Lite | nct6686 | Water Pump, Chassis Fan 3, Chassis Fan 4 |
+
+The [Taichi channel measurements](https://github.com/Fred78290/nct6687d/issues/155#issuecomment-4472474628) and the [board mapping discussion for both variants](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/issues/2639) document the header assignments. Add a profile only with evidence for the specific model, chip and channel. Preserve gaps, keep unused inputs in place and test both matching and similar unsupported models. The same chip can be wired differently on another board.
+
+On a miss, the collector prefers the kernel's `fanN_label` and otherwise emits the chip name and channel, such as `nct6796 #2`. It never infers header names from fan speed. The console applies [host-specific aliases](../README.md#fan-labels) to these full labels before fitting them to the screen. The collector does not read the dashboard's config file.
+
+For example, to inspect a remote Linux host's original labels and RPM values from a POSIX shell, run the following command.
+
+```sh
+printf 'p\nq\n' | ssh -T workstation 'manytop --collector --hardware' | grep '^TS1 '
+```
+
 ### Optional fan sources
 
 **Linux.** Check `/sys/class/hwmon/hwmon*/fan*_input` on the monitored host. These files contain tachometer readings that ManyTop can read as a normal user. If none are available, check the exact motherboard or workstation model before selecting a kernel driver. Examples include [nct6775](https://docs.kernel.org/hwmon/nct6775.html) for compatible Nuvoton controllers and [hp-wmi-sensors](https://docs.kernel.org/hwmon/hp-wmi-sensors.html) for HP firmware that publishes numeric sensors. ManyTop never loads modules or writes to the controller.

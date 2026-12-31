@@ -65,15 +65,21 @@ fn memory(used: Option<u64>, total: Option<u64>) -> (Option<u64>, Option<u64>)
 fn fans(out: &mut String, mut count: usize) {
     // Enumerate in channel order, including holes and stopped fans.
     if count >= FAN_LIMIT { return; }
+    // Read public board identity only during a detail sample. Never send
+    // firmware identifiers over the wire or rely on transient hwmon IDs.
+    let vendor = read("/sys/class/dmi/id/board_vendor").unwrap_or_default();
+    let board = read("/sys/class/dmi/id/board_name").unwrap_or_default();
     for id in 0..64 {
         let path = format!("/sys/class/hwmon/hwmon{id}");
         let Some(chip) = read(&format!("{path}/name")) else { continue; };
         for index in 1..=32 {
             let Some(input) = read(&format!("{path}/fan{index}_input")) else { continue; };
             let Some(rpm) = platform_rules::unsigned(input.as_bytes(), 1_000_000) else { continue; };
-            let name = match read(&format!("{path}/fan{index}_label")) {
-                Some(name) if !name.is_empty() => name,
-                _ => format!("{chip} #{index}"),
+            let name = match crate::fan_boards::lookup(&vendor, &board, &chip, index) {
+                Some(header) => header.to_string(),
+                None => read(&format!("{path}/fan{index}_label"))
+                    .filter(|text| !text.is_empty())
+                    .unwrap_or_else(|| format!("{chip} #{index}")),
             };
             if !out.is_empty() { out.push('|'); }
             out.push_str(&format!("F,{rpm},{}", label(&name)));

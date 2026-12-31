@@ -1,0 +1,147 @@
+//! Console-side aliases. No config file or path comes from a remote host.
+use std::fs::File;
+use std::io::{ErrorKind, Read};
+
+const MAX_BYTES: u64 = 65_536;
+const MAX_RULES: usize = 256;
+
+#[derive(Drop)]
+pub struct Rule {
+    host: String,
+    original: String,
+    alias: String,
+}
+
+// A leading # starts a comment, but "nct6796 #2" and "Fan #2" are keys.
+#[total]
+fn parse(contents: &str) -> Result<Vec<Rule>, usize>
+    ensures {
+        elim result [
+            Ok rules ↦ length rules ≤ 256
+          | Err line ↦ 0 < line
+        ]
+    }
+{
+    let mut host = "";
+    let mut rules = Vec::new();
+    let text = contents.strip_prefix('\u{feff}').unwrap_or(contents);
+    for (i, line) in text.lines().enumerate() {
+        let n = i.saturating_add(1);
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') { continue; }
+        if let Some(section) = line.strip_prefix('[') {
+            host = section.strip_suffix(']').ok_or(n)?.trim();
+            if !crate::wire::destination(host.as_bytes()) { return Err(n); }
+            continue;
+        }
+        if host.is_empty() || rules.len() >= MAX_RULES { return Err(n); }
+        let (key, value) = line.split_once('=').ok_or(n)?;
+        let original = crate::sensors::label(key.trim()).ok_or(n)?;
+        let mut alias = crate::sensors::label(value.trim()).ok_or(n)?;
+        // An NVIDIA target must remain distinguishable from measured RPM.
+        if original.ends_with(" tgt") && !alias.ends_with(" tgt") {
+            if alias.len() > 28 { return Err(n); }
+            alias.push_str(" tgt");
+        }
+        rules.push(Rule { host: host.to_string(), original, alias });
+    }
+    Ok(rules)
+}
+
+// The last matching definition wins. A bare host covers user@host as well.
+#[total]
+fn alias<'a>(rules: &'a [Rule], host: &str, name: &str) -> Option<&'a str>
+    ensures {
+        elim result [
+            Some text ↦ (0 < length text.now) × (length text.now ≤ 32)
+          | None ↦ ⊤
+        ]
+    }
+{
+    let domain = crate::options::domain(host.as_bytes());
+    for rule in rules.iter().rev() {
+        if rule.original == name && (rule.host == host || rule.host.as_bytes() == domain)
+            && !rule.alias.is_empty() && rule.alias.len() <= 32 {
+            return Some(rule.alias.as_str());
+        }
+    }
+    None
+}
+
+// Apply once per fresh snapshot, before a possible freeze. Changing a name
+// never changes the order, number or RPM readings of the channels.
+#[total]
+pub fn apply(rules: &[Rule], panel: &mut crate::metrics::Panel)
+    ensures {
+        (panel.new.target ≡ panel.old.target) × (panel.new.stats ≡ panel.old.stats)
+        × (panel.new.processes.updated ≡ panel.old.processes.updated)
+        × (panel.new.processes.rows ≡ panel.old.processes.rows)
+    }
+{
+    if rules.is_empty() { return; }
+    if let Some(readings) = &mut panel.processes.sensors {
+        for (name, _) in &mut readings.fans {
+            if let Some(new) = alias(rules, &panel.target.name, name) {
+                *name = new.to_string();
+            }
+        }
+    }
+}
+
+#[unconfined]
+pub fn load() -> Result<Vec<Rule>, String> {
+    let custom = std::env::var("MANYTOP_FAN_LABELS").ok();
+    let path = if let Some(file) = &custom {
+        if file.is_empty() { return Ok(Vec::new()); }
+        file.clone()
+    } else if let Some(dir) = std::env::var("XDG_CONFIG_HOME").ok().filter(|v| !v.is_empty())
+        .or_else(|| std::env::var("APPDATA").ok().filter(|v| !v.is_empty())) {
+        format!("{dir}/manytop/fans.conf")
+    } else if let Ok(home) = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")) {
+        if home.is_empty() { return Ok(Vec::new()); }
+        format!("{home}/.config/manytop/fans.conf")
+    } else {
+        return Ok(Vec::new());
+    };
+    let file = match File::open(path.as_str()) {
+        Ok(f) => f,
+        Err(e) if custom.is_none() && e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("cannot open fan labels ({e})")),
+    };
+    let mut text = String::new();
+    file.take(MAX_BYTES + 1).read_to_string(&mut text)
+        .map_err(|e| format!("cannot read fan labels ({e})"))?;
+    if text.len() > MAX_BYTES as usize { return Err("fan labels file exceeds 64 KiB".to_string()); }
+    parse(&text).map_err(|line| format!("invalid fan label at line {line} (expected [host] or name = alias, up to 256 labels)"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{alias, parse};
+
+    #[test]
+    fn overrides_are_scoped_and_do_not_chain() {
+        let config = "[one]\nFan #2 = Case\nCase = Other\n[me@one]\nFan #2 = My fan\n[two]\nGPU1.1 tgt = GPU 1";
+        let Ok(rules) = parse(config) else { panic!("valid rules"); };
+        assert_eq!(alias(&rules, "one", "Fan #2"), Some("Case"));
+        assert_eq!(alias(&rules, "user@one", "Fan #2"), Some("Case"));
+        assert_eq!(alias(&rules, "me@one", "Fan #2"), Some("My fan"));
+        assert_eq!(alias(&rules, "one.example", "Fan #2"), None);
+        assert_eq!(alias(&rules, "two", "Fan #2"), None);
+        assert_eq!(alias(&rules, "two", "GPU1.1 tgt"), Some("GPU 1 tgt"));
+    }
+
+    #[test]
+    fn reject_invalid_label_files() {
+        assert!(parse("Fan #2=Case").is_err());
+        assert!(parse("[]").is_err());
+        assert!(parse("[host with spaces]").is_err());
+        for entry in ["", "hi|bad", "aaa,bbb", "name\u{1b}[2J", "one\ttwo",
+                      "a name that is longer than 32 bytes"] {
+            assert_eq!(parse(&format!("# example\n[host]\nFan #2 = {entry}")).err(), Some(3));
+        }
+        let full = format!("[h]\n{}", "a=b\n".repeat(256));
+        assert!(parse(&full).is_ok());
+        assert_eq!(parse(&(full + "a=c")).err(), Some(258));
+    }
+}

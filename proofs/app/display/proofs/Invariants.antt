@@ -200,3 +200,10 @@ abbrev pub sensors-decode {𝓁} : sensors-decode-given {𝓁, _}
 sensors-decode = record {
   loop-record = λ now. (length now.readings.gpus ≤ 8) × (length now.readings.fans ≤ 16);
 }
+
+from Rattle.manytop_linux.crate.given use fan_labels-parse-given
+
+abbrev pub fan_labels-parse {𝓁} : fan_labels-parse-given {𝓁, _}
+fan_labels-parse = record {
+  loop-i = λ now. length now.rules ≤ 256;
+}

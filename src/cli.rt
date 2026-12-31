@@ -51,6 +51,10 @@ Controls:
   + adds a second (slower), - removes one (faster). Click [+] or [-] too.
   Space freezes the view. r reconnects. ? shows shortcuts. q quits.
 
+Fan labels:
+  Set MANYTOP_FAN_LABELS to a file of [host] sections and name = alias lines.
+  Defaults to manytop/fans.conf in your user configuration directory.
+
 Examples:
   manytop --demo
   manytop --local -i 2 ops@render-01 buildbox

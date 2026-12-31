@@ -18,11 +18,13 @@ mod collector;
 mod stdio { pub use std::io::{read, write_all}; }
 mod delta;
 mod demo;
+mod fan_labels;
 mod feed;
 mod host_stats;
 mod linux_cpu;
 mod linux_nvidia_api;
 use crate::linux_nvidia_api as linux_nvidia;
+mod fan_boards;
 mod linux_sensors;
 use crate::linux_sensors as sensor_api;
 use crate::linux_cpu as platform;
